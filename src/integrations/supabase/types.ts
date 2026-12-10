@@ -24200,6 +24200,215 @@ export type Database = {
         }
         Relationships: []
       }
+      tally_agents: {
+        Row: {
+          agent_name: string
+          company_name: string | null
+          created_at: string
+          id: string
+          last_heartbeat_at: string | null
+          pairing_code: string | null
+          status: string
+          sync_config: NonNullable<Json>
+          tally_port: number
+          tenant_id: string
+          token_hash: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_name?: string
+          company_name?: string | null
+          created_at?: string
+          id?: string
+          last_heartbeat_at?: string | null
+          pairing_code?: string | null
+          status?: string
+          sync_config?: NonNullable<Json>
+          tally_port?: number
+          tenant_id: string
+          token_hash?: string | null
+          updated_at?: string
+        }
+        Update: {
+          agent_name?: string
+          company_name?: string | null
+          created_at?: string
+          id?: string
+          last_heartbeat_at?: string | null
+          pairing_code?: string | null
+          status?: string
+          sync_config?: NonNullable<Json>
+          tally_port?: number
+          tenant_id?: string
+          token_hash?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      tally_entity_mappings: {
+        Row: {
+          app_key: string
+          created_at: string
+          id: string
+          mapping_type: string
+          source_product: string
+          tally_ledger_name: string
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_key: string
+          created_at?: string
+          id?: string
+          mapping_type: string
+          source_product?: string
+          tally_ledger_name: string
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          app_key?: string
+          created_at?: string
+          id?: string
+          mapping_type?: string
+          source_product?: string
+          tally_ledger_name?: string
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      tally_masters_cache: {
+        Row: {
+          agent_id: string
+          created_at: string
+          id: string
+          master_type: string
+          metadata: NonNullable<Json>
+          name: string
+          parent_group: string | null
+          tally_alter_id: string | null
+          tally_guid: string | null
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_id: string
+          created_at?: string
+          id?: string
+          master_type: string
+          metadata?: NonNullable<Json>
+          name: string
+          parent_group?: string | null
+          tally_alter_id?: string | null
+          tally_guid?: string | null
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          agent_id?: string
+          created_at?: string
+          id?: string
+          master_type?: string
+          metadata?: NonNullable<Json>
+          name?: string
+          parent_group?: string | null
+          tally_alter_id?: string | null
+          tally_guid?: string | null
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tally_masters_cache_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "tally_agents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tally_sync_queue: {
+        Row: {
+          created_at: string
+          direction: string
+          error_message: string | null
+          external_id: string | null
+          id: string
+          idempotency_key: string
+          last_synced_hash: string | null
+          locked_at: string | null
+          locked_by: string | null
+          payload: NonNullable<Json>
+          record_type: string
+          retry_count: number
+          source_product: string
+          status: string
+          synced_at: string | null
+          tally_alter_id: string | null
+          tally_guid: string | null
+          tally_response: Json | null
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          direction: string
+          error_message?: string | null
+          external_id?: string | null
+          id?: string
+          idempotency_key: string
+          last_synced_hash?: string | null
+          locked_at?: string | null
+          locked_by?: string | null
+          payload?: NonNullable<Json>
+          record_type: string
+          retry_count?: number
+          source_product?: string
+          status?: string
+          synced_at?: string | null
+          tally_alter_id?: string | null
+          tally_guid?: string | null
+          tally_response?: Json | null
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          direction?: string
+          error_message?: string | null
+          external_id?: string | null
+          id?: string
+          idempotency_key?: string
+          last_synced_hash?: string | null
+          locked_at?: string | null
+          locked_by?: string | null
+          payload?: NonNullable<Json>
+          record_type?: string
+          retry_count?: number
+          source_product?: string
+          status?: string
+          synced_at?: string | null
+          tally_alter_id?: string | null
+          tally_guid?: string | null
+          tally_response?: Json | null
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tally_sync_queue_locked_by_fkey"
+            columns: ["locked_by"]
+            isOneToOne: false
+            referencedRelation: "tally_agents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       target_actual_logs: {
         Row: {
           created_at: string | null
@@ -29628,6 +29837,63 @@ export type Database = {
         Returns: undefined
       }
       sync_pull: { Args: { p_since?: string }; Returns: Json }
+      tally_ack_agent_job: {
+        Args: {
+          p_agent_id: string
+          p_error_message?: string
+          p_job_id: string
+          p_records?: Json
+          p_status: string
+          p_tally_alter_id?: string
+          p_tally_guid?: string
+          p_tally_response?: Json
+        }
+        Returns: undefined
+      }
+      tally_claim_agent_jobs: {
+        Args: { p_agent_id: string; p_limit?: number }
+        Returns: {
+          created_at: string
+          direction: string
+          error_message: string | null
+          external_id: string | null
+          id: string
+          idempotency_key: string
+          last_synced_hash: string | null
+          locked_at: string | null
+          locked_by: string | null
+          payload: NonNullable<Json>
+          record_type: string
+          retry_count: number
+          source_product: string
+          status: string
+          synced_at: string | null
+          tally_alter_id: string | null
+          tally_guid: string | null
+          tally_response: Json | null
+          tenant_id: string
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "tally_sync_queue"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      tally_generate_agent_pairing: {
+        Args: {
+          p_agent_id?: string
+          p_agent_name?: string
+          p_tally_port?: number
+          p_tenant_id: string
+        }
+        Returns: {
+          agent_id: string
+          agent_token: string
+          pairing_code: string
+        }[]
+      }
       to_base_qty: {
         Args: { p_product_id: string; p_qty: number; p_uom_code: string }
         Returns: number
