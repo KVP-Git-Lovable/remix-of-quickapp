@@ -3,7 +3,7 @@ import { useAdminAccess } from '@/hooks/useAdminAccess';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Layout } from '@/components/Layout';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Users, Package, CalendarDays, MapPin, DollarSign, BarChart3, MessageSquareText, Navigation, Store, Truck, Flag, Trophy, FileText, CreditCard, Lock, Bell, Trash2, Building2, Gift, Target, Map as MapIcon, Percent, Database, Ruler, Route, Activity, ChevronDown, Folder } from 'lucide-react';
+import { Users, Package, CalendarDays, MapPin, DollarSign, BarChart3, MessageSquareText, Navigation, Store, Truck, Flag, Trophy, FileText, CreditCard, Lock, Bell, Trash2, Building2, Gift, Target, Map as MapIcon, Percent, Database, Ruler, Route, Activity, ChevronDown, Folder, PlugZap } from 'lucide-react';
 import { SearchInput } from '@/components/SearchInput';
 import { NavCustomizeDialog } from '@/components/navigation/NavCustomizeDialog';
 import { useNavCustomization, NavItem } from '@/hooks/useNavCustomization';
@@ -68,9 +68,10 @@ const AdminControls = () => {
     { title: "Activity Coordinator", description: "View team activities and assign new ones", icon: Activity, color: "teal", path: "/admin/activity-coordinator" },
     { title: "Retailer External Database", description: "Browse external grocery retailer data by state and city", icon: Database, color: "orange", path: "/admin/retailer-external-db" },
     { title: "Sync Health", description: "Monitor sync failures, data integrity checks, and RLS security events", icon: Activity, color: "red", path: "/admin/sync-health" },
+    { title: "Tally Connector", description: "Pair TallyPrime, map ledgers, and manage bidirectional sync", icon: PlugZap, color: "teal", path: "/admin/connectors" },
   ], []);
 
-  const ALWAYS_VISIBLE_FOR_ADMIN = new Set(['/admin/uom-master', '/admin/beat-coordinator', '/admin/sync-health']);
+  const ALWAYS_VISIBLE_FOR_ADMIN = new Set(['/admin/uom-master', '/admin/beat-coordinator', '/admin/sync-health', '/admin/connectors']);
 
   const accessibleModules = useMemo(
     () => adminModules.filter(m => permittedAdminPaths.has(m.path) || ALWAYS_VISIBLE_FOR_ADMIN.has(m.path)),

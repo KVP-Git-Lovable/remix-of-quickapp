@@ -4,3 +4,15 @@ verify_jwt = true
 
 [functions.ai-workflow-run]
 verify_jwt = true
+
+[functions.tally-enqueue]
+verify_jwt = false
+
+[functions.tally-agent-pair]
+verify_jwt = false
+
+[functions.tally-agent-poll]
+verify_jwt = false
+
+[functions.tally-agent-ack]
+verify_jwt = false
