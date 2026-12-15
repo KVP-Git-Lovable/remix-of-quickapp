@@ -7,6 +7,7 @@
 import { resolveConfig, type AgentConfig } from "../src/config.ts";
 import type { FetchLike } from "../src/http.ts";
 import { createLogger, type Logger } from "../src/logger.ts";
+import { parseXml } from "../src/tally/xml.ts";
 
 export const AGENT_ID = "0b0f6a52-3d0c-4c57-9a3e-2f3a5f0f8c11";
 export const TENANT_ID = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -42,7 +43,7 @@ export const refusedFetch: FetchLike = async () => {
 // ---------------------------------------------------------------------------
 // TallyPrime
 // ---------------------------------------------------------------------------
-export interface FakeMaster { name: string; parent?: string; guid?: string | null; alterId?: string; /** CLOSINGBALANCE text, as Tally writes it. */ closing?: string }
+export interface FakeMaster { name: string; parent?: string; guid?: string | null; alterId?: string; /** CLOSINGBALANCE text, as Tally writes it. */ closing?: string; /** Detail elements by name, as Tally stores them: the section's XML, or a direct element's. */ details?: Record<string, string> }
 
 export function balanceXml(element: string, items: FakeMaster[]): string {
   const type = element === "LEDGER" ? "Amount" : "Quantity";
@@ -50,6 +51,30 @@ export function balanceXml(element: string, items: FakeMaster[]): string {
     `<${element} NAME="${esc(item.name)}" RESERVEDNAME="">` +
     (item.closing === undefined ? "" : `<CLOSINGBALANCE TYPE="${type}">${esc(item.closing)}</CLOSINGBALANCE>`) +
     `</${element}>`).join("");
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DESC></DESC><DATA><COLLECTION>${objects}</COLLECTION></DATA></BODY></ENVELOPE>`;
+}
+
+const SECTIONS = ["LEDMAILINGDETAILS.LIST", "LEDGSTREGDETAILS.LIST"];
+/** Stores details the way a real TallyPrime was seen to (schema.ts, section H): a section sent replaces the one stored, the direct address is dropped. */
+export function storeLedgerDetails(ledger: FakeMaster, inner: string): void {
+  const details = (ledger.details ??= {});
+  let rest = inner;
+  for (const tag of SECTIONS) {
+    const found = [...inner.matchAll(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, "g"))].map((match) => match[0]);
+    if (found.length) details[tag] = found.join("");
+    for (const item of found) rest = rest.replace(item, "");
+  }
+  for (const tag of ["LEDGERPHONE", "LEDGERCONTACT", "EMAIL", "INCOMETAXNUMBER", "PARTYGSTIN"]) {
+    const match = new RegExp(`<${tag}>.*?</${tag}>`).exec(rest);
+    if (match) details[tag] = match[0];
+  }
+}
+
+export function ledgerDetailsXml(items: FakeMaster[]): string {
+  const objects = items.map((item) =>
+    `<LEDGER NAME="${esc(item.name)}" RESERVEDNAME=""><PARENT TYPE="String">${esc(item.parent ?? "")}</PARENT>` +
+    SECTIONS.map((tag) => item.details?.[tag] ?? `<${tag}>     </${tag}>`).join("") +
+    Object.entries(item.details ?? {}).filter(([tag]) => !SECTIONS.includes(tag)).map(([, xml]) => xml).join("") + "</LEDGER>").join("");
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DESC></DESC><DATA><COLLECTION>${objects}</COLLECTION></DATA></BODY></ENVELOPE>`;
 }
 
@@ -133,6 +158,8 @@ export class FakeTally {
   vouchers: Array<{ type: string; remoteId: string; xml: string }> = [];
   /** Educational mode: vouchers are taken only on the 1st, 2nd and last day of a month. */
   educational = false;
+  /** A TallyPrime that counts a rename as altered without doing it. */
+  ignoreRenames = false;
   /** Called for each import; return a body to answer with instead of the simulated one. */
   onImport: ((body: string) => string | null) | null = null;
 
@@ -153,6 +180,11 @@ export class FakeTally {
         const exists = has(this.ledgers, name);
         if (!exists && action === "Alter") return fail(`Ledger '${name}' does not exist!`);
         if (!exists) this.ledgers.push({ name, parent: parent ?? "" });
+        const stored = this.ledgers.find((ledger) => ledger.name.toLowerCase() === name.toLowerCase())!;
+        if (exists && parent) stored.parent = parent;
+        // Altering a ledger with another NAME inside renames it.
+        if (exists && !this.ignoreRenames) stored.name = first(inner, "NAME") ?? stored.name;
+        storeLedgerDetails(stored, inner);
         return importResponseXml(exists ? { altered: 1 } : { created: 1 });
       }
       if (kind === "UNIT") {
@@ -230,6 +262,13 @@ export class FakeTally {
       case "QTC Units": return new Response(collectionXml("UNIT", this.units), { status: 200 });
       case "QTC Godowns": return new Response(collectionXml("GODOWN", this.godowns), { status: 200 });
       case "QTC Ledger Balances": return new Response(balanceXml("LEDGER", this.ledgers), { status: 200 });
+      case "QTC Ledger Details": return new Response(ledgerDetailsXml(this.ledgers), { status: 200 });
+      case "QTC One Ledger": {
+        const wanted = parseXml(body).children[1].children[0].children[1].children[0].children.find((node) => node.name === "SYSTEM")!.text;
+        const name = /^\$Name = "(.*)"$/.exec(wanted)![1].toLowerCase();
+        return new Response(ledgerDetailsXml(this.ledgers.filter((ledger) => ledger.name.toLowerCase() === name)), { status: 200 });
+      }
+      case "QTC Company Dates": return new Response(collectionXml("COMPANY", this.companies).replace(/<ALTERID/g, '<BOOKSFROM TYPE="Date">20260401</BOOKSFROM><ALTERID'), { status: 200 });
       case "QTC Stock Balances": return new Response(balanceXml("STOCKITEM", this.stockItems), { status: 200 });
       default: return new Response("<RESPONSE>Unknown Request, cannot be processed</RESPONSE>", { status: 200 });
     }

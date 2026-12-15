@@ -2,7 +2,7 @@
   "name": "quickapp-tally-connector",
   "productName": "QuickApp Tally Connector",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "QuickApp Tally Connector - connects TallyPrime on this computer to QuickApp Cloud.",
   "author": "QuickApp",
   "type": "module",

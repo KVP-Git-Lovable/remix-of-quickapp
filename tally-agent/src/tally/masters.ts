@@ -57,12 +57,13 @@ export function readMasters(objects: TallyObject[], expectedElement: string, war
   return out;
 }
 
-/** Walks up the group tree. Returns the top-level group and whether the path passes through `Duties & Taxes`. */
-export function resolveGroup(parent: string | null, groupParents: Map<string, string | null>): { primary: string | null; isTax: boolean } {
+/** Walks up the group tree. Returns the top-level group and whether the path passes through `Duties & Taxes` or `Sundry Debtors`. */
+export function resolveGroup(parent: string | null, groupParents: Map<string, string | null>): { primary: string | null; isTax: boolean; isCustomer: boolean } {
   const tax = TAX_PRIMARY_GROUP.toLowerCase();
   let current = parent;
   let primary = parent;
   let isTax = false;
+  let isCustomer = false;
   const seen = new Set<string>();
   while (current) {
     const key = current.toLowerCase();
@@ -70,9 +71,10 @@ export function resolveGroup(parent: string | null, groupParents: Map<string, st
     seen.add(key);
     primary = current;
     if (key === tax) isTax = true;
+    if (key === "sundry debtors") isCustomer = true;
     current = groupParents.get(key) ?? null;
   }
-  return { primary, isTax };
+  return { primary, isTax, isCustomer };
 }
 
 function toRecord(type: MasterType, raw: RawMaster, metadata: Record<string, unknown> = {}): MasterRecord {
@@ -103,8 +105,8 @@ export function transformMasters(raw: RawSnapshot, warnings: string[] = []): Mas
   };
 
   for (const ledger of raw.ledgers) {
-    const { primary, isTax } = resolveGroup(ledger.parent, groupParents);
-    add(toRecord(isTax ? "TAX_LEDGER" : "LEDGER", ledger, primary ? { primary_group: primary } : {}));
+    const { primary, isTax, isCustomer } = resolveGroup(ledger.parent, groupParents);
+    add(toRecord(isTax ? "TAX_LEDGER" : "LEDGER", ledger, { ...(primary ? { primary_group: primary } : {}), ...(isCustomer ? { customer_group: true } : {}) }));
   }
   for (const item of raw.stockItems) add(toRecord("STOCK_ITEM", item));
   for (const unit of raw.units) add(toRecord("UNIT", unit));

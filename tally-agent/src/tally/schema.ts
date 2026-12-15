@@ -156,6 +156,36 @@
 //   STILL NOT TRIED ON A REAL TALLYPRIME: a licensed TallyPrime; the STOCKITEM
 //   import and Sales vouchers with item lines ("full" scope); stock-item
 //   balances; whether REMOTEID stops a voucher being stored twice.
+//
+// H. LEDGER DETAILS (2026-12-15, the same installation as section G)
+//   OBSERVED:
+//   * The ledger screen shows two dated sections, LEDMAILINGDETAILS.LIST
+//     (ADDRESS.LIST, APPLICABLEFROM, PINCODE, MAILINGNAME, STATE, CITY,
+//     COUNTRY) and LEDGSTREGDETAILS.LIST (APPLICABLEFROM, GSTREGISTRATIONTYPE,
+//     STATE, GSTIN, ...). A ledger filled in by hand has one entry in each,
+//     applying from the day the books begin.
+//   * The direct elements of section E do not reach that screen: ADDRESS.LIST
+//     was answered with ALTERED 1 and dropped, PARTYGSTIN was kept apart with
+//     an empty GST section. LEDGERPHONE is kept.
+//   * LEDMAILINGDETAILS.LIST in an import (ACTION "Alter") is stored and fills
+//     the direct elements too; sending the same entry again does not add one.
+//   * The section that is sent replaces the entry: a field left out of it is
+//     erased. A ledger sent without the section keeps it.
+//   * <FETCH> with "LedMailingDetails.*" and "LedGSTRegDetails.*" exports the
+//     sections; a FILTER on $Name selects one ledger, whatever its letter case.
+//   * Company methods "StartingFrom" and "BooksFrom" (YYYYMMDD).
+//   * LEDGSTREGDETAILS.LIST (GSTREGISTRATIONTYPE "Regular", GSTIN) and
+//     LEDGERCONTACT in an import are stored and read back the same; sending the
+//     GST section again does not add an entry.
+//   * Kannada and Hindi text comes back unchanged.
+//   * 121 ledgers were altered this way in one run: every field that was sent
+//     read back the same, and no balance and no other ledger changed.
+//   NOT TRIED: EMAIL and INCOMETAXNUMBER (QuickApp had no such values); a
+//   section with more than one dated entry; the spelling of states with "&";
+//   renaming (<LEDGER NAME="old" ACTION="Alter"> with the new name in NAME,
+//   Tally's documented form). After each ledger import the agent reads the
+//   ledger back: a detail that is missing is reported, and a rename that did
+//   not happen fails the job.
 import { escapeXml } from "./xml.ts";
 
 export interface CollectionSpec {
@@ -165,6 +195,10 @@ export interface CollectionSpec {
   type: string;
   /** Methods to export for each object. */
   methods: readonly string[];
+  /** Methods named through FETCH instead, which also exports the entries of a section ("LedMailingDetails.*"). */
+  fetch?: readonly string[];
+  /** TDL condition an object must meet to be exported. */
+  filter?: string;
   /** Expected response element name (used only for a sanity warning). */
   element: string;
 }
@@ -190,12 +224,35 @@ export const BALANCE_COLLECTIONS = {
   stockItems: { id: "QTC Stock Balances", type: "StockItem", methods: ["Name", "ClosingBalance"], element: "STOCKITEM" },
 } as const satisfies Record<string, CollectionSpec>;
 
+/** Address, GST and contact details of a ledger (section H). Filter for one ledger: oneLedgerCollection. */
+export const LEDGER_DETAILS_COLLECTION: CollectionSpec = {
+  id: "QTC Ledger Details", type: "Ledger", methods: [], element: "LEDGER",
+  fetch: [
+    "Name", "Parent", "Address", "LedStateName", "CountryOfResidence", "PinCode", "LedgerPhone", "LedgerMobile", "LedgerContact",
+    "Email", "IncomeTaxNumber", "PartyGSTIN", "GSTRegistrationType", "LedMailingDetails.*", "LedGSTRegDetails.*", "ContactDetails.*",
+  ],
+};
+
+/** The same for one ledger. TDL text cannot contain a double quote: such a name is looked up among all ledgers. */
+export function oneLedgerCollection(name: string): CollectionSpec {
+  return name.includes('"') ? LEDGER_DETAILS_COLLECTION
+    : { ...LEDGER_DETAILS_COLLECTION, id: "QTC One Ledger", filter: `$Name = "${name.trim()}"` };
+}
+
+export const COMPANY_DATES_COLLECTION: CollectionSpec = {
+  id: "QTC Company Dates", type: "Company", methods: ["Name", "StartingFrom", "BooksFrom"], element: "COMPANY",
+};
+
 /** Tally's reserved group for tax ledgers. Ledgers anywhere under it are tax ledgers. Not yet exercised on real data (section C). */
 export const TAX_PRIMARY_GROUP = "Duties & Taxes";
 
 /** Builds an "export collection" request. `company` scopes it to one open company. */
 export function buildCollectionRequest(spec: CollectionSpec, company?: string | null): string {
   const methods = spec.methods.map((method) => `<NATIVEMETHOD>${escapeXml(method)}</NATIVEMETHOD>`).join("");
+  const fetched = spec.fetch?.length ? `<FETCH>${spec.fetch.map(escapeXml).join(", ")}</FETCH>` : "";
+  const filterName = `${spec.id.replace(/[^A-Za-z0-9]/g, "")}Filter`;
+  const filter = spec.filter ? `<FILTER>${filterName}</FILTER>` : "";
+  const formula = spec.filter ? `<SYSTEM TYPE="Formulae" NAME="${filterName}">${escapeXml(spec.filter)}</SYSTEM>` : "";
   const scope = company ? `<SVCURRENTCOMPANY>${escapeXml(company)}</SVCURRENTCOMPANY>` : "";
   return (
     "<ENVELOPE>" +
@@ -209,8 +266,8 @@ export function buildCollectionRequest(spec: CollectionSpec, company?: string | 
         `<STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>${scope}</STATICVARIABLES>` +
         "<TDL><TDLMESSAGE>" +
           `<COLLECTION NAME="${escapeXml(spec.id)}" ISINITIALIZE="Yes">` +
-            `<TYPE>${escapeXml(spec.type)}</TYPE>${methods}` +
-          "</COLLECTION>" +
+            `<TYPE>${escapeXml(spec.type)}</TYPE>${methods}${fetched}${filter}` +
+          "</COLLECTION>" + formula +
         "</TDLMESSAGE></TDL>" +
       "</DESC></BODY>" +
     "</ENVELOPE>"

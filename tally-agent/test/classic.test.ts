@@ -107,8 +107,9 @@ test("RUN_SYNC delivers masters with closing balances (what a customer owes is p
   const ack = backend.finished.get(id(1))!.body;
   assert.equal(ack.status, "synced");
   const byName = new Map<string, any>(ack.pulled_records.map((record: any) => [record.name, record]));
-  assert.deepEqual(byName.get("ABC Traders").metadata, { primary_group: "Current Assets", closing_balance: 1500.5, outstanding_amount: 1500.5 });
-  assert.deepEqual(byName.get("Advance Shop").metadata, { primary_group: "Current Assets", closing_balance: -200, outstanding_amount: 0 });
+  const blank = { address: null, phone: null, state: null, pincode: null, country: null, contact_name: null, email: null, gstin: null, gst_registration_type: null, pan: null };
+  assert.deepEqual(byName.get("ABC Traders").metadata, { primary_group: "Current Assets", customer_group: true, ...blank, closing_balance: 1500.5, outstanding_amount: 1500.5 });
+  assert.deepEqual(byName.get("Advance Shop").metadata, { primary_group: "Current Assets", customer_group: true, ...blank, closing_balance: -200, outstanding_amount: 0 });
   assert.equal(byName.get("Quiet Shop").metadata.outstanding_amount, 0);
   assert.equal(byName.get("Sales").metadata.closing_balance, undefined, "no balance is invented where Tally sent none");
   assert.equal(byName.get("Widget").metadata.closing_stock, 12);
@@ -161,7 +162,9 @@ test("LEDGER: created in TallyPrime and acknowledged with TallyPrime's own count
   assert.match(xml, /<REPORTNAME>All Masters<\/REPORTNAME>/);
   assert.match(xml, /<SVCURRENTCOMPANY>Acme Traders<\/SVCURRENTCOMPANY>/);
   assert.match(xml, /<LEDGER NAME="New &amp; Shop" ACTION="Create"><NAME>New &amp; Shop<\/NAME><PARENT>Sundry Debtors<\/PARENT>/);
-  assert.match(xml, /<ADDRESS>12 Main Road<\/ADDRESS><ADDRESS>Town<\/ADDRESS>/);
+  assert.match(xml, /<LEDMAILINGDETAILS.LIST><APPLICABLEFROM>20260401<\/APPLICABLEFROM><ADDRESS.LIST TYPE="String"><ADDRESS>12 Main Road, Town<\/ADDRESS><\/ADDRESS.LIST>/);
+  assert.match(xml, /<STATE>Karnataka<\/STATE><COUNTRY>India<\/COUNTRY><\/LEDMAILINGDETAILS.LIST>/);
+  assert.match(xml, /<GSTREGISTRATIONTYPE>Regular<\/GSTREGISTRATIONTYPE><GSTIN>29ABCDE1234F1Z5<\/GSTIN><\/LEDGSTREGDETAILS.LIST>/);
   const ack = backend.finished.get(id(1))!.body;
   assert.equal(ack.status, "synced");
   assert.equal(ack.tally_response.created, 1);

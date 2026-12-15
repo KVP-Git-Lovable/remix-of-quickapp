@@ -43,6 +43,14 @@ export function escapeXml(value: string): string {
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
+/** Writes a node back as XML. Elements without any content are left out. */
+export function serializeXml(node: XmlNode): string {
+  const inner = node.children.map(serializeXml).join("") || escapeXml(node.text);
+  if (!inner) return "";
+  const attrs = Object.entries(node.attrs).map(([name, value]) => ` ${name}="${escapeXml(value)}"`).join("");
+  return `<${node.name}${attrs}>${inner}</${node.name}>`;
+}
+
 const fail = (what: string) => new AgentError("tally_invalid_xml", `TallyPrime returned XML that could not be read (${what})`, { retryable: true });
 
 function parseAttributes(source: string): Record<string, string> {

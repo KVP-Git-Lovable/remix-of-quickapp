@@ -177,7 +177,7 @@ test("master transformation: backend record shape, tax ledgers and primary group
 
   assert.deepEqual(snapshot.records[0], {
     master_type: "LEDGER", name: "ABC Traders", parent_group: "Sundry Debtors",
-    tally_guid: "guid-ABC Traders", tally_alter_id: "123", metadata: { primary_group: "Current Assets" },
+    tally_guid: "guid-ABC Traders", tally_alter_id: "123", metadata: { primary_group: "Current Assets", customer_group: true },
   });
   const byName = new Map(snapshot.records.map((record) => [record.name, record]));
   assert.equal(byName.get("Sales")!.master_type, "LEDGER");
@@ -208,8 +208,8 @@ test("master transformation: backend record shape, tax ledgers and primary group
 
 test("master transformation: group cycles, duplicates and unusable names", () => {
   const cyclic = new Map<string, string | null>([["a", "B"], ["b", "A"]]);
-  assert.deepEqual(resolveGroup("A", cyclic), { primary: "B", isTax: false });
-  assert.deepEqual(resolveGroup(null, cyclic), { primary: null, isTax: false });
+  assert.deepEqual(resolveGroup("A", cyclic), { primary: "B", isTax: false, isCustomer: false });
+  assert.deepEqual(resolveGroup(null, cyclic), { primary: null, isTax: false, isCustomer: false });
 
   const warnings: string[] = [];
   const master = (name: string) => ({ name, parent: null, guid: "g", alterId: "1" });

@@ -16,6 +16,10 @@
 //     prerequisites the job itself names and TallyPrime reported missing: the
 //     stock group and the unit of a stock item, the sales ledger of a sales
 //     voucher, and its party ledger when the job carries the party's details;
+//   * a ledger is read before it is written: TallyPrime erases what a section
+//     does not repeat, so the details QuickApp does not name are sent back as
+//     they were. It is read again afterwards, and details TallyPrime did not
+//     keep are reported (fields_not_kept), never assumed stored;
 //   * the sync scope (SyncScope) decides which records are sent at all. A
 //     record outside it is reported as failed with a reason that starts with
 //     OUT_OF_SCOPE, and nothing is sent to TallyPrime for it;
@@ -29,10 +33,12 @@ import { assertSameCompany } from "../tally/company.ts";
 import {
   dateRefused, displayDate, educationalDates, importEnvelope, importFailureMessage, isoDay, ledgerXml, readImportResponse,
   receiptVoucherXml, salesImbalance, salesVoucherXml, stockGroupXml, stockItemXml, unitXml, type ImportResult,
-  type LedgerInput, type LedgerLine, type SalesItem, type SalesVoucherInput,
+  type LedgerLine, type SalesItem, type SalesVoucherInput,
 } from "../tally/import.ts";
+import { detailsNotKept, fetchBooksFrom, fetchLedger, fetchLedgerDetails, planLedger, type LedgerDetails, type LedgerPlan } from "../tally/ledgerDetails.ts";
 import { fetchBalances, fetchMasters, readMasters } from "../tally/masters.ts";
 import { MASTER_COLLECTIONS } from "../tally/schema.ts";
+import { childText } from "../tally/xml.ts";
 import { splitIntoBatches, type JobOutcome } from "./pullMasters.ts";
 
 export const CLASSIC_PULL_TYPES: readonly string[] = ["RUN_SYNC", "PULL_MASTERS", "PULL_OUTSTANDING"];
@@ -160,6 +166,17 @@ const UNREACHABLE = new Set(["tally_unreachable", "tally_company_unavailable"]);
 // ---------------------------------------------------------------------------
 // TALLY_TO_APP
 // ---------------------------------------------------------------------------
+/** Like the balances: masters are still useful without the details, but losing the connection fails the pull. */
+async function readDetails(context: ClassicContext): Promise<{ ledgers: Map<string, LedgerDetails>; warnings: string[] }> {
+  try {
+    return { ledgers: await fetchLedgerDetails(context.tally, context.company.name), warnings: [] };
+  } catch (raw) {
+    const error = toAgentError(raw, "tally_error");
+    if (UNREACHABLE.has(error.code) || error.code === "tally_timeout" || error.code === "tally_http_error") throw error;
+    return { ledgers: new Map(), warnings: [`ledger details could not be retrieved: ${error.message}`] };
+  }
+}
+
 async function runPull(job: AgentJob, context: ClassicContext): Promise<JobOutcome> {
   const { tally, company, logger } = context;
   let records: MasterRecord[];
@@ -169,11 +186,15 @@ async function runPull(job: AgentJob, context: ClassicContext): Promise<JobOutco
     const snapshot = await fetchMasters(tally, company.name);
     if (snapshot.records.length === 0) throw new AgentError("tally_incomplete_data", "TallyPrime returned no masters", { retryable: true });
     const balances = await fetchBalances(tally, company.name);
+    const details = await readDetails(context);
     await assertSameCompany(tally, company.guid, context.preferredCompanyName);
-    warnings = [...snapshot.warnings, ...balances.warnings];
+    warnings = [...snapshot.warnings, ...balances.warnings, ...details.warnings];
     counts = snapshot.counts;
-    records = snapshot.records.map((record) => {
-      const key = record.name.trim().toLowerCase();
+    records = snapshot.records.map((found) => {
+      const key = found.name.trim().toLowerCase();
+      // Every detail is named, with null for a blank: QuickApp can tell "blank in TallyPrime" from "not reported".
+      const record = found.master_type === "LEDGER" && details.ledgers.has(key)
+        ? { ...found, metadata: { ...found.metadata, ...details.ledgers.get(key)! } } : found;
       if (record.master_type === "LEDGER" && balances.ledgers.has(key)) {
         const balance = balances.ledgers.get(key)!;
         // What the party owes. A credit balance (an advance) is not an outstanding amount.
@@ -239,22 +260,72 @@ function responseOf(result: ImportResult, extra: Record<string, unknown> = {}): 
 const pushed = (note: string | null = null): Extract<JobOutcome, { status: "synced" }> =>
   ({ status: "synced", recordsSent: 1, recordsAccepted: 1, recordsRejected: 0, snapshotComplete: true, warnings: [], note });
 
-function ledgerInput(payload: Record<string, unknown>, action: "Create" | "Alter"): LedgerInput {
-  return {
-    name: required(payload, "name"), parentGroup: required(payload, "parent_group"), action,
-    address: text(payload, "address", 500), phone: text(payload, "phone", 60),
-    state: text(payload, "state", 100), gstin: text(payload, "gstin", 30),
-  };
+/** Reads the ledger and works out what to send, so that nothing TallyPrime already holds is lost. */
+async function preparedLedger(payload: Record<string, unknown>, action: "Create" | "Alter", context: ClassicContext): Promise<LedgerPlan> {
+  const name = required(payload, "name");
+  const group = required(payload, "parent_group");
+  const previous = text(payload, "previous_name");
+  let existing = await fetchLedger(context.tally, context.company.name, name);
+  let currentName: string | null = null;
+  if (previous && previous !== name) {
+    const old = await fetchLedger(context.tally, context.company.name, previous);
+    // Without this, the details of one party would be written over those of another.
+    if (old && existing && !sameName(previous, name)) {
+      throw new AgentError("ledger_name_in_use", `"${previous}" was not renamed: TallyPrime already has another ledger called "${name}"`, { retryable: false });
+    }
+    // Already renamed (by hand, or by this job before its answer was lost): nothing is left to rename.
+    if (old && (!existing || sameName(previous, name))) { existing = old; currentName = old.attrs.NAME ?? previous; }
+  }
+  return planLedger({
+    name, currentName,
+    // A ledger stays in the group it was put in by hand.
+    parentGroup: (existing && childText(existing, "PARENT")) ?? group,
+    action: existing ? "Alter" : action,
+  }, {
+    address: text(payload, "address", 1000), phone: text(payload, "phone", 60), state: text(payload, "state", 100),
+    pincode: text(payload, "pincode", 20), country: text(payload, "country", 100), contact_name: text(payload, "contact_name", 200),
+    email: text(payload, "email", 200), gstin: text(payload, "gstin", 30),
+    gst_registration_type: text(payload, "gst_registration_type", 60), pan: text(payload, "pan", 20),
+  }, existing, () => fetchBooksFrom(context.tally, context.company.name));
+}
+
+/** Reads the ledger back. TallyPrime counts a ledger as altered even when it dropped a detail. */
+async function notKept(plan: LedgerPlan, context: ClassicContext): Promise<string[] | null> {
+  if (Object.keys(plan.expected).length === 0) return [];
+  try {
+    const stored = await fetchLedger(context.tally, context.company.name, plan.input.name);
+    return stored ? detailsNotKept(plan.expected, stored) : Object.keys(plan.expected);
+  } catch (raw) {
+    context.logger.warn("The ledger was stored but could not be read back", { error: toAgentError(raw, "tally_error").message });
+    return null;
+  }
 }
 
 async function pushLedger(job: AgentJob, payload: Record<string, unknown>, context: ClassicContext): Promise<JobOutcome> {
-  const input = ledgerInput(payload, text(payload, "action") === "alter" ? "Alter" : "Create");
-  if (context.scope === "core" && !sameName(input.parentGroup, RETAILER_GROUP)) {
+  if (context.scope === "core" && !sameName(required(payload, "parent_group"), RETAILER_GROUP)) {
     return outOfScope(context, job, `only ledgers under ${RETAILER_GROUP} are sent`);
   }
-  const { result } = await send(context, "All Masters", ledgerXml(input));
+  const plan = await preparedLedger(payload, text(payload, "action") === "alter" ? "Alter" : "Create", context);
+  const { result } = await send(context, "All Masters", ledgerXml(plan.input));
   if (!result.ok) return reportFailure(context, job, importFailureMessage(result), responseOf(result));
-  return reportSynced(context, job, { response: responseOf(result) }, pushed());
+  // An import that left the old name in place must not count as a rename.
+  if (plan.input.currentName && !sameName(plan.input.currentName, plan.input.name)
+    && !(await fetchLedger(context.tally, context.company.name, plan.input.name))) {
+    return reportFailure(context, job, `TallyPrime did not rename "${plan.input.currentName}" to "${plan.input.name}"`, responseOf(result));
+  }
+  const missing = await notKept(plan, context);
+  const notes = [
+    plan.notSent.length ? `Not sent because the value is not valid: ${plan.notSent.join(", ")}` : null,
+    missing?.length ? `TallyPrime did not keep: ${missing.join(", ")}` : null,
+    missing === null ? "The ledger could not be read back to check its details" : null,
+  ].filter(Boolean);
+  if (notes.length) context.logger.warn("A ledger was stored without all of its details", { job_id: job.id, fields_not_sent: plan.notSent, fields_not_kept: missing });
+  return reportSynced(context, job, {
+    response: responseOf(result, {
+      details_checked: missing !== null, details_stored: Object.keys(plan.expected).filter((key) => missing !== null && !missing.includes(key)),
+      fields_not_sent: plan.notSent, fields_not_kept: missing ?? [],
+    }),
+  }, pushed(notes.length ? notes.join("; ") : null));
 }
 
 /**
@@ -324,7 +395,7 @@ async function pushStockItem(job: AgentJob, payload: Record<string, unknown>, co
 // Vouchers
 // ---------------------------------------------------------------------------
 /** A ledger the job names, to be created when TallyPrime says it does not exist. */
-interface LedgerFix { name: string; xml: string; what: string }
+interface LedgerFix { name: string; xml: () => string | Promise<string>; what: string }
 interface VoucherSent {
   result: ImportResult;
   /** Names of the ledgers that were created, by what they are ("party ledger", "sales ledger"). */
@@ -355,7 +426,7 @@ async function sendVoucher(
     const missing = missingName(result, "Ledger");
     const fix = missing ? fixes.find((item) => sameName(item.name, missing) && !(item.what in created)) : undefined;
     if (fix) {
-      const made = (await send(context, "All Masters", fix.xml)).result;
+      const made = (await send(context, "All Masters", await fix.xml())).result;
       if (!made.ok) return { result, created, movedTo, failure: { message: `The ${fix.what} could not be created: ${importFailureMessage(made)}`, result: made } };
       created[fix.what] = fix.name;
     } else if (dateRefused(result)) {
@@ -441,9 +512,12 @@ async function pushSales(job: AgentJob, payload: Record<string, unknown>, contex
   }
   const input = salesInput(job, payload);
   const details = isObject(payload.party_details) ? payload.party_details : null;
-  const fixes: LedgerFix[] = [{ name: input.salesLedger, what: "sales ledger", xml: ledgerXml({ name: input.salesLedger, parentGroup: SALES_GROUP, action: "Create" }) }];
+  const fixes: LedgerFix[] = [{ name: input.salesLedger, what: "sales ledger", xml: () => ledgerXml({ name: input.salesLedger, parentGroup: SALES_GROUP, action: "Create" }) }];
   if (details && text(details, "parent_group")) {
-    fixes.unshift({ name: input.party, what: "party ledger", xml: ledgerXml(ledgerInput({ ...details, name: input.party }, "Create")) });
+    fixes.unshift({
+      name: input.party, what: "party ledger",
+      xml: async () => ledgerXml((await preparedLedger({ ...details, name: input.party }, "Create", context)).input),
+    });
   }
   const sent = await sendVoucher(context, input, (date, narration) => salesVoucherXml({ ...input, date, narration }), fixes);
   if (sent.failure) return reportFailure(context, job, sent.failure.message, responseOf(sent.failure.result));

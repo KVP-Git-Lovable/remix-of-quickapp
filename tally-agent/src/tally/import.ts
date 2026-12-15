@@ -11,7 +11,7 @@
 // A request is reported as successful only when TallyPrime's own counters say
 // so (see readImportResponse). HTTP 200 alone means nothing.
 import { AgentError } from "../errors.ts";
-import { escapeXml, parseXml, type XmlNode } from "./xml.ts";
+import { escapeXml, parseXml, serializeXml, type XmlNode } from "./xml.ts";
 
 // ---------------------------------------------------------------------------
 // Response
@@ -147,25 +147,28 @@ export function importEnvelope(report: "All Masters" | "Vouchers", company: stri
 
 export interface LedgerInput {
   name: string;
+  /** The name TallyPrime has now, when this import renames the ledger. */
+  currentName?: string | null;
   parentGroup: string;
   action: "Create" | "Alter";
-  address?: string | null;
   phone?: string | null;
-  state?: string | null;
-  gstin?: string | null;
+  contact?: string | null;
+  email?: string | null;
+  pan?: string | null;
+  /** Complete dated sections (address and GST details); ledgerDetails.ts prepares them. */
+  sections?: XmlNode[];
 }
 
 export function ledgerXml(input: LedgerInput): string {
-  const lines = (input.address ?? "").split(/\r?\n|,\s*/).map((line) => line.trim()).filter(Boolean).slice(0, 4);
-  const address = lines.length ? `<ADDRESS.LIST TYPE="String">${lines.map((line) => el("ADDRESS", line.slice(0, 120))).join("")}</ADDRESS.LIST>` : "";
   return (
-    `<LEDGER NAME="${escapeXml(input.name)}" ACTION="${input.action}">` +
+    `<LEDGER NAME="${escapeXml(input.currentName ?? input.name)}" ACTION="${input.action}">` +
       el("NAME", input.name) +
       el("PARENT", input.parentGroup) +
-      address +
       el("LEDGERPHONE", input.phone) +
-      el("LEDSTATENAME", input.state) +
-      el("PARTYGSTIN", input.gstin) +
+      el("LEDGERCONTACT", input.contact) +
+      el("EMAIL", input.email) +
+      el("INCOMETAXNUMBER", input.pan) +
+      (input.sections ?? []).map(serializeXml).join("") +
     "</LEDGER>"
   );
 }
