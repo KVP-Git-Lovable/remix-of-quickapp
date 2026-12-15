@@ -1,0 +1,30 @@
+{
+  "name": "quickapp-tally-connector",
+  "productName": "QuickApp Tally Connector",
+  "private": true,
+  "version": "0.4.0",
+  "description": "QuickApp Tally Connector - connects TallyPrime on this computer to QuickApp Cloud.",
+  "author": "QuickApp",
+  "type": "module",
+  "main": "dist/desktop/src/main/main.js",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && electron .",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "icons": "node scripts/make-icons.mjs",
+    "mock:backend": "node scripts/mock-backend.ts",
+    "smoke": "node scripts/build.mjs && node scripts/smoke.ts",
+    "pack:win": "node scripts/build.mjs && electron-builder --win --x64 --dir --publish never",
+    "dist:win": "node scripts/build.mjs && electron-builder --win nsis --x64 --publish never",
+    "smoke:classic": "node scripts/build.mjs && node scripts/smoke-classic.ts"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "typescript": "7.0.2"
+  }
+}

@@ -24208,12 +24208,25 @@ export type Database = {
           id: string
           last_heartbeat_at: string | null
           pairing_code: string | null
+          pairing_code_hash: string | null
+          pairing_consumed_at: string | null
+          pairing_expires_at: string | null
+          revoked_at: string | null
+          revoked_by: string | null
           status: string
           sync_config: NonNullable<Json>
           tally_port: number
           tenant_id: string
           token_hash: string | null
+          token_issued_at: string | null
           updated_at: string
+          agent_version: string | null
+          last_error: string | null
+          paired_at: string | null
+          tally_company_guid: string | null
+          tally_status: string
+          tally_status_at: string | null
+          tally_version: string | null
         }
         ComputedFields: never
         Insert: {
@@ -24223,12 +24236,24 @@ export type Database = {
           id?: string
           last_heartbeat_at?: string | null
           pairing_code?: string | null
+          pairing_code_hash?: string | null
+          pairing_consumed_at?: string | null
+          pairing_expires_at?: string | null
+          revoked_at?: string | null
+          revoked_by?: string | null
           status?: string
           sync_config?: NonNullable<Json>
           tally_port?: number
           tenant_id: string
           token_hash?: string | null
           updated_at?: string
+          agent_version?: string | null
+          last_error?: string | null
+          paired_at?: string | null
+          tally_company_guid?: string | null
+          tally_status?: string
+          tally_status_at?: string | null
+          tally_version?: string | null
         }
         Update: {
           agent_name?: string
@@ -24237,12 +24262,24 @@ export type Database = {
           id?: string
           last_heartbeat_at?: string | null
           pairing_code?: string | null
+          pairing_code_hash?: string | null
+          pairing_consumed_at?: string | null
+          pairing_expires_at?: string | null
+          revoked_at?: string | null
+          revoked_by?: string | null
           status?: string
           sync_config?: NonNullable<Json>
           tally_port?: number
           tenant_id?: string
           token_hash?: string | null
           updated_at?: string
+          agent_version?: string | null
+          last_error?: string | null
+          paired_at?: string | null
+          tally_company_guid?: string | null
+          tally_status?: string
+          tally_status_at?: string | null
+          tally_version?: string | null
         }
         Relationships: []
       }
@@ -24293,6 +24330,7 @@ export type Database = {
           tally_guid: string | null
           tenant_id: string
           updated_at: string
+          last_seen_job_id: string | null
         }
         ComputedFields: never
         Insert: {
@@ -24307,6 +24345,7 @@ export type Database = {
           tally_guid?: string | null
           tenant_id: string
           updated_at?: string
+          last_seen_job_id?: string | null
         }
         Update: {
           agent_id?: string
@@ -24320,6 +24359,7 @@ export type Database = {
           tally_guid?: string | null
           tenant_id?: string
           updated_at?: string
+          last_seen_job_id?: string | null
         }
         Relationships: [
           {
@@ -24353,6 +24393,12 @@ export type Database = {
           tally_response: Json | null
           tenant_id: string
           updated_at: string
+          attempt_count: number
+          created_by: string | null
+          max_attempts: number
+          next_attempt_at: string | null
+          origin: string
+          records_received: number
         }
         ComputedFields: never
         Insert: {
@@ -24376,6 +24422,12 @@ export type Database = {
           tally_response?: Json | null
           tenant_id: string
           updated_at?: string
+          attempt_count?: number
+          created_by?: string | null
+          max_attempts?: number
+          next_attempt_at?: string | null
+          origin?: string
+          records_received?: number
         }
         Update: {
           created_at?: string
@@ -24398,6 +24450,12 @@ export type Database = {
           tally_response?: Json | null
           tenant_id?: string
           updated_at?: string
+          attempt_count?: number
+          created_by?: string | null
+          max_attempts?: number
+          next_attempt_at?: string | null
+          origin?: string
+          records_received?: number
         }
         Relationships: [
           {
@@ -29840,18 +29898,27 @@ export type Database = {
       tally_ack_agent_job: {
         Args: {
           p_agent_id: string
+          p_company_guid?: string
           p_error_message?: string
           p_job_id: string
           p_records?: Json
+          p_retryable?: boolean
+          p_snapshot_complete?: boolean
           p_status: string
           p_tally_alter_id?: string
           p_tally_guid?: string
           p_tally_response?: Json
         }
-        Returns: undefined
+        Returns: Json
       }
       tally_claim_agent_jobs: {
-        Args: { p_agent_id: string; p_limit?: number }
+        Args: {
+          p_agent_id: string
+          p_company_guid: string
+          p_company_name?: string
+          p_limit?: number
+          p_record_types?: string[]
+        }
         Returns: {
           created_at: string
           direction: string
@@ -29873,6 +29940,12 @@ export type Database = {
           tally_response: Json | null
           tenant_id: string
           updated_at: string
+          attempt_count: number
+          created_by: string | null
+          max_attempts: number
+          next_attempt_at: string | null
+          origin: string
+          records_received: number
         }[]
         SetofOptions: {
           from: "*"
@@ -29885,14 +29958,28 @@ export type Database = {
         Args: {
           p_agent_id?: string
           p_agent_name?: string
+          p_pairing_ttl_minutes?: number
           p_tally_port?: number
           p_tenant_id: string
         }
         Returns: {
           agent_id: string
-          agent_token: string
           pairing_code: string
+          pairing_expires_at: string
+          replaces_connected_agent: boolean
         }[]
+      }
+      tally_retry_failed_jobs: {
+        Args: { p_job_id?: string; p_tenant_id: string }
+        Returns: number
+      }
+      tally_revoke_agent_credentials: {
+        Args: {
+          p_agent_id: string
+          p_revoke_device_token?: boolean
+          p_revoke_pairing_code?: boolean
+        }
+        Returns: undefined
       }
       to_base_qty: {
         Args: { p_product_id: string; p_qty: number; p_uom_code: string }

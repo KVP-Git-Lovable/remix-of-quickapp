@@ -14,5 +14,8 @@ verify_jwt = false
 [functions.tally-agent-poll]
 verify_jwt = false
 
+[functions.tally-agent-heartbeat]
+verify_jwt = false
+
 [functions.tally-agent-ack]
 verify_jwt = false

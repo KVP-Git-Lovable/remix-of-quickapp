@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuickApp Tally Connector</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body data-screen="loading">
+  <svg class="defs" aria-hidden="true" focusable="false" width="0" height="0">
+    <symbol id="mark" viewBox="0 0 64 64">
+      <rect width="64" height="64" rx="14" fill="#151d2f"/>
+      <path d="M16 24h32M39 15.5l9 8.5-9 8.5" fill="none" stroke="#fff" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M48 40H16M25 31.5 16 40l9 8.5" fill="none" stroke="#dea848" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
+
+  <div class="app">
+    <aside class="sidebar" id="sidebar" hidden>
+      <div class="brand">
+        <svg class="mark" aria-hidden="true"><use href="#mark"/></svg>
+        <div>
+          <strong>QuickApp</strong>
+          <span>Tally Connector</span>
+        </div>
+      </div>
+      <nav class="nav" aria-label="Sections">
+        <button type="button" class="nav-item" data-nav="home" id="nav-home">Dashboard</button>
+        <button type="button" class="nav-item" data-nav="activity">Sync Activity</button>
+        <button type="button" class="nav-item" data-nav="settings">Settings</button>
+        <button type="button" class="nav-item" data-nav="logs">Logs</button>
+      </nav>
+      <div class="sidebar-foot">
+        <span class="pill pill-on-dark" id="side-agent" data-tone="idle"><i></i><span class="pill-label">Agent</span></span>
+        <span class="version">Version <span data-bind="app-version"></span></span>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <!-- A. Welcome -->
+      <section class="screen screen-center" id="screen-welcome" hidden>
+        <div class="hero">
+          <svg class="mark mark-lg" aria-hidden="true"><use href="#mark"/></svg>
+          <h1>QuickApp Tally Connector</h1>
+          <p class="version">Version <span data-bind="app-version"></span></p>
+          <p class="lead">This application connects TallyPrime on this computer to QuickApp Cloud. When QuickApp asks for them, it reads your Tally masters (ledgers, stock items, units and godowns) and sends them securely. Nobody has to export files by hand.</p>
+          <ul class="checklist">
+            <li>TallyPrime is open on this computer, with your company loaded</li>
+            <li>You have a pairing code from the QuickApp Admin Panel</li>
+            <li id="welcome-address-item">You know your QuickApp Cloud address</li>
+          </ul>
+          <button type="button" class="btn btn-primary btn-lg" id="welcome-start">Get Started</button>
+        </div>
+      </section>
+
+      <!-- B. Pairing -->
+      <section class="screen" id="screen-pairing" hidden>
+        <header class="page-head">
+          <div>
+            <h1>Pair this computer</h1>
+            <p>Pairing links this computer to your company in QuickApp. You do it once.</p>
+          </div>
+        </header>
+        <div class="banner" id="pair-reason" data-tone="bad" role="status" hidden></div>
+        <form class="card form" id="pair-form" novalidate>
+          <div class="field" id="pair-url-field">
+            <label for="pair-url">QuickApp Cloud address</label>
+            <input id="pair-url" type="url" inputmode="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://…">
+            <small id="pair-url-hint">The address of your QuickApp backend. It starts with https://</small>
+          </div>
+          <div class="field">
+            <label for="pair-code">Pairing code</label>
+            <input id="pair-code" class="mono" type="text" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="TALLY-XXXXXXXXXXXX">
+            <small>Your QuickApp administrator gives you this code (QuickApp → Admin → Connectors). It works once and expires after 15 minutes.</small>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="pair-submit">Pair</button>
+            <span class="progress" id="pair-progress" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="pair-progress-text">Pairing…</span></span>
+          </div>
+          <p class="message" id="pair-message" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <!-- C. Dashboard -->
+      <section class="screen" id="screen-dashboard" hidden>
+        <header class="page-head">
+          <div>
+            <h1>Dashboard</h1>
+            <p id="dash-sub"></p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" id="dash-test">Test Tally Connection</button>
+            <button type="button" class="btn btn-primary" id="dash-start">Start Agent</button>
+            <button type="button" class="btn btn-stop" id="dash-stop">Stop Agent</button>
+          </div>
+        </header>
+        <p class="message" id="dash-message" role="status" hidden></p>
+
+        <h2>Connection status</h2>
+        <div class="grid grid-3">
+          <article class="card status-card" id="card-cloud">
+            <h3>QuickApp Cloud</h3>
+            <span class="pill" data-tone="idle"><i></i><span class="pill-label"></span></span>
+            <p class="detail"></p>
+          </article>
+          <article class="card status-card" id="card-tally">
+            <h3>TallyPrime</h3>
+            <span class="pill" data-tone="idle"><i></i><span class="pill-label"></span></span>
+            <p class="detail"></p>
+          </article>
+          <article class="card status-card" id="card-agent">
+            <h3>Agent</h3>
+            <span class="pill" data-tone="idle"><i></i><span class="pill-label"></span></span>
+            <p class="detail"></p>
+          </article>
+        </div>
+        <dl class="card facts">
+          <div><dt>Tally company</dt><dd id="fact-company">—</dd></div>
+          <div><dt>Agent version</dt><dd id="fact-agent-version">—</dd></div>
+          <div><dt>Tally version</dt><dd id="fact-tally-version">—</dd></div>
+        </dl>
+
+        <h2>Synchronization</h2>
+        <div class="grid grid-5">
+          <div class="card stat"><span>Pending jobs</span><strong id="stat-pending">—</strong><small id="stat-pending-note">Waiting in QuickApp</small></div>
+          <div class="card stat"><span>Successful jobs</span><strong id="stat-synced">0</strong><small>Completed by this computer</small></div>
+          <div class="card stat"><span>Failed jobs</span><strong id="stat-failed">0</strong><small>Failed attempts on this computer</small></div>
+          <div class="card stat"><span>Last synchronization</span><strong class="stat-text" id="stat-last-sync">Never</strong><small id="stat-last-sync-at"></small></div>
+          <div class="card stat"><span>Last heartbeat</span><strong class="stat-text" id="stat-heartbeat">Never</strong><small id="stat-heartbeat-at"></small></div>
+        </div>
+
+        <div class="links">
+          <button type="button" class="btn" id="dash-open-activity">Open Sync History</button>
+          <button type="button" class="btn" id="dash-open-settings">Open Settings</button>
+        </div>
+      </section>
+
+      <!-- D. Sync Activity -->
+      <section class="screen" id="screen-activity" hidden>
+        <header class="page-head">
+          <div>
+            <h1>Sync Activity</h1>
+            <p>Jobs this computer has processed, newest first. Only outcomes are kept here, never the accounting data itself.</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" id="activity-refresh">Refresh</button>
+          </div>
+        </header>
+        <div class="card table-card">
+          <table class="table" id="activity-table">
+            <thead>
+              <tr>
+                <th scope="col">Timestamp</th>
+                <th scope="col">Synchronization type</th>
+                <th scope="col">Status</th>
+                <th scope="col" class="num">Records received</th>
+                <th scope="col" class="num">Attempts</th>
+                <th scope="col">Job ID</th>
+                <th scope="col">Error details</th>
+              </tr>
+            </thead>
+            <tbody id="activity-rows"></tbody>
+          </table>
+          <p class="empty" id="activity-empty" hidden>No jobs have been processed on this computer yet. Queue “Pull Masters Now” in the QuickApp Admin Panel while the agent is running.</p>
+        </div>
+      </section>
+
+      <!-- E. Settings -->
+      <section class="screen" id="screen-settings" hidden>
+        <header class="page-head">
+          <div>
+            <h1>Settings</h1>
+            <p>These settings are stored on this computer. No password or credential is shown or kept here.</p>
+          </div>
+        </header>
+        <form class="form" id="settings-form" novalidate>
+          <div class="card form-section">
+            <h2>Connection</h2>
+            <div class="field">
+              <label for="set-url">QuickApp Cloud address (Supabase URL)</label>
+              <input id="set-url" type="url" inputmode="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://…">
+              <small id="set-url-hint"></small>
+            </div>
+            <div class="field-row">
+              <div class="field field-narrow">
+                <label for="set-port">Tally HTTP port</label>
+                <input id="set-port" type="text" inputmode="numeric" maxlength="5" autocomplete="off">
+                <small>TallyPrime uses 9000 unless it was changed.</small>
+              </div>
+              <div class="field">
+                <label for="set-name">Agent name</label>
+                <input id="set-name" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+                <small>Sent to QuickApp the next time this computer is paired.</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="card form-section">
+            <h2>Startup and window</h2>
+            <label class="check"><input type="checkbox" id="set-autostart"><span><strong>Automatic startup</strong><small>Start the agent as soon as this application opens.</small></span></label>
+            <label class="check"><input type="checkbox" id="set-login"><span><strong>Start with Windows</strong><small id="set-login-hint">Open this application, in the system tray, when you sign in to Windows.</small></span></label>
+            <label class="check"><input type="checkbox" id="set-tray"><span><strong>Minimize to system tray</strong><small>Closing the window keeps the agent running. Use Exit in the tray menu to stop it.</small></span></label>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="settings-save">Save settings</button>
+            <span class="progress" id="settings-progress" role="status" hidden><span class="spinner" aria-hidden="true"></span>Saving…</span>
+          </div>
+          <p class="message" id="settings-message" role="status" hidden></p>
+        </form>
+
+        <div class="card form-section">
+          <h2>About</h2>
+          <dl class="facts facts-plain">
+            <div><dt>Application version</dt><dd data-bind="app-version">—</dd></div>
+            <div><dt>Agent version</dt><dd data-bind="agent-version">—</dd></div>
+            <div><dt>Connector ID</dt><dd class="mono" id="about-agent-id">—</dd></div>
+            <div><dt>Data folder</dt><dd class="mono" id="about-data-dir">—</dd></div>
+          </dl>
+        </div>
+
+        <div class="card form-section" id="disconnect-section">
+          <h2>Disconnect this computer</h2>
+          <p class="section-note">Removes the stored credential from this computer and stops the agent. To stop QuickApp accepting this connector, also revoke it in the QuickApp Admin Panel.</p>
+          <button type="button" class="btn btn-stop" id="settings-disconnect">Disconnect…</button>
+        </div>
+      </section>
+
+      <!-- F. Logs -->
+      <section class="screen screen-fill" id="screen-logs" hidden>
+        <header class="page-head">
+          <div>
+            <h1>Logs</h1>
+            <p>What the application has done since it was opened. Credentials and pairing codes are removed before a line is written.</p>
+          </div>
+          <div class="actions">
+            <label class="inline" for="logs-filter">Show</label>
+            <select id="logs-filter">
+              <option value="all">Everything</option>
+              <option value="problems">Warnings and errors</option>
+            </select>
+            <label class="check check-inline"><input type="checkbox" id="logs-follow" checked><span>Follow</span></label>
+          </div>
+        </header>
+        <div class="card log-card">
+          <div class="log" id="log-lines" data-filter="all" tabindex="0" aria-label="Application log"></div>
+          <p class="empty" id="logs-empty" hidden>Nothing has been logged yet.</p>
+        </div>
+        <p class="section-note">Complete daily log files are in the <span class="mono">logs</span> folder inside the data folder shown in Settings.</p>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="disconnect-dialog" class="dialog">
+    <form method="dialog">
+      <h2>Disconnect this computer?</h2>
+      <p>The agent stops and the stored credential is removed from this computer. To connect again you will need a new pairing code.</p>
+      <div class="form-actions">
+        <button type="submit" class="btn" value="cancel">Cancel</button>
+        <button type="submit" class="btn btn-stop" value="confirm" id="disconnect-confirm">Disconnect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./renderer.js"></script>
+</body>
+</html>

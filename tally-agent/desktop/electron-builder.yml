@@ -1,0 +1,59 @@
+# Windows installer for QuickApp Tally Connector.
+# Build with `npm run dist:win` here, or `npm run desktop:dist:win` in tally-agent/.
+# The installer contains the compiled application only: no credentials, no
+# customer settings. Each computer is paired after installation.
+appId: com.quickapp.tallyconnector
+productName: QuickApp Tally Connector
+copyright: Copyright © 2026 QuickApp
+
+directories:
+  output: release
+  buildResources: build
+
+# Only the build output and the manifest are packaged. Sources, tests, scripts
+# and development tools stay out of the installer.
+files:
+  - dist/**/*
+  - package.json
+asar: true
+npmRebuild: false
+publish: null
+
+# The packaged program cannot be used as a general Node.js runtime, cannot be
+# steered by NODE_OPTIONS or --inspect, and only runs the code it was built with.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  enableCookieEncryption: true
+  grantFileProtocolExtraPrivileges: false
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  executableName: QuickApp Tally Connector
+  requestedExecutionLevel: asInvoker
+  # Code signing is off until a certificate is supplied. For a production
+  # release set CSC_LINK and CSC_KEY_PASSWORD (or WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD)
+  # in the environment of the build machine, or configure signtoolOptions /
+  # azureSignOptions here. Never put a certificate or its password in this file.
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: QuickApp Tally Connector
+  uninstallDisplayName: QuickApp Tally Connector
+  artifactName: QuickApp-Tally-Connector-Setup.${ext}
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  runAfterFinish: true
+  # Uninstalling leaves the pairing and settings in place; "Disconnect this
+  # computer" in the application removes the credential.
+  deleteAppDataOnUninstall: false
