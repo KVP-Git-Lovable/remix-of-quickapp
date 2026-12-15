@@ -56,6 +56,13 @@ export interface LoggerOptions {
   now?: () => Date;
 }
 
+/** The clock of this computer, for people reading the log: 2026-12-15 17:02:29.295 */
+export function localTime(date: Date): string {
+  const pad = (value: number, length = 2) => String(value).padStart(length, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    + ` ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+}
+
 const consoleSink: LogSink = (line, level) => {
   if (level === "error" || level === "warn") console.error(line);
   else console.log(line);
@@ -69,7 +76,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
 
   const write = (level: LogLevel, message: string, data?: unknown) => {
     if (LEVELS[level] < threshold) return;
-    let line = `${now().toISOString()} ${level.toUpperCase().padEnd(5)} ${redactText(message, secrets)}`;
+    let line = `${localTime(now())} ${level.toUpperCase().padEnd(5)} ${redactText(message, secrets)}`;
     if (data !== undefined) {
       let encoded: string;
       try {

@@ -3,13 +3,13 @@
 // credential.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { LogLevel, LogSink } from "./logger.ts";
+import { localTime, type LogLevel, type LogSink } from "./logger.ts";
 
-/** Appends to <dataDir>/logs/agent-YYYY-MM-DD.log. */
+/** Appends to <dataDir>/logs/agent-YYYY-MM-DD.log, one file per day on this computer's clock. */
 export function fileLogSink(dataDir: string, now: () => Date = () => new Date()): LogSink {
   const dir = join(dataDir, "logs");
   mkdirSync(dir, { recursive: true });
-  return (line) => appendFileSync(join(dir, `agent-${now().toISOString().slice(0, 10)}.log`), `${line}\n`, "utf8");
+  return (line) => appendFileSync(join(dir, `agent-${localTime(now()).slice(0, 10)}.log`), `${line}\n`, "utf8");
 }
 
 export interface LogEntry {

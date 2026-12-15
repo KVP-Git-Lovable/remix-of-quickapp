@@ -1,12 +1,14 @@
 // Configuration, logging redaction and token storage.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig, SUPPORTED_RECORD_TYPES } from "../src/config.ts";
 import { AgentError } from "../src/errors.ts";
 import { createLogger, redactText, redactValue } from "../src/logger.ts";
+import { fileLogSink } from "../src/logSinks.ts";
 import {
   DpapiCipher, EncryptedFileTokenStore, MemoryTokenStore, safeStorageCipher, type SecretCipher,
 } from "../src/tokenStore.ts";
@@ -31,7 +33,7 @@ test("config: defaults, validation and transport safety", () => {
   assert.equal(config.tallyUrl, "http://localhost:9000");
   assert.equal(config.tallyPort, 9000);
   assert.equal(config.agentName, "QuickApp Tally Connector");
-  assert.equal(config.agentVersion, "0.4.1");
+  assert.equal(config.agentVersion, "0.4.2");
   assert.deepEqual([...SUPPORTED_RECORD_TYPES], ["PULL_MASTERS"]);
 
   // Environment overrides the file.
@@ -162,5 +164,21 @@ test("token storage: real Windows DPAPI round trip", { skip: process.platform !=
     assert.equal(await new EncryptedFileTokenStore(path, new DpapiCipher()).load(), TOKEN);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("logging: lines and file names use this computer's clock", () => {
+  const lines: string[] = [];
+  createLogger({ now: () => new Date(2026, 11, 15, 17, 2, 9, 5), sinks: [(line) => lines.push(line)] }).info("Agent stopped");
+  assert.equal(lines[0], "2026-12-15 17:02:09.005 INFO  Agent stopped");
+
+  // Just after midnight it is already the new day, whatever the time in UTC.
+  const dir = mkdtempSync(join(tmpdir(), "qa-log-"));
+  try {
+    fileLogSink(dir, () => new Date(2026, 11, 15, 0, 30))("first line", "info");
+    fileLogSink(dir, () => new Date(2026, 11, 15, 23, 30))("last line", "info");
+    assert.equal(readFileSync(join(dir, "logs", "agent-2026-12-15.log"), "utf8"), "first line\nlast line\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
