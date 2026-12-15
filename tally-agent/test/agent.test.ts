@@ -64,7 +64,7 @@ test("acceptance: pair, connect to Tally, identify the company, pull masters, ac
 
   // Heartbeat reported the company by GUID.
   assert.deepEqual(backend.callsTo("tally-agent-heartbeat")[0].body, {
-    tally_status: "connected", company_guid: COMPANY_GUID, company_name: "Acme Traders", agent_version: "0.4.2",
+    tally_status: "connected", company_guid: COMPANY_GUID, company_name: "Acme Traders", agent_version: "0.5.0",
   });
   // Poll asked only for what this agent can do.
   assert.deepEqual(backend.callsTo("tally-agent-poll")[0].body, {
@@ -131,7 +131,7 @@ test("heartbeat: TallyPrime being closed, empty or broken never crashes the agen
   const closed = await agent.cycle();
   assert.equal(closed.heartbeat!.tallyStatus, "disconnected");
   assert.deepEqual(backend.callsTo("tally-agent-heartbeat").at(-1)!.body, {
-    tally_status: "disconnected", agent_version: "0.4.2", last_error: "TallyPrime could not be reached",
+    tally_status: "disconnected", agent_version: "0.5.0", last_error: "TallyPrime could not be reached",
   });
   assert.equal(agent.getStatus().tally, "disconnected");
 

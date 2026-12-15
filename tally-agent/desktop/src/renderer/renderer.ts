@@ -108,6 +108,20 @@ function renderChrome() {
   bind("agent-version", snapshot.app.agentVersion);
 }
 
+function renderAlert() {
+  const { alert } = snapshot;
+  const element = $("alert");
+  // The welcome and pairing screens say themselves why this computer has to be paired.
+  const show = alert !== null && screen !== "welcome" && screen !== "pairing";
+  if (show) {
+    element.dataset.tone = alert.tone;
+    setText("alert-title", alert.title);
+    setText("alert-message", alert.message);
+    setText("alert-since", alert.state === "interrupted" ? `Since ${formatDateTime(alert.since)}` : "");
+  }
+  element.hidden = !show;
+}
+
 function renderDashboard() {
   const { service } = snapshot;
   const tally = tallyStatus(snapshot);
@@ -127,8 +141,6 @@ function renderDashboard() {
   // Some QuickApp clouds do not report the number at all: say so once a heartbeat has arrived without it.
   setText("stat-pending-note", pendingKnown ? "In QuickApp, at the last heartbeat"
     : service.agent?.lastHeartbeatAt && service.agent.backend === "online" ? "Not reported by this QuickApp" : "Known after the first heartbeat");
-  // "The agent is stopped" must not outlive the stop.
-  if (stoppedNoteShown && service.running) { stoppedNoteShown = false; setMessage("dash-message", null); }
   setText("stat-synced", String(service.activity.synced));
   setText("stat-failed", String(service.activity.failed));
   const now = Date.now();
@@ -188,6 +200,7 @@ function renderSettingsState() {
 function render() {
   if (!snapshot || !screen) return;
   renderChrome();
+  renderAlert();
   $("welcome-address-item").hidden = snapshot.app.addressBuiltIn;
   if (screen === "dashboard") renderDashboard();
   if (screen === "pairing") renderPairing();
@@ -250,13 +263,10 @@ async function submitPairing(event: Event) {
 }
 
 // ---- dashboard actions ------------------------------------------------------------
-let stoppedNoteShown = false;
-async function runDashboardAction(button: HTMLButtonElement, action: () => Promise<Result>, done: string | null) {
+async function runDashboardAction(button: HTMLButtonElement, action: () => Promise<Result>) {
   setMessage("dash-message", null);
-  stoppedNoteShown = false;
   const result = await busy(button, action);
   if (!result.ok) setMessage("dash-message", "bad", failureText(result));
-  else if (done) { setMessage("dash-message", "ok", done); stoppedNoteShown = !snapshot.service.running; }
 }
 
 async function testTally(button: HTMLButtonElement) {
@@ -407,8 +417,8 @@ function wire() {
   const start = $<HTMLButtonElement>("dash-start");
   const stop = $<HTMLButtonElement>("dash-stop");
   const test = $<HTMLButtonElement>("dash-test");
-  start.addEventListener("click", () => { void runDashboardAction(start, () => api.startAgent(), null); });
-  stop.addEventListener("click", () => { void runDashboardAction(stop, () => api.stopAgent(), "The agent is stopped. Nothing is synchronised until you start it again."); });
+  start.addEventListener("click", () => { void runDashboardAction(start, () => api.startAgent()); });
+  stop.addEventListener("click", () => { void runDashboardAction(stop, () => api.stopAgent()); });
   test.addEventListener("click", () => { void testTally(test); });
   $("dash-open-activity").addEventListener("click", () => show("activity"));
   $("dash-open-settings").addEventListener("click", () => show("settings"));

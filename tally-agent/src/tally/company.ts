@@ -10,9 +10,20 @@ import { childText } from "./xml.ts";
 
 export interface OpenCompany { name: string; guid: string | null }
 
+/** Why no company could be identified, for code that has to tell the cases apart. */
+export type CompanyProblem =
+  /** Nothing listens on the Tally port: TallyPrime is closed, or its HTTP server is off. */
+  | "tally_unreachable"
+  /** TallyPrime is there but does not answer: it is busy or shows a window that waits for someone. */
+  | "tally_not_answering"
+  | "no_company_open"
+  | "configured_company_not_open"
+  | "several_companies_open"
+  | "tally_error";
+
 export type CompanyIdentity =
-  | { status: "connected"; guid: string; name: string; error: null }
-  | { status: "disconnected" | "no_company" | "error"; guid: null; name: null; error: string };
+  | { status: "connected"; guid: string; name: string; error: null; problem: null }
+  | { status: "disconnected" | "no_company" | "error"; guid: null; name: null; error: string; problem: CompanyProblem };
 
 const UNREACHABLE = new Set(["tally_unreachable", "tally_timeout"]);
 
@@ -29,8 +40,8 @@ export async function listOpenCompanies(client: TallyClient): Promise<OpenCompan
   return companies;
 }
 
-const none = (status: "disconnected" | "no_company" | "error", error: string): CompanyIdentity =>
-  ({ status, guid: null, name: null, error });
+const none = (status: "disconnected" | "no_company" | "error", problem: CompanyProblem, error: string): CompanyIdentity =>
+  ({ status, guid: null, name: null, error, problem });
 
 /**
  * Never throws: every failure becomes a status the heartbeat can report.
@@ -43,28 +54,28 @@ export async function identifyCompany(client: TallyClient, preferredName?: strin
   } catch (raw) {
     const error = toAgentError(raw);
     // Observed: TallyPrime stops answering while it shows an error window.
-    if (error.code === "tally_timeout") return none("disconnected", `${error.message}; it may be busy or waiting for a dialog to be closed`);
-    if (UNREACHABLE.has(error.code)) return none("disconnected", error.message);
-    return none("error", error.message);
+    if (error.code === "tally_timeout") return none("disconnected", "tally_not_answering", `${error.message}; it may be busy or waiting for a dialog to be closed`);
+    if (UNREACHABLE.has(error.code)) return none("disconnected", "tally_unreachable", error.message);
+    return none("error", "tally_error", error.message);
   }
 
-  if (companies.length === 0) return none("no_company", "No company is open in TallyPrime");
+  if (companies.length === 0) return none("no_company", "no_company_open", "No company is open in TallyPrime");
 
   let selected: OpenCompany | undefined;
   if (preferredName) {
     const wanted = preferredName.trim().toLowerCase();
     selected = companies.find((company) => company.name.trim().toLowerCase() === wanted);
-    if (!selected) return none("no_company", `The configured company "${preferredName}" is not open in TallyPrime`);
+    if (!selected) return none("no_company", "configured_company_not_open", `The configured company "${preferredName}" is not open in TallyPrime`);
   } else if (companies.length === 1) {
     selected = companies[0];
   } else {
-    return none("no_company", `${companies.length} companies are open in TallyPrime; set tallyCompanyName to choose one`);
+    return none("no_company", "several_companies_open", `${companies.length} companies are open in TallyPrime; set tallyCompanyName to choose one`);
   }
 
   if (!selected.guid) {
-    return none("error", "TallyPrime did not return an identifier (GUID) for the open company");
+    return none("error", "tally_error", "TallyPrime did not return an identifier (GUID) for the open company");
   }
-  return { status: "connected", guid: selected.guid, name: selected.name, error: null };
+  return { status: "connected", guid: selected.guid, name: selected.name, error: null, problem: null };
 }
 
 /** Throws unless the same company (by GUID) is still the one in use. */

@@ -17,7 +17,7 @@ function client(backend: FakeBackend, token: string | null = TOKEN, apiKey: stri
 test("pairing: sends the exact contract and returns the credential", async () => {
   const backend = new FakeBackend();
   const result = await client(backend, null, "public-anon-key").pair({
-    pairingCode: "  tally-ab12cd34ef56 ", agentName: "QuickApp Tally Connector", agentVersion: "0.4.2", tallyPort: 9000,
+    pairingCode: "  tally-ab12cd34ef56 ", agentName: "QuickApp Tally Connector", agentVersion: "0.5.0", tallyPort: 9000,
   });
   assert.deepEqual(result, {
     agentId: AGENT_ID, tenantId: TENANT_ID, agentToken: TOKEN, syncConfig: { sync_interval_seconds: 30 }, heartbeatIntervalSeconds: 30,
@@ -25,7 +25,7 @@ test("pairing: sends the exact contract and returns the credential", async () =>
   const [call] = backend.calls;
   assert.equal(call.endpoint, "tally-agent-pair");
   assert.deepEqual(call.body, {
-    pairing_code: PAIRING_CODE, agent_name: "QuickApp Tally Connector", agent_version: "0.4.2", tally_port: 9000,
+    pairing_code: PAIRING_CODE, agent_name: "QuickApp Tally Connector", agent_version: "0.5.0", tally_port: 9000,
   });
   assert.equal(call.authorization, null, "pairing carries no credential");
   assert.equal(call.apikey, "public-anon-key");
@@ -34,7 +34,7 @@ test("pairing: sends the exact contract and returns the credential", async () =>
 test("pairing: malformed codes never leave the machine; refusals are reported", async () => {
   const backend = new FakeBackend();
   const api = client(backend, null);
-  const request = { agentName: "a", agentVersion: "0.4.2", tallyPort: 9000 };
+  const request = { agentName: "a", agentVersion: "0.5.0", tallyPort: 9000 };
   await assert.rejects(api.pair({ ...request, pairingCode: "TALLY-123" }), code("invalid_pairing_code_format"));
   await assert.rejects(api.pair({ ...request, pairingCode: "" }), code("invalid_pairing_code_format"));
   assert.equal(backend.calls.length, 0);
@@ -49,7 +49,7 @@ test("pairing: malformed codes never leave the machine; refusals are reported", 
 });
 
 test("pairing: a 200 response without a well-formed credential is not accepted", async () => {
-  const request = { pairingCode: PAIRING_CODE, agentName: "a", agentVersion: "0.4.2", tallyPort: 9000 };
+  const request = { pairingCode: PAIRING_CODE, agentName: "a", agentVersion: "0.5.0", tallyPort: 9000 };
   const good = { kind: "agent_paired", agent_id: AGENT_ID, tenant_id: TENANT_ID, agent_token: TOKEN, heartbeat_interval_seconds: 30 };
   for (const body of [
     { ...good, agent_token: "short" },
@@ -92,15 +92,15 @@ test("heartbeat: request body and response validation", async () => {
   backend.token = TOKEN;
   const api = client(backend);
 
-  const down = await api.heartbeat({ tallyStatus: "disconnected", agentVersion: "0.4.2", lastError: "TallyPrime could not be reached" });
-  assert.deepEqual(backend.calls[0].body, { tally_status: "disconnected", agent_version: "0.4.2", last_error: "TallyPrime could not be reached" });
+  const down = await api.heartbeat({ tallyStatus: "disconnected", agentVersion: "0.5.0", lastError: "TallyPrime could not be reached" });
+  assert.deepEqual(backend.calls[0].body, { tally_status: "disconnected", agent_version: "0.5.0", last_error: "TallyPrime could not be reached" });
   assert.equal(backend.calls[0].authorization, `Bearer ${TOKEN}`);
   assert.equal(down.tallyStatus, "disconnected");
   assert.equal(down.boundCompany, null);
 
-  const up = await api.heartbeat({ tallyStatus: "connected", companyGuid: COMPANY_GUID, companyName: "Acme Traders", agentVersion: "0.4.2", tallyVersion: "TallyPrime 5.1" });
+  const up = await api.heartbeat({ tallyStatus: "connected", companyGuid: COMPANY_GUID, companyName: "Acme Traders", agentVersion: "0.5.0", tallyVersion: "TallyPrime 5.1" });
   assert.deepEqual(backend.calls[1].body, {
-    tally_status: "connected", company_guid: COMPANY_GUID, company_name: "Acme Traders", agent_version: "0.4.2", tally_version: "TallyPrime 5.1",
+    tally_status: "connected", company_guid: COMPANY_GUID, company_name: "Acme Traders", agent_version: "0.5.0", tally_version: "TallyPrime 5.1",
   });
   assert.deepEqual(up.boundCompany, { guid: COMPANY_GUID, name: "Acme Traders" });
   assert.equal(up.companyMatch, true);

@@ -62,6 +62,7 @@ src/main/        main process
   security.ts      window options, content security policy, navigation and request rules
   appConfig.ts     the QuickApp Cloud address built into this build
   tray.ts          tray menu
+  connectionMonitor.ts  when a connection problem is reported, and when it is over
   autostart.ts     Start with Windows
   preferences.ts   desktop.json
 src/preload/     preload.cts: the only bridge, exposes window.qtc
@@ -74,6 +75,23 @@ test/            node:test suites with fake window / tray / IPC
 The build has no bundler: `scripts/build.mjs` strips the TypeScript types with
 Node itself and writes `dist/`, which mirrors the `tally-agent` folder so the
 core's files are used as they are.
+
+## Connection alerts
+
+When synchronising stops, the user is told in the Windows notification panel
+and in a banner across the window, and told again when it works. The rules are
+in `src/main/connectionMonitor.ts`, the words in `src/shared/alerts.ts`.
+
+- A problem is reported after it has lasted a minute, once. A replaced pairing
+  is reported at once, a stopped agent after three seconds (a restart after a
+  change of settings is shorter than that).
+- If the cause changes while the connection is down, the new cause is reported
+  too, again after a minute. The duration in the "restored" message counts from
+  the start of the interruption.
+- Disconnecting the computer on purpose and exiting are not interruptions.
+  Time during which the computer slept does not count.
+- Every alert is also a line in the log. The connector cannot report that the
+  computer itself is off.
 
 ## Security
 

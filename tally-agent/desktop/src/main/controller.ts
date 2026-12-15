@@ -8,11 +8,12 @@
 import type { ActivityEntry } from "../../../src/activity.ts";
 import { AGENT_VERSION } from "../../../src/config.ts";
 import { AgentError, toAgentError } from "../../../src/errors.ts";
-import { redactText, type Logger } from "../../../src/logger.ts";
+import { localTime, redactText, type Logger } from "../../../src/logger.ts";
 import type { LogBuffer, LogEntry } from "../../../src/logSinks.ts";
 import type { AgentService, ServiceSettings, TallyCheck } from "../../../src/service.ts";
-import { EVENTS, type DesktopSnapshot, type PairRequest, type Result, type SaveSettingsRequest } from "../shared/ipc.ts";
+import { EVENTS, type ConnectionAlert, type DesktopSnapshot, type PairRequest, type Result, type SaveSettingsRequest } from "../shared/ipc.ts";
 import type { AutoStart } from "./autostart.ts";
+import { ConnectionMonitor, type MonitorOptions } from "./connectionMonitor.ts";
 import type { PreferencesStore, StoredPreferences } from "./preferences.ts";
 import type { TrayActions, TrayController } from "./tray.ts";
 
@@ -34,6 +35,10 @@ export interface ControllerDeps {
   /** Whether the operating system can encrypt the credential right now. */
   secureStorageAvailable(): boolean | Promise<boolean>;
   window: WindowPort;
+  /** Shows an alert outside the window: the Windows notification panel. */
+  notify(alert: ConnectionAlert): void;
+  /** Waiting times, clock and timers of the connection alerts. Defaults suit the real application. */
+  alerts?: Omit<MonitorOptions, "onAlert" | "onChange">;
   /** Ends the process. Called once, after the agent has stopped. */
   quit(): void;
   /** How long Exit waits for a request that is in progress. */
@@ -49,6 +54,7 @@ function failure(raw: unknown): { ok: false; code: string; message: string } {
 
 export class DesktopController {
   #deps: ControllerDeps;
+  #monitor: ConnectionMonitor;
   #tray: TrayController | null = null;
   #quitting: Promise<void> | null = null;
   #readyToQuit = false;
@@ -57,6 +63,11 @@ export class DesktopController {
 
   constructor(deps: ControllerDeps) {
     this.#deps = deps;
+    this.#monitor = new ConnectionMonitor({
+      ...deps.alerts,
+      onAlert: (alert) => this.#raise(alert),
+      onChange: () => this.#broadcast(),
+    });
   }
 
   /** True once the agent has stopped and the process may end. */
@@ -81,7 +92,10 @@ export class DesktopController {
     const { service, logs, logger, preferences, autoStart, window } = this.#deps;
     await this.#checkSecureStorage();
     await service.init();
-    this.#stopListening.push(service.subscribe(() => this.#broadcast()));
+    this.#stopListening.push(service.subscribe((snapshot) => {
+      this.#monitor.observe(snapshot);
+      this.#broadcast();
+    }));
     this.#stopListening.push(logs.onEntry((entry) => window.send(EVENTS.log, this.#safeLog(entry))));
     logger.info("Application started", { version: this.#deps.app.version, agent_version: AGENT_VERSION, packaged: this.#deps.app.packaged });
 
@@ -116,6 +130,7 @@ export class DesktopController {
         minimizeToTray: stored.minimizeToTray,
       },
       service: service.getSnapshot(),
+      alert: this.#monitor.current(),
     };
   }
 
@@ -132,6 +147,17 @@ export class DesktopController {
   #safeLog(entry: LogEntry): LogEntry {
     // Lines are redacted when they are written; do it again at the boundary to the window.
     return { seq: entry.seq, level: entry.level, line: redactText(entry.line) };
+  }
+
+  /** The alert also goes to the log, where its time can be looked up later. */
+  #raise(alert: ConnectionAlert): void {
+    const { logger, notify } = this.#deps;
+    logger[alert.state === "restored" ? "info" : "warn"](alert.title, { reason: alert.reason, since: localTime(new Date(alert.since)) });
+    try {
+      notify(alert);
+    } catch (raw) {
+      logger.warn("The Windows notification could not be shown", { error: toAgentError(raw).message });
+    }
   }
 
   #broadcast(): void {
@@ -178,7 +204,10 @@ export class DesktopController {
 
   /** Removes the credential from this computer. */
   unpair(): Promise<Result> {
-    return this.#run(() => this.#deps.service.unpair());
+    return this.#run(async () => {
+      await this.#deps.service.unpair();
+      this.#monitor.reset();
+    });
   }
 
   startAgent(): Promise<Result> {
@@ -273,6 +302,7 @@ export class DesktopController {
     this.#quitting ??= (async () => {
       const { service, logger, quit, shutdownTimeoutMs } = this.#deps;
       logger.info("Exiting");
+      this.#monitor.dispose();
       try {
         await service.shutdown(shutdownTimeoutMs ?? 10_000);
       } catch (raw) {

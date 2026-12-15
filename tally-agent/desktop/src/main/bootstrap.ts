@@ -1,7 +1,7 @@
 // Electron wiring. This is the only file (with main.ts) that imports Electron:
 // it creates the real window, tray, protocol handler and credential store and
 // hands them to DesktopController, which holds the behaviour.
-import { app, BrowserWindow, ipcMain, Menu, protocol, safeStorage, session, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, Notification, protocol, safeStorage, session, Tray } from "electron";
 import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import { EncryptedFileTokenStore, safeStorageCipher } from "../../../src/tokenSt
 import { readAppConfig, withBuiltInAddress } from "./appConfig.ts";
 import { AutoStart } from "./autostart.ts";
 import { DesktopController, type WindowPort } from "./controller.ts";
+import type { ConnectionAlert } from "../shared/ipc.ts";
 import { registerIpc } from "./ipc.ts";
 import { FilePreferencesStore } from "./preferences.ts";
 import {
@@ -27,12 +28,19 @@ import { TrayController } from "./tray.ts";
 /** Identifies the application to Windows (taskbar grouping, notifications). Matches appId in electron-builder.yml. */
 export const APP_ID = "com.quickapp.tallyconnector";
 
+/** Where Windows delivers a click on a notification. Fixed, so that every version answers for the notifications of the one before. */
+const TOAST_ACTIVATOR_ID = "{5B0C2B7E-6C0B-4E0B-9B53-6C1B1B7C2F41}";
+
 export interface StartOptions {
   /** Where settings, logs and the encrypted credential live. Defaults to the agent's data directory. */
   dataDir?: string;
   /** Start in the tray without showing the window ("Start with Windows"). */
   hidden?: boolean;
   shutdownTimeoutMs?: number;
+  /** How long a connection problem must last before the user is told. */
+  alertWaitMs?: number;
+  /** Replaces the Windows notification (used by the walk-through test). */
+  notify?: (alert: ConnectionAlert) => void;
 }
 
 export interface DesktopApp {
@@ -48,6 +56,7 @@ export interface DesktopApp {
 export function prepareApp(): boolean {
   protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true } }]);
   app.setAppUserModelId(APP_ID);
+  if (process.platform === "win32") app.setToastActivatorCLSID(TOAST_ACTIVATOR_ID);
   return app.requestSingleInstanceLock();
 }
 
@@ -127,6 +136,18 @@ export async function startDesktopApp(options: StartOptions = {}): Promise<Deskt
     },
   };
 
+  const showNotification = (alert: ConnectionAlert) => {
+    if (!Notification.isSupported()) {
+      logger.warn("Windows notifications are not available on this computer");
+      return;
+    }
+    const notification = new Notification({ title: alert.title, body: alert.message });
+    notification.on("failed", (_event, error) => logger.warn("The Windows notification could not be shown", { error }));
+    notification.show();
+  };
+  // Also for a notification that is clicked much later in the notification panel.
+  if (process.platform === "win32") Notification.handleActivation(() => windowPort.show());
+
   const controller = new DesktopController({
     service,
     preferences: new FilePreferencesStore(join(dataDir, "desktop.json")),
@@ -136,6 +157,8 @@ export async function startDesktopApp(options: StartOptions = {}): Promise<Deskt
     app: { name: app.name, version: app.getVersion(), packaged: app.isPackaged, dataDir, addressBuiltIn: appConfig.supabaseUrl !== "" },
     secureStorageAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
     window: windowPort,
+    notify: options.notify ?? showNotification,
+    alerts: { waitMs: options.alertWaitMs },
     quit: () => app.quit(),
     shutdownTimeoutMs: options.shutdownTimeoutMs,
   });

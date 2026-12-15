@@ -20,7 +20,7 @@ import { runPullMasters, type JobOutcome } from "./jobs/pullMasters.ts";
 import type { Logger } from "./logger.ts";
 import type { StateStore } from "./state.ts";
 import { TallyClient } from "./tally/client.ts";
-import { identifyCompany, type CompanyIdentity } from "./tally/company.ts";
+import { identifyCompany, type CompanyIdentity, type CompanyProblem } from "./tally/company.ts";
 import type { TokenStore } from "./tokenStore.ts";
 
 export type BackendState = "unknown" | "online" | "offline" | "unpaired" | "revoked";
@@ -40,6 +40,10 @@ export interface AgentStatus {
   tenantId: string | null;
   backend: BackendState;
   tally: CompanyIdentity["status"] | "company_mismatch" | "unknown";
+  /** Why `tally` is not "connected"; null while it is, or when the status says it all. */
+  tallyProblem: CompanyProblem | null;
+  /** The error code of the request that made `backend` "offline"; null otherwise. */
+  backendProblem: string | null;
   company: { guid: string; name: string } | null;
   boundCompany: { guid: string; name: string | null } | null;
   lastError: string | null;
@@ -145,7 +149,7 @@ export class TallyAgent {
       exportTimeoutMs: deps.config.tallyExportTimeoutMs,
     });
     this.#status = {
-      paired: false, agentId: null, tenantId: null, backend: "unknown", tally: "unknown",
+      paired: false, agentId: null, tenantId: null, backend: "unknown", tally: "unknown", tallyProblem: null, backendProblem: null,
       company: null, boundCompany: null, lastError: null, lastHeartbeatAt: null, lastJob: null,
     };
   }
@@ -175,6 +179,7 @@ export class TallyAgent {
     this.#status.agentId = paired ? state!.agentId : null;
     this.#status.tenantId = paired ? state!.tenantId : null;
     this.#status.backend = paired ? "unknown" : "unpaired";
+    this.#status.backendProblem = null;
     if (paired && state!.heartbeatIntervalSeconds >= 5) this.#heartbeatSeconds = state!.heartbeatIntervalSeconds;
     this.#contract = paired && state!.contract === "classic" ? "classic" : "current";
     this.#syncConfig = paired ? state!.syncConfig ?? null : null;
@@ -213,7 +218,7 @@ export class TallyAgent {
     this.#contract = "current";
     this.#syncConfig = result.syncConfig;
     this.#pullCursor.offset = 0;
-    this.#status = { ...this.#status, paired: true, agentId: result.agentId, tenantId: result.tenantId, backend: "online", lastError: null, boundCompany: null };
+    this.#status = { ...this.#status, paired: true, agentId: result.agentId, tenantId: result.tenantId, backend: "online", backendProblem: null, lastError: null, boundCompany: null };
     this.#log.info("Paired with QuickApp", { agent_id: result.agentId, tenant_id: result.tenantId });
     this.#emit({ type: "status" });
     return { agentId: result.agentId, tenantId: result.tenantId };
@@ -223,18 +228,20 @@ export class TallyAgent {
   async unpair(): Promise<void> {
     await this.#tokens.clear();
     await this.#states.clear();
-    this.#status = { ...this.#status, paired: false, agentId: null, tenantId: null, backend: "unpaired", boundCompany: null };
+    this.#status = { ...this.#status, paired: false, agentId: null, tenantId: null, backend: "unpaired", backendProblem: null, boundCompany: null };
     this.#emit({ type: "status" });
   }
 
-  #setBackend(next: BackendState, detail?: string) {
+  #setBackend(next: BackendState, detail?: string, problem: string | null = null) {
+    this.#status.backendProblem = problem;
     if (this.#status.backend !== next) {
       this.#log[next === "online" ? "info" : "warn"](`QuickApp connection: ${next}`, detail ? { reason: detail } : undefined);
       this.#status.backend = next;
     }
   }
 
-  #setTally(next: AgentStatus["tally"], detail?: string | null) {
+  #setTally(next: AgentStatus["tally"], detail?: string | null, problem: CompanyProblem | null = null) {
+    this.#status.tallyProblem = problem;
     if (this.#status.tally !== next) {
       this.#log[next === "connected" ? "info" : "warn"](`TallyPrime connection: ${next}`, detail ? { reason: detail } : undefined);
       this.#status.tally = next;
@@ -245,7 +252,7 @@ export class TallyAgent {
   async #handleRevoked(error: AgentError) {
     this.#log.error("QuickApp no longer accepts this agent's credential. Pair the agent again.", { code: error.code });
     await this.#tokens.clear();
-    this.#status = { ...this.#status, paired: false, backend: "revoked", lastError: "Credential revoked or replaced; pair the agent again" };
+    this.#status = { ...this.#status, paired: false, backend: "revoked", backendProblem: null, lastError: "Credential revoked or replaced; pair the agent again" };
     this.#emit({ type: "status" });
   }
 
@@ -279,8 +286,8 @@ export class TallyAgent {
           await this.#setContract("classic");
           return await this.#classicCycle(company, result);
         }
-        this.#setTally(company.status, company.error);
-        this.#setBackend("offline", error.message);
+        this.#setTally(company.status, company.error, company.problem);
+        this.#setBackend("offline", error.message, error.code);
         this.#status.lastError = error.message;
         this.#emit({ type: "status" });
         throw error;
@@ -293,7 +300,7 @@ export class TallyAgent {
       const mismatch = company.status === "connected" && !heartbeat.companyMatch;
       this.#setTally(mismatch ? "company_mismatch" : company.status, mismatch
         ? `This agent is paired for "${heartbeat.boundCompany?.name ?? heartbeat.boundCompany?.guid ?? "another company"}"`
-        : company.error);
+        : company.error, company.problem);
       this.#status.lastError = mismatch ? "A different company is open in TallyPrime than the one this agent is paired for" : company.error;
       this.#emit({ type: "heartbeat", pendingJobs: heartbeat.pendingJobs });
 
@@ -378,7 +385,7 @@ export class TallyAgent {
   async #classicCycle(company: CompanyIdentity, result: CycleResult): Promise<CycleResult> {
     this.#moreWork = false;
     if (company.status !== "connected") {
-      this.#setTally(company.status, company.error);
+      this.#setTally(company.status, company.error, company.problem);
       this.#status.lastError = company.error;
       this.#emit({ type: "status" });
       return result;
@@ -410,8 +417,8 @@ export class TallyAgent {
       if (isAuthError(error)) { await this.#handleRevoked(error); return result; }
       // A cloud that was upgraded answers the classic poll with a validation error.
       if (error.status === 400) await this.#setContract("current");
-      this.#setTally(company.status, company.error);
-      this.#setBackend("offline", error.message);
+      this.#setTally(company.status, company.error, company.problem);
+      this.#setBackend("offline", error.message, error.code);
       this.#status.lastError = error.message;
       this.#emit({ type: "status" });
       throw error;

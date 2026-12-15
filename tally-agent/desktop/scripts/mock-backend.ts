@@ -35,6 +35,8 @@ export interface Mock {
   queueJob(): string;
   /** QuickApp answers HTTP 503 while down. */
   setDown(down: boolean): void;
+  /** TallyPrime stops accepting connections, as when it is closed, or accepts them again. */
+  setTallyDown(down: boolean): Promise<void>;
   /** What an administrator does when they revoke or replace the agent. */
   revoke(): void;
   close(): Promise<void>;
@@ -121,10 +123,15 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       return id;
     },
     setDown: (value) => { down = value; },
+    setTallyDown: async (value) => {
+      if (!tallyServer || tallyPort === null) throw new Error("the mock has no TallyPrime");
+      if (value) await close(tallyServer);
+      else await listen(tallyServer, tallyPort);
+    },
     revoke: () => { backend.token = `tally_agent_${"0".repeat(64)}`; },
     close: async () => {
       await close(api);
-      if (tallyServer) await close(tallyServer);
+      if (tallyServer?.listening) await close(tallyServer);
     },
   };
 }

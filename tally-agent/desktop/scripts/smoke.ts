@@ -30,15 +30,20 @@ const mock = await startMock({ port: 0, tallyPort: 0, heartbeatSeconds: 5 });
 // The settings file also names the mock QuickApp, which takes the place of the address built into the application.
 writeFileSync(join(dataDir, "config.json"), JSON.stringify({ tallyPort: mock.tallyPort, supabaseUrl: mock.url, agentName: "Accounts PC" }));
 
-const actions: Record<string, (() => void) | undefined> = {
+const companies = mock.tally.companies;
+const actions: Record<string, (() => unknown) | undefined> = {
   "/queue": () => { mock.queueJob(); },
   "/down": () => mock.setDown(true),
   "/up": () => mock.setDown(false),
   "/revoke": () => mock.revoke(),
+  "/tally-down": () => mock.setTallyDown(true),
+  "/tally-up": () => mock.setTallyDown(false),
+  "/no-company": () => { mock.tally.companies = []; },
+  "/company": () => { mock.tally.companies = companies; },
 };
-const control = createServer((request, response) => {
+const control = createServer(async (request, response) => {
   const action = actions[request.url ?? ""];
-  if (action) action();
+  if (action) await action();
   response.writeHead(action ? 200 : 404).end(action ? "ok" : "unknown");
 });
 await new Promise<void>((done) => control.listen(0, "127.0.0.1", done));

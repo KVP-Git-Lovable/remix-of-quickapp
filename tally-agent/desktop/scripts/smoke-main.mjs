@@ -30,7 +30,11 @@ export async function run({ app, prepareApp, startDesktopApp, config }) {
   let desktop;
   try {
     check("only one copy of the application runs", prepareApp());
-    desktop = await startDesktopApp({ dataDir: config.dataDir, shutdownTimeoutMs: 5000 });
+    // The alerts are recorded here: a walk-through must not put made-up ones into Windows' notification panel.
+    const alerts = [];
+    desktop = await startDesktopApp({
+      dataDir: config.dataDir, shutdownTimeoutMs: 5000, alertWaitMs: 1500, notify: (alert) => alerts.push(alert),
+    });
     const win = desktop.window();
     const contents = win.webContents;
     contents.on("console-message", (event) => {
@@ -57,6 +61,8 @@ export async function run({ app, prepareApp, startDesktopApp, config }) {
       await sleep(400);
       writeFileSync(join(config.out, `${name}.png`), (await contents.capturePage()).toPNG());
     };
+    const banner = (title) => waitFor(`the alert "${title}"`,
+      `!document.getElementById("alert").hidden && document.getElementById("alert-title").textContent === ${JSON.stringify(title)}`);
     const control = (action) => fetch(`${config.controlUrl}/${action}`, { method: "POST" }).then((response) => response.text());
 
     // Nothing below may reach a real backend: stop unless the application is pointed at the mock.
@@ -161,10 +167,37 @@ export async function run({ app, prepareApp, startDesktopApp, config }) {
     await pill("card-cloud", "Disconnected");
     check("an unreachable QuickApp is shown as disconnected, and the agent keeps trying",
       (await text("#card-agent .pill-label")) === "Reconnecting" && desktop.service.getSnapshot().running);
+    await banner("QuickApp connection lost");
+    check("the user is told that the connection was lost", alerts.length === 1 && alerts[0].reason === "quickapp_error", JSON.stringify(alerts));
     await shot("7-disconnected");
     await control("up");
     await pill("card-cloud", "Connected");
     check("the agent reconnects by itself", true);
+    await banner("Tally sync restored");
+    check("the user is told that the connection is back", alerts.length === 2 && alerts[1].state === "restored", JSON.stringify(alerts));
+    await shot("7a-restored");
+    await waitFor("the restored message to disappear", `document.getElementById("alert").hidden`);
+    check("the restored message disappears by itself", true);
+
+    // --- TallyPrime closed, then open without a company ---------------------------------------------
+    await control("tally-down");
+    await banner("Tally sync interrupted");
+    check("closing TallyPrime is reported with its reason", (await text("#alert-message")).includes("Open TallyPrime to resume"), await text("#alert-message"));
+    await click(`.nav-item[data-nav="settings"]`);
+    await onScreen("settings");
+    check("the alert stays visible on other screens", await js(`!document.getElementById("alert").hidden`));
+    await click(`.nav-item[data-nav="home"]`);
+    await onScreen("dashboard");
+    await shot("7b-tally-closed");
+    await control("no-company");
+    await control("tally-up");
+    await banner("Tally sync paused");
+    check("a missing company is reported by name", (await text("#alert-message")).includes("Open Acme Traders"), await text("#alert-message"));
+    await shot("7c-no-company");
+    await control("company");
+    await banner("Tally sync restored");
+    check("each change was told once", alerts.map((alert) => alert.title).join(", ")
+      === "QuickApp connection lost, Tally sync restored, Tally sync interrupted, Tally sync paused, Tally sync restored", alerts.map((alert) => alert.title).join(", "));
 
     // --- stop / test / start ------------------------------------------------------------------------
     await click("#dash-stop");
@@ -214,6 +247,7 @@ export async function run({ app, prepareApp, startDesktopApp, config }) {
     await onScreen("pairing");
     check("a revoked credential stops the agent and returns to pairing",
       !desktop.service.getSnapshot().running && (await text("#pair-reason")).includes("revoked"), await text("#pair-reason"));
+    check("a replaced pairing is reported at once", alerts.at(-1).title === "Connector disconnected", JSON.stringify(alerts.at(-1)));
     check("the revoked credential is removed from this computer", !existsSync(credentialPath));
     await shot("11-revoked");
 

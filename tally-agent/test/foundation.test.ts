@@ -33,7 +33,7 @@ test("config: defaults, validation and transport safety", () => {
   assert.equal(config.tallyUrl, "http://localhost:9000");
   assert.equal(config.tallyPort, 9000);
   assert.equal(config.agentName, "QuickApp Tally Connector");
-  assert.equal(config.agentVersion, "0.4.2");
+  assert.equal(config.agentVersion, "0.5.0");
   assert.deepEqual([...SUPPORTED_RECORD_TYPES], ["PULL_MASTERS"]);
 
   // Environment overrides the file.

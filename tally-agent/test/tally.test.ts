@@ -121,7 +121,7 @@ test("tally responses: UTF-8 and UTF-16 bodies are decoded", async () => {
 // ---- Company identification ---------------------------------------------------
 test("company identification: one open company is identified by GUID", async () => {
   const fake = new FakeTally();
-  assert.deepEqual(await identifyCompany(tallyClient(fake)), { status: "connected", guid: COMPANY_GUID, name: "Acme Traders", error: null });
+  assert.deepEqual(await identifyCompany(tallyClient(fake)), { status: "connected", guid: COMPANY_GUID, name: "Acme Traders", error: null, problem: null });
   assert.equal(fake.requests[0].id, "QTC Open Companies");
   assert.equal(fake.requests[0].company, null);
 });
@@ -131,11 +131,12 @@ test("company identification: failures become statuses, never exceptions or inve
   const client = tallyClient(fake);
 
   fake.down = true;
-  assert.equal((await identifyCompany(client)).status, "disconnected");
+  const closed = await identifyCompany(client);
+  assert.deepEqual([closed.status, closed.problem], ["disconnected", "tally_unreachable"]);
   fake.down = false;
 
   fake.companies = [];
-  assert.deepEqual(await identifyCompany(client), { status: "no_company", guid: null, name: null, error: "No company is open in TallyPrime" });
+  assert.deepEqual(await identifyCompany(client), { status: "no_company", guid: null, name: null, error: "No company is open in TallyPrime", problem: "no_company_open" });
 
   // Tally returns the company without a GUID: the name is NOT used as a substitute.
   fake.companies = [{ name: "Acme Traders", guid: null }];
@@ -159,9 +160,10 @@ test("company identification: several open companies need an explicit choice", a
 
   const ambiguous = await identifyCompany(client);
   assert.equal(ambiguous.status, "no_company");
+  assert.equal(ambiguous.problem, "several_companies_open");
   assert.match(ambiguous.error!, /2 companies are open/);
 
-  assert.deepEqual(await identifyCompany(client, " beta stores "), { status: "connected", guid: "beta-guid", name: "Beta Stores", error: null });
+  assert.deepEqual(await identifyCompany(client, " beta stores "), { status: "connected", guid: "beta-guid", name: "Beta Stores", error: null, problem: null });
   assert.equal((await identifyCompany(client, "Gamma")).status, "no_company");
 
   await assertSameCompany(client, "BETA-GUID", "Beta Stores");
@@ -284,7 +286,7 @@ test("observed TallyPrime layout: indented answers with CMPINFO and collection a
   const client = tallyClient(fake);
 
   // The CMPINFO block also contains <COMPANY>, <GROUP>, <LEDGER> elements: they must not be mistaken for objects.
-  assert.deepEqual(await identifyCompany(client), { status: "connected", guid: COMPANY_GUID, name: "Example_Traders", error: null });
+  assert.deepEqual(await identifyCompany(client), { status: "connected", guid: COMPANY_GUID, name: "Example_Traders", error: null, problem: null });
 
   const snapshot = await fetchMasters(client, "Example_Traders");
   assert.deepEqual(snapshot.counts, { groups: 4, ledgers: 3, stock_items: 1, units: 0, godowns: 1, records: 5, tax_ledgers: 1 });
@@ -308,5 +310,6 @@ test("observed TallyPrime behaviour: when Tally stops answering, the company che
   const identity = await identifyCompany(stuck);
   assert.ok(Date.now() - started < 5_000, "must not wait for the long export timeout");
   assert.equal(identity.status, "disconnected");
+  assert.equal(identity.problem, "tally_not_answering");
   assert.match(identity.error!, /did not respond within 1 seconds; it may be busy or waiting for a dialog to be closed/);
 });

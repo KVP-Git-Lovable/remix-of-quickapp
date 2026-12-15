@@ -161,5 +161,6 @@ export function homeScreen(snapshot: DesktopSnapshot): Screen {
 }
 
 export function trayTooltip(snapshot: DesktopSnapshot): string {
-  return `${snapshot.app.name} — ${agentStatus(snapshot).label}`;
+  const interrupted = snapshot.alert?.state === "interrupted" ? snapshot.alert.title : null;
+  return `${snapshot.app.name} — ${interrupted ?? agentStatus(snapshot).label}`;
 }

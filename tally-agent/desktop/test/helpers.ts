@@ -8,13 +8,13 @@ import { createLogger } from "../../src/logger.ts";
 import { AgentService, memoryConfigSource } from "../../src/service.ts";
 import { MemoryStateStore } from "../../src/state.ts";
 import { MemoryTokenStore, type TokenStore } from "../../src/tokenStore.ts";
-import { FakeBackend, FakeTally } from "../../test/helpers.ts";
+import { FakeBackend, FakeClassicBackend, FakeTally } from "../../test/helpers.ts";
 import { withBuiltInAddress } from "../src/main/appConfig.ts";
 import { AutoStart, type LoginItemApp } from "../src/main/autostart.ts";
 import { DesktopController } from "../src/main/controller.ts";
 import { MemoryPreferencesStore, type StoredPreferences } from "../src/main/preferences.ts";
 import type { IpcEventLike } from "../src/main/security.ts";
-import type { DesktopSnapshot } from "../src/shared/ipc.ts";
+import type { ConnectionAlert, DesktopSnapshot } from "../src/shared/ipc.ts";
 
 /** A sleep the test controls: the agent loop waits until release() or until it is aborted. */
 export function gate() {
@@ -30,6 +30,31 @@ export function gate() {
     }),
     release() { const current = waiters; waiters = []; current.forEach((resolve) => resolve()); },
   };
+}
+
+/** Timers and a clock the test moves forward. */
+export class FakeClock {
+  time = new Date("2026-12-10T10:00:00.000Z").getTime();
+  #timers = new Map<number, { at: number; callback: () => void }>();
+  #next = 1;
+  now = () => this.time;
+  timers = {
+    set: (callback: () => void, ms: number) => { this.#timers.set(this.#next, { at: this.time + ms, callback }); return this.#next++; },
+    clear: (handle: unknown) => { this.#timers.delete(handle as number); },
+  };
+  #runDue() {
+    for (;;) {
+      const due = [...this.#timers].filter(([, timer]) => timer.at <= this.time).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) return;
+      this.#timers.delete(due[0]);
+      due[1].callback();
+    }
+  }
+  advance(seconds: number) {
+    for (let i = 0; i < seconds; i += 1) { this.time += 1000; this.#runDue(); }
+  }
+  /** The computer sleeps: no timer runs until it wakes up. */
+  sleep(seconds: number) { this.time += seconds * 1000; this.#runDue(); }
 }
 
 export async function until(check: () => boolean, what: string): Promise<void> {
@@ -79,11 +104,15 @@ export interface SetupOptions {
   packaged?: boolean;
   tokenStore?: TokenStore;
   shutdownTimeoutMs?: number;
+  /** Behave like the deployed QuickApp cloud, which has no heartbeat function. */
+  classic?: boolean;
 }
 
 /** A controller wired to in-memory everything. Nothing touches the disk or the network. */
 export function setupDesktop(options: SetupOptions = {}) {
-  const backend = new FakeBackend();
+  const classicBackend = new FakeClassicBackend();
+  const currentBackend = new FakeBackend();
+  const backend = options.classic ? classicBackend : currentBackend;
   const tally = new FakeTally();
   const tokenStore = options.tokenStore ?? new MemoryTokenStore();
   const stateStore = new MemoryStateStore();
@@ -103,17 +132,21 @@ export function setupDesktop(options: SetupOptions = {}) {
   const loginApp = new FakeLoginApp(options.packaged ?? true);
   const preferences = new MemoryPreferencesStore(options.preferences);
   const quits: string[] = [];
+  const notified: ConnectionAlert[] = [];
+  const alertClock = new FakeClock();
   const secure = options.secureStorage ?? true;
   const controller = new DesktopController({
     service, preferences, logs, logger,
     autoStart: new AutoStart(loginApp, "win32"),
-    app: { name: "QuickApp Tally Connector", version: "0.4.2", packaged: options.packaged ?? true, dataDir: "C:\\data", addressBuiltIn: builtIn !== "" },
+    app: { name: "QuickApp Tally Connector", version: "0.5.0", packaged: options.packaged ?? true, dataDir: "C:\\data", addressBuiltIn: builtIn !== "" },
     secureStorageAvailable: typeof secure === "function" ? secure : () => secure,
     window,
+    notify: (alert) => { notified.push(alert); },
+    alerts: { now: alertClock.now, timers: alertClock.timers },
     quit: () => { quits.push(service.getSnapshot().running ? "quit while running" : "quit after stop"); },
     shutdownTimeoutMs: options.shutdownTimeoutMs,
   });
-  return { backend, tally, tokenStore, stateStore, configSource, stored, logs, logger, clock, service, window, loginApp, preferences, quits, controller };
+  return { backend: currentBackend, classicBackend, tally, tokenStore, stateStore, configSource, stored, logs, logger, clock, service, window, loginApp, preferences, quits, notified, alertClock, controller };
 }
 
 export const WINDOW_ID = 7;

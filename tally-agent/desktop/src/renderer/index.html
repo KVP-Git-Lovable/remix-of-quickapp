@@ -38,6 +38,12 @@
     </aside>
 
     <main class="main" id="main">
+      <!-- Shown on every screen while the connection is interrupted, and for a moment when it is back. -->
+      <div class="alert" id="alert" role="alert" hidden>
+        <strong id="alert-title"></strong>
+        <span id="alert-message"></span>
+        <small id="alert-since"></small>
+      </div>
       <!-- A. Welcome -->
       <section class="screen screen-center" id="screen-welcome" hidden>
         <div class="hero">

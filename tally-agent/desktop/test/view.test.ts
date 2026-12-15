@@ -16,11 +16,12 @@ type DeepPartial<T> = { [K in keyof T]?: T[K] extends object | null ? DeepPartia
 
 function snapshot(service: DeepPartial<DesktopSnapshot["service"]> = {}, top: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   const base: DesktopSnapshot = {
-    app: { name: "QuickApp Tally Connector", version: "0.4.2", agentVersion: "0.4.2", packaged: true, dataDir: "C:\\data", addressBuiltIn: false },
+    app: { name: "QuickApp Tally Connector", version: "0.5.0", agentVersion: "0.5.0", packaged: true, dataDir: "C:\\data", addressBuiltIn: false },
     secureStorage: true,
     welcomeDismissed: false,
     startWithWindowsAvailable: true,
     preferences: { autoStartAgent: true, startWithWindows: false, minimizeToTray: true },
+    alert: null,
     service: {
       configured: true, configError: null,
       settings: { supabaseUrl: "https://example.supabase.co", tallyPort: 9000, agentName: "Accounts PC" },
@@ -28,7 +29,7 @@ function snapshot(service: DeepPartial<DesktopSnapshot["service"]> = {}, top: Pa
       agent: {
         paired: true, agentId: "a", tenantId: "t", backend: "online", tally: "connected",
         company: { guid: "g", name: "Acme Traders" }, boundCompany: { guid: "g", name: "Acme Traders" },
-        lastError: null, lastHeartbeatAt: "2026-12-10T10:00:00.000Z", lastJob: null,
+        lastError: null, lastHeartbeatAt: "2026-12-10T10:00:00.000Z", lastJob: null, tallyProblem: null, backendProblem: null,
       },
       pendingJobs: 0, currentJob: null, retry: null, tallyCheck: null,
       activity: { synced: 0, failed: 0, abandoned: 0, lastSyncedAt: null, lastFinishedAt: null },

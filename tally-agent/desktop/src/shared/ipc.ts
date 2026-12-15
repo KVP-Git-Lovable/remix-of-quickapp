@@ -36,6 +36,23 @@ export interface DesktopPreferences {
   minimizeToTray: boolean;
 }
 
+/** Why synchronising stopped. The words for each are in alerts.ts. */
+export type AlertReason =
+  | "tally_unreachable" | "tally_not_answering" | "tally_error" | "no_company" | "several_companies" | "wrong_company"
+  | "quickapp_unreachable" | "quickapp_error" | "pairing_replaced" | "stopped";
+
+/** A connection interruption that lasted long enough to tell the user about, or its end. */
+export interface ConnectionAlert {
+  state: "interrupted" | "restored";
+  /** For "restored": what the interruption was about. */
+  reason: AlertReason;
+  tone: "ok" | "warn" | "bad";
+  title: string;
+  message: string;
+  /** When the interruption began. */
+  since: string;
+}
+
 export interface DesktopSnapshot {
   app: {
     name: string;
@@ -54,6 +71,8 @@ export interface DesktopSnapshot {
   startWithWindowsAvailable: boolean;
   preferences: DesktopPreferences;
   service: ServiceSnapshot;
+  /** Shown across the window until the connection is back. null: nothing to report. */
+  alert: ConnectionAlert | null;
 }
 
 export interface PairRequest {
