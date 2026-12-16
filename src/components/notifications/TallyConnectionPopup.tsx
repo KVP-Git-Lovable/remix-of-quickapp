@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { format, isToday } from 'date-fns';
 import { AlertTriangle, CheckCircle2, PauseCircle, X } from 'lucide-react';
@@ -10,8 +10,9 @@ import { useAuth } from '@/hooks/useAuth';
 import { alertToShow, tallyTone, type TallyNotification, type TallyTone } from '@/lib/tallyConnection';
 import { cn } from '@/lib/utils';
 
+const DETAILS_PAGE = '/admin/connectors';
 const DISMISSED_KEY = 'tally_connection_popup_dismissed';
-const RESTORED_SHOWN_MS = 15_000;
+const RESTORED_SHOWN_MS = 6_000;
 
 const TONES: Record<TallyTone, { icon: typeof X; border: string; color: string }> = {
   bad: { icon: AlertTriangle, border: 'border-l-destructive', color: 'text-destructive' },
@@ -37,6 +38,7 @@ export function TallyConnectionPopup() {
   const { user } = useAuth();
   const { hasAdminAccess } = useAdminAccess();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const queryClient = useQueryClient();
   const [alert, setAlert] = useState<TallyNotification | null>(null);
   const request = useRef(0);
@@ -106,6 +108,11 @@ export function TallyConnectionPopup() {
   }, [restored, dismiss]);
 
   if (!alert) return null;
+  const showDetails = () => {
+    dismiss();
+    // Opening the page it is on already would make Back lead to the same page.
+    if (pathname !== DETAILS_PAGE) navigate(DETAILS_PAGE);
+  };
   const tone = TONES[tallyTone(alert.metadata?.state, alert.metadata?.reason)];
   const Icon = tone.icon;
 
@@ -130,7 +137,7 @@ export function TallyConnectionPopup() {
           </div>
           <p className="mt-1 break-words text-sm text-muted-foreground">{alert.message}</p>
           {hasAdminAccess && !restored && (
-            <Button size="sm" variant="outline" className="mt-3 h-8" onClick={() => { dismiss(); navigate('/admin/connectors'); }}>
+            <Button size="sm" variant="outline" className="mt-3 h-8" onClick={showDetails}>
               View details
             </Button>
           )}

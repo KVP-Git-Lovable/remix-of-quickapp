@@ -12,10 +12,11 @@ const fake = vi.hoisted(() => ({
   subscribed: (_status: string) => {},
   removed: 0,
   navigate: vi.fn(),
+  pathname: '/dashboard',
   queryClient: { invalidateQueries: vi.fn() },
 }));
 
-vi.mock('react-router-dom', () => ({ useNavigate: () => fake.navigate }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => fake.navigate, useLocation: () => ({ pathname: fake.pathname }) }));
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => fake.queryClient }));
 vi.mock('@/hooks/useAuth', () => ({ useAuth: () => ({ user: fake.user }) }));
 vi.mock('@/hooks/useAdminAccess', () => ({ useAdminAccess: () => ({ hasAdminAccess: true }) }));
@@ -54,7 +55,7 @@ const click = (find: (button: HTMLButtonElement) => boolean) => act(async () => 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date() });
   localStorage.clear();
-  Object.assign(fake, { user: { id: 'u1' }, newest: null, error: null, filters: [], removed: 0 });
+  Object.assign(fake, { user: { id: 'u1' }, newest: null, error: null, filters: [], removed: 0, pathname: '/dashboard' });
   fake.navigate.mockClear();
   fake.queryClient.invalidateQueries.mockClear();
 });
@@ -78,7 +79,9 @@ describe('TallyConnectionPopup', () => {
     await arrive(restored);
     expect(shown('alert')).toBeNull();
     expect(shown('status')).toContain('Tally sync restored');
-    await pass(15_000);
+    await pass(5_000);
+    expect(shown('status')).toBeTruthy();
+    await pass(1_000);
     expect(shown('status')).toBeNull();
   });
 
@@ -124,6 +127,16 @@ describe('TallyConnectionPopup', () => {
     await arrive(restored, 'info');
     expect(shown('alert')).toBeTruthy();
     expect(fake.queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open the page again when it is open already', async () => {
+    fake.pathname = '/admin/connectors';
+    fake.newest = interrupted;
+    await draw();
+    await pass(0);
+    await click((button) => button.textContent === 'View details');
+    expect(fake.navigate).not.toHaveBeenCalled();
+    expect(shown('alert')).toBeNull();
   });
 
   it('disappears when the person signs out, and leads to the page', async () => {

@@ -3,6 +3,7 @@ import { Menu, X, LogOut, ArrowLeft, Wifi, WifiOff, AlertTriangle, Sparkles } fr
 
 import { toast } from 'sonner';
 import { useNavigate, useLocation } from "react-router-dom";
+import { backTarget } from "@/lib/backNavigation";
 import { useState, useMemo, useCallback, memo, useRef } from "react";
 import { NavLink } from "@/components/NavLink";
 import { useAuth } from "@/hooks/useAuth";
@@ -193,19 +194,15 @@ export const Navbar = memo(() => {
     if (isNavigatingRef.current) return;
     isNavigatingRef.current = true;
     
-    // Check if there's history to go back to
-    if (window.history.length > 1) {
-      navigate(-1);
-    } else {
-      // Fallback to dashboard if no history
-      navigate('/dashboard');
-    }
+    const target = backTarget(location.pathname, window.history.state, window.history.length);
+    if (target === -1) navigate(-1);
+    else navigate(target);
     
     // Reset after navigation completes
     setTimeout(() => {
       isNavigatingRef.current = false;
     }, 300);
-  }, [navigate]);
+  }, [navigate, location.pathname]);
 
   return (
     <>

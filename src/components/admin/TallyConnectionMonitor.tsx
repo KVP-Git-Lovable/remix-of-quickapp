@@ -23,7 +23,7 @@ function useIncidents(tenantId: string) {
   return useQuery({
     queryKey: ['tally-connection-incidents', tenantId],
     enabled: !!tenantId,
-    refetchInterval: 30_000,
+    refetchInterval: 10_000,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('tally_connection_incidents')
