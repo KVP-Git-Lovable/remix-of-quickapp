@@ -168,6 +168,7 @@ export PGOPTIONS="-c client_min_messages=warning"
   -c "INSERT INTO public.user_profiles VALUES ('11111111-0000-0000-0000-000000000001', '33333333-0000-0000-0000-000000000003')"
 "${PSQL[@]}" -d "$DB" -f "$HERE/04_connection_setup.sql" >/dev/null
 for i in 1 2; do "${PSQL[@]}" -d "$DB" -f "$MIGRATIONS/20261215200000_tally_connection_monitoring.sql" >/dev/null; done
+for i in 1 2; do "${PSQL[@]}" -d "$DB" -f "$MIGRATIONS/20261215220000_tally_alerts_live.sql" >/dev/null; done
 unset PGOPTIONS
 "${PSQL[@]}" -d "$DB" -f "$HERE/04_connection_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
 

@@ -3,6 +3,7 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '@/i18n/config';
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
+import { TallyConnectionPopup } from "@/components/notifications/TallyConnectionPopup";
 import { PricingPage } from "@/pages/website/PricingPage";
 import { HelmetProvider } from "react-helmet-async";
 import { RouteSEO } from "@/components/SEO/RouteSEO";
@@ -469,6 +470,7 @@ const AppContent = () => {
       <MasterDataCacheInitializer />
       <Toaster />
       <Sonner />
+      <TallyConnectionPopup />
       
       {/* Forced password change dialog - shows as modal overlay */}
       {user && mustChangePassword && (

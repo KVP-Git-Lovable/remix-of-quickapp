@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { format, formatDistanceToNow } from 'date-fns';
 import {
-  ArrowDownUp, Building2, CheckCircle2, Copy, Database, Eye, Info, KeyRound,
+  ArrowDownUp, Bell, Building2, CheckCircle2, Copy, Database, Eye, Info, KeyRound,
   Loader2, Play, PlugZap, RefreshCw, RotateCcw, Settings2, Wifi, WifiOff,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { TallyConnectionBanner, TallyConnectionMonitor } from '@/components/admin/TallyConnectionMonitor';
 import { TallySyncJobDialog } from '@/components/admin/TallySyncJobDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -466,12 +467,15 @@ const TallyConnector = () => {
             </Button>
           </div>
 
+          <TallyConnectionBanner tenantId={tenantId} />
+
           <Tabs defaultValue="connection" className="space-y-4">
             <TabsList className="h-auto flex-wrap justify-start">
               <TabsTrigger value="connection"><PlugZap className="h-4 w-4 mr-2" />Connection & Pairing</TabsTrigger>
               <TabsTrigger value="rules"><ArrowDownUp className="h-4 w-4 mr-2" />Bidirectional Sync Rules</TabsTrigger>
               <TabsTrigger value="mapping"><Settings2 className="h-4 w-4 mr-2" />Ledger & Tax Mapping</TabsTrigger>
               <TabsTrigger value="queue"><Database className="h-4 w-4 mr-2" />Sync Queue & Logs</TabsTrigger>
+              <TabsTrigger value="alerts"><Bell className="h-4 w-4 mr-2" />Connection Alerts</TabsTrigger>
             </TabsList>
 
             <TabsContent value="connection" className="space-y-4">
@@ -650,6 +654,10 @@ const TallyConnector = () => {
                   </div>
                 </CardContent>
               </Card>
+            </TabsContent>
+
+            <TabsContent value="alerts">
+              <TallyConnectionMonitor tenantId={tenantId} />
             </TabsContent>
           </Tabs>
         </div>

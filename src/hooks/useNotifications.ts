@@ -124,6 +124,19 @@ export function useNotifications() {
     fetchNotifications();
   }, [fetchNotifications]);
 
+  // What arrived while the app was in the background or offline
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) fetchNotifications();
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('online', refresh);
+    };
+  }, [fetchNotifications]);
+
   // Real-time subscription
   useEffect(() => {
     if (!user?.id) return;
@@ -143,7 +156,7 @@ export function useNotifications() {
           if (n.type === 'leaderboard_banner') {
             setPendingBanner(n);
           } else {
-            setNotifications(prev => [n, ...prev]);
+            setNotifications(prev => [n, ...prev.filter(p => p.id !== n.id)]);
           }
         }
       )

@@ -16,3 +16,5 @@ INSERT INTO public.companies (id, name) VALUES ('cccccccc-0000-0000-0000-0000000
 -- A connector that polled just now, and one that has been gone for days: the situation when this file is applied.
 INSERT INTO public.tally_agents (id, tenant_id, agent_name, company_name, token_hash, status, last_heartbeat_at)
 VALUES ('cccccccc-0000-0000-0000-0000000000a1', 'cccccccc-0000-0000-0000-000000000001', 'Accounts PC', 'Acme_Traders', repeat('a', 64), 'online', now());
+-- Supabase has this publication from the start; this is what 20261215220000 adds to.
+CREATE PUBLICATION supabase_realtime;

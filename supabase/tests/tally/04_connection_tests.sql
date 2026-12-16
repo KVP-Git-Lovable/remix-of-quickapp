@@ -264,3 +264,14 @@ DO $$ DECLARE r text; BEGIN
   ASSERT (SELECT message FROM public.tally_interruption_text('connector_silent', NULL, '2026-12-01 11:32:00+00')) LIKE 'Last contact was at 1 Dec, 5:02 PM.%';
   RAISE NOTICE 'PASS 13 the words: Indian time, a date when it is not today, and never too long';
 END $$;
+
+DO $$ BEGIN
+  ASSERT (SELECT array_agg(tablename::text) FROM pg_publication_tables WHERE pubname = 'supabase_realtime') = ARRAY['notifications'], 'only notifications was added';
+  ASSERT (SELECT rowfilter IS NULL FROM pg_publication_tables WHERE pubname = 'supabase_realtime');
+  -- Marking as read and deleting must keep working on a published table.
+  UPDATE public.notifications SET is_read = true WHERE type = 'tally_connection';
+  ASSERT FOUND;
+  DELETE FROM public.notifications WHERE type = 'tally_connection';
+  ASSERT FOUND;
+  RAISE NOTICE 'PASS 14 new notifications are published live, and can still be read and removed';
+END $$;
