@@ -18,6 +18,9 @@ import {
 } from "@/components/ui/select";
 import { OwnerSelector } from "@/components/distributor/OwnerSelector";
 import { Badge } from "@/components/ui/badge";
+import { AddressSearch } from "@/components/common/AddressSearch";
+import { AddressRegionFields } from "@/components/common/AddressRegionFields";
+import { DEFAULT_COUNTRY } from "@/lib/addressLookup";
 
 interface Distributor {
   id: string;
@@ -62,6 +65,9 @@ export default function AddDistributor() {
     phone: "",
     email: "",
     address: "",
+    pincode: "",
+    state: "",
+    country: DEFAULT_COUNTRY,
     gst_number: "",
     established_year: "",
     distribution_experience_years: "",
@@ -126,6 +132,9 @@ export default function AddDistributor() {
         phone: formData.phone.trim(),
         email: formData.email.trim() || null,
         address: formData.address.trim() || null,
+        pincode: formData.pincode.trim() || null,
+        state: formData.state.trim() || null,
+        country: formData.country.trim() || null,
         gst_number: formData.gst_number.trim() || null,
         established_year: formData.established_year ? parseInt(formData.established_year) : null,
         distribution_experience_years: formData.distribution_experience_years ? parseInt(formData.distribution_experience_years) : null,
@@ -250,12 +259,33 @@ export default function AddDistributor() {
 
               <div>
                 <Label htmlFor="address">Address</Label>
+                <AddressSearch
+                  className="mb-2"
+                  onSelect={(s) => {
+                    setFormData(prev => ({
+                      ...prev,
+                      address: s.address,
+                      pincode: s.pincode,
+                      state: s.state,
+                      country: s.country || prev.country,
+                    }));
+                    const missing = [!s.pincode && 'PIN code', !s.state && 'state'].filter(Boolean).join(' and ');
+                    if (missing) toast.info(`No ${missing} found for this place. Please enter it.`);
+                    else toast.success('PIN code, state and country filled. You can edit them.');
+                  }}
+                />
                 <Textarea
                   id="address"
                   value={formData.address}
                   onChange={(e) => handleChange("address", e.target.value)}
                   placeholder="Full address"
                   rows={2}
+                />
+                <AddressRegionFields
+                  className="mt-2"
+                  idPrefix="distributor"
+                  value={{ pincode: formData.pincode, state: formData.state, country: formData.country }}
+                  onChange={(patch) => setFormData(prev => ({ ...prev, ...patch }))}
                 />
               </div>
 

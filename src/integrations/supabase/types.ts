@@ -7107,6 +7107,7 @@ export type Database = {
           business_hunger: string | null
           competition_products: string[] | null
           contact_person: string
+          country: string | null
           coverage_area: string | null
           created_at: string
           credit_limit: number | null
@@ -7135,6 +7136,7 @@ export type Database = {
           parent_type: string | null
           partnership_status: string | null
           phone: string
+          pincode: string | null
           products_distributed: string[] | null
           profitability: string | null
           qr_code_url: string | null
@@ -7166,6 +7168,7 @@ export type Database = {
           business_hunger?: string | null
           competition_products?: string[] | null
           contact_person: string
+          country?: string | null
           coverage_area?: string | null
           created_at?: string
           credit_limit?: number | null
@@ -7194,6 +7197,7 @@ export type Database = {
           parent_type?: string | null
           partnership_status?: string | null
           phone: string
+          pincode?: string | null
           products_distributed?: string[] | null
           profitability?: string | null
           qr_code_url?: string | null
@@ -7224,6 +7228,7 @@ export type Database = {
           business_hunger?: string | null
           competition_products?: string[] | null
           contact_person?: string
+          country?: string | null
           coverage_area?: string | null
           created_at?: string
           credit_limit?: number | null
@@ -7252,6 +7257,7 @@ export type Database = {
           parent_type?: string | null
           partnership_status?: string | null
           phone?: string
+          pincode?: string | null
           products_distributed?: string[] | null
           profitability?: string | null
           qr_code_url?: string | null

@@ -7,10 +7,11 @@
 - [ ] Signed-in pairing and manual queue run — blocked because automatic sign-in is unsupported and the existing admin password is rejected
 - [ ] Windows agent (deferred by user)
 
-# Address autocomplete (build in this project — user's answer)
+# Address autocomplete (built in this project — user's answer)
 
-- [ ] Address search that fills address, PIN code, state and country; all stay editable
-- [ ] Retailer forms: add PIN code and country fields, save them
-- [ ] Distributor forms: add PIN code and country (new optional columns), save them
-- [ ] Check on mobile and desktop
-- [ ] Port to Production — waits for the user's approval after checking here
+- [x] Address search that fills address, PIN code, state and country; all stay editable
+- [x] Retailer forms (add/edit page and quick add to beat): PIN code, state and country fields, saved
+- [x] Distributor forms (add and edit): PIN code, state and country fields, saved (new optional columns `pincode`, `country`)
+- [x] Search, auto-fill and manual edits checked on mobile and desktop sizes on a test page
+- [ ] The same check inside the signed-in retailer and distributor forms — blocked: signed-in checks are not available for this project's backend; needs the user to try it
+- [ ] Port to Production — waits for the user's approval after checking here; has to be requested inside the Production project

@@ -18,6 +18,9 @@ import { cn } from "@/lib/utils";
 import { useConnectivity } from "@/hooks/useConnectivity";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { addRetailerToSnapshot, updateBeatPlanInSnapshot } from "@/lib/myVisitsSnapshot";
+import { AddressSearch } from "@/components/common/AddressSearch";
+import { AddressRegionFields } from "@/components/common/AddressRegionFields";
+import { DEFAULT_COUNTRY, regionFromNominatim, type AddressSuggestion } from "@/lib/addressLookup";
 
 interface AddRetailerInlineToBeatProps {
   open: boolean;
@@ -74,7 +77,10 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
     latitude: "",
     longitude: "",
     photo_url: "",
-    manual_credit_score: ""
+    manual_credit_score: "",
+    pincode: "",
+    state: "",
+    country: DEFAULT_COUNTRY
   });
 
   const categories = ["Category A", "Category B", "Category C"];
@@ -217,6 +223,24 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
 
   const handleInputChange = (field: string, value: string | string[]) => {
     setRetailerData(prev => ({ ...prev, [field]: value }));
+  };
+
+  // An address chosen in the search fills the address, PIN code, state and
+  // country. GPS coordinates are left alone: they come from the device.
+  const applyAddressSelection = (s: AddressSuggestion) => {
+    setRetailerData(prev => ({
+      ...prev,
+      address: s.address,
+      pincode: s.pincode,
+      state: s.state,
+      country: s.country || prev.country,
+    }));
+    const missing = [!s.pincode && 'PIN code', !s.state && 'state'].filter(Boolean).join(' and ');
+    toast({
+      title: 'Address filled',
+      description: missing ? `No ${missing} found for this place. Please enter it.` : 'PIN code, state and country filled. You can edit them.',
+      duration: 3000,
+    });
   };
 
   const handleDistributorToggle = (distributorId: string) => {
@@ -495,6 +519,9 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       latitude: retailerData.latitude ? parseFloat(retailerData.latitude) : null,
       longitude: retailerData.longitude ? parseFloat(retailerData.longitude) : null,
       manual_credit_score: retailerData.manual_credit_score ? parseFloat(retailerData.manual_credit_score) : null,
+      pincode: retailerData.pincode.trim() || null,
+      state: retailerData.state.trim() || null,
+      country: retailerData.country.trim() || null,
       owner_id: selectedOwnerId || user.id,
       owner_name: selectedOwnerName || null,
     };
@@ -755,7 +782,10 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       latitude: "",
       longitude: "",
       photo_url: "",
-      manual_credit_score: ""
+      manual_credit_score: "",
+      pincode: "",
+      state: "",
+      country: DEFAULT_COUNTRY
     });
     setCapturedPhotoPreview(null);
     onClose();
@@ -934,6 +964,7 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
 
             <div className={cn("space-y-2", locationError && !retailerData.latitude && "ring-2 ring-destructive rounded-md p-2")}>
               <Label htmlFor="address">Address * {locationError && !retailerData.latitude && <span className="text-destructive text-xs ml-1">(GPS location required)</span>}</Label>
+              <AddressSearch onSelect={applyAddressSelection} />
               <div className="flex gap-2">
                 <Textarea
                   id="address"
@@ -1054,6 +1085,16 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                           const data = await response.json();
                           if (data.display_name) {
                             handleInputChange('address', data.display_name);
+                            {
+                              // The located address also tells PIN code, state and country.
+                              const region = regionFromNominatim(data);
+                              setRetailerData(prev => ({
+                                ...prev,
+                                pincode: region.pincode || prev.pincode,
+                                state: region.state || prev.state,
+                                country: region.country || prev.country,
+                              }));
+                            }
                             toast({ 
                               title: 'Address Found', 
                               description: 'Location address retrieved successfully',
@@ -1082,6 +1123,11 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                   <MapPin className="h-4 w-4" />
                 </Button>
               </div>
+              <AddressRegionFields
+                idPrefix="inline-retailer"
+                value={{ pincode: retailerData.pincode, state: retailerData.state, country: retailerData.country }}
+                onChange={(patch) => setRetailerData(prev => ({ ...prev, ...patch }))}
+              />
               {(retailerData.latitude && retailerData.longitude) && (
                 <p className="text-xs text-muted-foreground">
                   📍 GPS: {retailerData.latitude}, {retailerData.longitude}

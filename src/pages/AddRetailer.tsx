@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { compressImageFile, compressToTargetSize } from "@/utils/imageCompression";
 import { useTranslation } from "react-i18next";
 import { Layout } from "@/components/Layout";
@@ -25,6 +25,9 @@ import { useOfflineSync } from "@/hooks/useOfflineSync";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { useConnectivity } from "@/hooks/useConnectivity";
 import { useCompanyData } from "@/hooks/useCompanyData";
+import { AddressSearch } from "@/components/common/AddressSearch";
+import { AddressRegionFields } from "@/components/common/AddressRegionFields";
+import { DEFAULT_COUNTRY, regionFromNominatim, type AddressSuggestion } from "@/lib/addressLookup";
 
 export const AddRetailer = () => {
   const { t } = useTranslation();
@@ -67,7 +70,9 @@ export const AddRetailer = () => {
         longitude: editingRetailer.longitude?.toString() || "",
         photo_url: editingRetailer.photo_url || "",
         manual_credit_score: editingRetailer.manual_credit_score?.toString() || "",
-        state: editingRetailer.state || ""
+        state: editingRetailer.state || "",
+        pincode: editingRetailer.pincode || "",
+        country: editingRetailer.country || ""
       };
     }
     return {
@@ -92,7 +97,9 @@ export const AddRetailer = () => {
       longitude: "",
       photo_url: "",
       manual_credit_score: "",
-      state: ""
+      state: "",
+      pincode: "",
+      country: DEFAULT_COUNTRY
     };
   });
   
@@ -120,6 +127,9 @@ export const AddRetailer = () => {
   const [creditConfig, setCreditConfig] = useState<{is_enabled: boolean, scoring_mode: string} | null>(null);
   const [advancedOptionsOpen, setAdvancedOptionsOpen] = useState(false);
   const [stateComboOpen, setStateComboOpen] = useState(false);
+  // True once the saved retailer was read in edit mode: only then may an empty
+  // PIN code or country be written back, so a quick save cannot erase them.
+  const savedRegionLoadedRef = useRef(false);
   
   // Owner field states
   const [allUsers, setAllUsers] = useState<{id: string, full_name: string}[]>([]);
@@ -614,7 +624,10 @@ export const AddRetailer = () => {
           photo_url: r.photo_url ?? prev.photo_url,
           manual_credit_score: r.manual_credit_score != null ? String(r.manual_credit_score) : prev.manual_credit_score,
           state: r.state ?? prev.state,
+          pincode: r.pincode ?? prev.pincode,
+          country: r.country ?? prev.country,
         }));
+        savedRegionLoadedRef.current = true;
         if (r.photo_url) setCapturedPhotoPreview(r.photo_url);
         if (r.beat_id) setSelectedBeat(prev => prev || r.beat_id);
         if (r.territory_id) setSelectedTerritoryId(prev => prev || r.territory_id);
@@ -661,6 +674,25 @@ export const AddRetailer = () => {
     if (validationErrors[field]) {
       setValidationErrors(prev => ({ ...prev, [field]: '' }));
     }
+  };
+
+  // An address chosen in the search fills the address, PIN code, state and
+  // country. GPS coordinates are left alone: they come from the device.
+  const applyAddressSelection = (s: AddressSuggestion) => {
+    setRetailerData(prev => ({
+      ...prev,
+      address: s.address,
+      pincode: s.pincode,
+      state: s.state,
+      country: s.country || prev.country,
+    }));
+    setValidationErrors(prev => ({ ...prev, address: '' }));
+    const missing = [!s.pincode && 'PIN code', !s.state && 'state'].filter(Boolean).join(' and ');
+    toast({
+      title: 'Address filled',
+      description: missing ? `No ${missing} found for this place. Please enter it.` : 'PIN code, state and country filled. You can edit them.',
+      duration: 3000,
+    });
   };
 
   const handleDistributorToggle = (distributorId: string, distributorName: string) => {
@@ -1039,12 +1071,18 @@ export const AddRetailer = () => {
       longitude: retailerData.longitude ? parseFloat(retailerData.longitude) : null,
       manual_credit_score: retailerData.manual_credit_score ? parseFloat(retailerData.manual_credit_score) : null,
       state: retailerData.state || null,
+      pincode: retailerData.pincode.trim() || null,
+      country: retailerData.country.trim() || null,
       owner_id: selectedOwnerId || null,
       owner_name: selectedOwnerName || null,
     };
 
     if (isEditMode && editingRetailer?.id) {
       // Update existing retailer
+      if (!savedRegionLoadedRef.current) {
+        if (!payload.pincode) delete payload.pincode;
+        if (!payload.country) delete payload.country;
+      }
       try {
         const { error } = await supabase
           .from('retailers')
@@ -1455,6 +1493,7 @@ export const AddRetailer = () => {
 
               <div className="space-y-2">
                 <Label htmlFor="address">{t('retailer.address')} *</Label>
+                <AddressSearch onSelect={applyAddressSelection} />
                 <div className="flex gap-2">
                   <Textarea
                     id="address"
@@ -1743,6 +1782,16 @@ export const AddRetailer = () => {
                           if (address.postcode) parts.push(address.postcode);
                           const formattedAddress = parts.length > 0 ? parts.join(', ') : data.display_name || `${lat}, ${lon}`;
                           handleInputChange('address', formattedAddress);
+                          {
+                            // The located address also tells PIN code, state and country.
+                            const region = regionFromNominatim(data);
+                            setRetailerData(prev => ({
+                              ...prev,
+                              pincode: region.pincode || prev.pincode,
+                              state: region.state || prev.state,
+                              country: region.country || prev.country,
+                            }));
+                          }
                           toast({ title: '✓ Address Found', description: 'Location fetched successfully', duration: 2000 });
                         } catch (geocodeError) {
                           console.error('Geocoding error:', geocodeError);
@@ -1796,6 +1845,11 @@ export const AddRetailer = () => {
                     <MapPin size={16} />
                   </Button>
                 </div>
+                <AddressRegionFields
+                  idPrefix="retailer"
+                  value={{ pincode: retailerData.pincode, state: retailerData.state, country: retailerData.country }}
+                  onChange={(patch) => setRetailerData(prev => ({ ...prev, ...patch }))}
+                />
                 <p className="text-xs text-muted-foreground">{t('retailer.gpsButton')} *</p>
                 {validationErrors.location && (
                   <p className="text-xs text-destructive mt-1">{validationErrors.location}</p>
