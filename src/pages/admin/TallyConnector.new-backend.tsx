@@ -8,6 +8,7 @@ import {
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { TallySyncJobDialog } from '@/components/admin/TallySyncJobDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -679,17 +680,7 @@ const TallyConnector = () => {
         <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Revoke agent credentials?</AlertDialogTitle><AlertDialogDescription>The agent token and any unused pairing code stop working immediately. Jobs the agent was processing return to the queue. Generate a new pairing code to connect an agent again.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={revokeAgent}>Revoke</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
 
-      <Dialog open={!!viewRow} onOpenChange={(open) => { if (!open) setViewRow(null); }}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader><DialogTitle>Sync job details</DialogTitle><DialogDescription>{viewRow?.record_type} · {viewRow?.idempotency_key}</DialogDescription></DialogHeader>
-          {viewRow && <div className="space-y-4 text-sm">
-            <div className="grid gap-3 sm:grid-cols-2"><div><span className="text-muted-foreground">Tally GUID</span><div className="font-mono text-xs mt-1 break-all">{viewRow.tally_guid ?? '—'}</div></div><div><span className="text-muted-foreground">Tally Alter ID</span><div className="font-mono text-xs mt-1">{viewRow.tally_alter_id ?? '—'}</div></div><div><span className="text-muted-foreground">Attempts</span><div className="mt-1">{viewRow.attempt_count} of {viewRow.max_attempts}{viewRow.status === 'pending' && viewRow.next_attempt_at ? ` · next ${safeDate(viewRow.next_attempt_at, 'PPp')}` : ''}</div></div><div><span className="text-muted-foreground">Records received</span><div className="mt-1">{viewRow.records_received}</div></div><div><span className="text-muted-foreground">Synced at</span><div className="mt-1">{safeDate(viewRow.synced_at, 'PPpp')}</div></div></div>
-            {viewRow.error_message && <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-destructive">{viewRow.error_message}</div>}
-            <div><Label>Canonical payload</Label><pre className="mt-2 max-h-56 overflow-auto rounded-xl bg-muted p-3 text-xs">{JSON.stringify(viewRow.payload, null, 2)}</pre></div>
-            <div><Label>Tally response</Label><pre className="mt-2 max-h-56 overflow-auto rounded-xl bg-muted p-3 text-xs">{JSON.stringify(viewRow.tally_response ?? {}, null, 2)}</pre></div>
-          </div>}
-        </DialogContent>
-      </Dialog>
+      <TallySyncJobDialog job={viewRow} onClose={() => setViewRow(null)} />
     </Layout>
   );
 };
