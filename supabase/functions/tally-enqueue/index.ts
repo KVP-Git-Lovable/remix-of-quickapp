@@ -1,17 +1,3 @@
-// Browser-facing enqueue endpoint for the Admin Panel's manual sync commands.
-//
-// Authorisation model
-//   * The caller must present a valid session (authentication), AND
-//   * must be a QuickApp system administrator (authorisation), checked here
-//     and again inside tally_enqueue_manual_command.
-//   * Only PULL_MASTERS can be created here (MVP). PULL_OUTSTANDING and
-//     RUN_SYNC are recognised but refused with 409 command_unavailable.
-//     APP_TO_TALLY records, other record types and client payloads are refused.
-//   * The tenant is validated server-side against the companies table. Nothing
-//     from the JWT's user_metadata/app_metadata is consulted.
-//
-// Automated product events do NOT use this endpoint. They go through the
-// service-role-only SQL function tally_enqueue_product_event.
 import { z } from "npm:zod@3.23.8";
 import {
   corsHeaders,
@@ -19,15 +5,23 @@ import {
   HttpError,
   json,
   readJson,
-  requireSystemAdmin,
   requireUser,
+  resolveTenant,
   serviceClient,
-} from "../_shared/tally/context.ts";
-import { isAvailableManualCommand, parseManualJob } from "../_shared/tally/security.ts";
+} from "../_shared/tally-classic/context.ts";
+
+const JobSchema = z.object({
+  source_product: z.string().trim().min(1).max(60).regex(/^[a-z0-9_-]+$/).default("quickapp"),
+  direction: z.enum(["APP_TO_TALLY", "TALLY_TO_APP"]),
+  record_type: z.string().trim().min(1).max(80).regex(/^[A-Z0-9_-]+$/),
+  external_id: z.string().trim().min(1).max(200).nullish(),
+  idempotency_key: z.string().trim().min(1).max(200),
+  payload: z.record(z.unknown()).default({}),
+});
 
 const BodySchema = z.object({
   tenant_id: z.string().uuid().optional(),
-  jobs: z.array(z.unknown()).min(1).max(10),
+  jobs: z.array(JobSchema).min(1).max(50),
 });
 
 Deno.serve(async (req) => {
@@ -35,52 +29,40 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Use POST", code: "method_not_allowed" }, 405);
 
   try {
-    const { userId } = await requireUser(req);
-    const admin = serviceClient();
-    // Authorise before looking at the body, so non-administrators learn nothing from validation errors.
-    await requireSystemAdmin(admin, userId);
-
+    const { userId, claims } = await requireUser(req);
     const raw = await readJson(req);
-    if (JSON.stringify(raw).length > 100_000) {
-      throw new HttpError(413, "payload_too_large", "The sync request is too large");
+    if (JSON.stringify(raw).length > 1_000_000) {
+      throw new HttpError(413, "payload_too_large", "The sync request exceeds 1 MB");
     }
     const parsed = BodySchema.safeParse(raw);
     if (!parsed.success) {
       throw new HttpError(400, "validation_failed", JSON.stringify(parsed.error.flatten().fieldErrors));
     }
 
-    const jobs = parsed.data.jobs.map((job) => {
-      const result = parseManualJob(job);
-      if (typeof result === "string") throw new HttpError(403, "job_not_allowed", result);
-      if (!isAvailableManualCommand(result.command)) {
-        throw new HttpError(409, "command_unavailable", `${result.command} is not available yet`);
-      }
-      return result;
-    });
+    const admin = serviceClient();
+    const { tenantId } = await resolveTenant(admin, claims, userId, parsed.data.tenant_id);
+    const results: Array<Record<string, unknown>> = [];
 
-    const results: unknown[] = [];
-    let tenantId: string | undefined;
-    for (const job of jobs) {
-      const { data, error } = await admin.rpc("tally_enqueue_manual_command", {
-        p_user_id: userId,
-        p_tenant_id: parsed.data.tenant_id ?? null,
-        p_command: job.command,
-        p_idempotency_key: job.idempotencyKey,
-        p_agent_id: job.agentId,
-      });
-      if (error) {
-        if (error.code === "42501") {
-          throw new HttpError(403, "forbidden", "Only system administrators can manage the Tally connector");
-        }
-        if (error.code === "TL004") {
-          throw new HttpError(409, "command_unavailable", `${job.command} is not available yet`);
-        }
-        // 22023 messages are written by the SQL function for the caller and contain no internals.
-        if (error.code === "22023") throw new HttpError(400, "enqueue_rejected", error.message);
-        throw new HttpError(500, "enqueue_failed", "Unable to queue the command", error.message);
+    for (const job of parsed.data.jobs) {
+      const row = { ...job, external_id: job.external_id ?? null, tenant_id: tenantId };
+      const { data: inserted, error } = await admin.from("tally_sync_queue").insert(row).select(
+        "id, idempotency_key, status, record_type, direction",
+      ).maybeSingle();
+      if (!error && inserted) {
+        results.push({ ...inserted, duplicate: false });
+        continue;
       }
-      tenantId = (data as any)?.tenant_id ?? tenantId;
-      results.push(data);
+      if (error && error.code !== "23505") throw new HttpError(400, "enqueue_failed", error.message);
+
+      const { data: existing, error: lookupError } = await admin
+        .from("tally_sync_queue")
+        .select("id, idempotency_key, status, record_type, direction")
+        .eq("tenant_id", tenantId)
+        .eq("idempotency_key", job.idempotency_key)
+        .maybeSingle();
+      if (lookupError) throw new HttpError(500, "enqueue_lookup_failed", lookupError.message);
+      if (!existing) throw new HttpError(409, "idempotency_conflict", "The idempotency key could not be resolved");
+      results.push({ ...existing, duplicate: true });
     }
 
     return json({ kind: "jobs_enqueued", tenant_id: tenantId, count: results.length, jobs: results });
