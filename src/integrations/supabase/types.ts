@@ -22829,15 +22829,18 @@ export type Database = {
           competitors: string[] | null
           contact_name: string | null
           contact_title: string | null
+          country: string | null
           created_at: string
           created_by: string | null
           distributor_id: string | null
           duplicate_of: string | null
           duplicate_risk_score: number
+          email: string | null
           entity_type: string
           first_order_placed: boolean
           first_visit_completed: boolean
           gst_number: string | null
+          gst_registration_type: string | null
           id: string
           ifsc: string | null
           last_order_date: string | null
@@ -22853,11 +22856,13 @@ export type Database = {
           order_value: number | null
           owner_id: string | null
           owner_name: string | null
+          pan_number: string | null
           parent_name: string | null
           parent_type: string | null
           pending_amount: number | null
           phone: string | null
           photo_url: string | null
+          pincode: string | null
           portal_enabled: boolean | null
           portal_pin: string | null
           potential: string | null
@@ -22888,8 +22893,9 @@ export type Database = {
           verified_by: string | null
           verified_by_name: string | null
           whatsapp_verified: boolean
+          tally_retailer_fields: Json | null
         }
-        ComputedFields: never
+        ComputedFields: "tally_retailer_fields"
         Insert: {
           account_holder_name?: string | null
           address: string
@@ -22904,15 +22910,18 @@ export type Database = {
           competitors?: string[] | null
           contact_name?: string | null
           contact_title?: string | null
+          country?: string | null
           created_at?: string
           created_by?: string | null
           distributor_id?: string | null
           duplicate_of?: string | null
           duplicate_risk_score?: number
+          email?: string | null
           entity_type?: string
           first_order_placed?: boolean
           first_visit_completed?: boolean
           gst_number?: string | null
+          gst_registration_type?: string | null
           id?: string
           ifsc?: string | null
           last_order_date?: string | null
@@ -22928,11 +22937,13 @@ export type Database = {
           order_value?: number | null
           owner_id?: string | null
           owner_name?: string | null
+          pan_number?: string | null
           parent_name?: string | null
           parent_type?: string | null
           pending_amount?: number | null
           phone?: string | null
           photo_url?: string | null
+          pincode?: string | null
           portal_enabled?: boolean | null
           portal_pin?: string | null
           potential?: string | null
@@ -22978,15 +22989,18 @@ export type Database = {
           competitors?: string[] | null
           contact_name?: string | null
           contact_title?: string | null
+          country?: string | null
           created_at?: string
           created_by?: string | null
           distributor_id?: string | null
           duplicate_of?: string | null
           duplicate_risk_score?: number
+          email?: string | null
           entity_type?: string
           first_order_placed?: boolean
           first_visit_completed?: boolean
           gst_number?: string | null
+          gst_registration_type?: string | null
           id?: string
           ifsc?: string | null
           last_order_date?: string | null
@@ -23002,11 +23016,13 @@ export type Database = {
           order_value?: number | null
           owner_id?: string | null
           owner_name?: string | null
+          pan_number?: string | null
           parent_name?: string | null
           parent_type?: string | null
           pending_amount?: number | null
           phone?: string | null
           photo_url?: string | null
+          pincode?: string | null
           portal_enabled?: boolean | null
           portal_pin?: string | null
           potential?: string | null
@@ -24208,25 +24224,12 @@ export type Database = {
           id: string
           last_heartbeat_at: string | null
           pairing_code: string | null
-          pairing_code_hash: string | null
-          pairing_consumed_at: string | null
-          pairing_expires_at: string | null
-          revoked_at: string | null
-          revoked_by: string | null
           status: string
           sync_config: NonNullable<Json>
           tally_port: number
           tenant_id: string
           token_hash: string | null
-          token_issued_at: string | null
           updated_at: string
-          agent_version: string | null
-          last_error: string | null
-          paired_at: string | null
-          tally_company_guid: string | null
-          tally_status: string
-          tally_status_at: string | null
-          tally_version: string | null
         }
         ComputedFields: never
         Insert: {
@@ -24236,24 +24239,12 @@ export type Database = {
           id?: string
           last_heartbeat_at?: string | null
           pairing_code?: string | null
-          pairing_code_hash?: string | null
-          pairing_consumed_at?: string | null
-          pairing_expires_at?: string | null
-          revoked_at?: string | null
-          revoked_by?: string | null
           status?: string
           sync_config?: NonNullable<Json>
           tally_port?: number
           tenant_id: string
           token_hash?: string | null
           updated_at?: string
-          agent_version?: string | null
-          last_error?: string | null
-          paired_at?: string | null
-          tally_company_guid?: string | null
-          tally_status?: string
-          tally_status_at?: string | null
-          tally_version?: string | null
         }
         Update: {
           agent_name?: string
@@ -24262,34 +24253,166 @@ export type Database = {
           id?: string
           last_heartbeat_at?: string | null
           pairing_code?: string | null
-          pairing_code_hash?: string | null
-          pairing_consumed_at?: string | null
-          pairing_expires_at?: string | null
-          revoked_at?: string | null
-          revoked_by?: string | null
           status?: string
           sync_config?: NonNullable<Json>
           tally_port?: number
           tenant_id?: string
           token_hash?: string | null
           updated_at?: string
-          agent_version?: string | null
-          last_error?: string | null
-          paired_at?: string | null
-          tally_company_guid?: string | null
-          tally_status?: string
-          tally_status_at?: string | null
-          tally_version?: string | null
         }
         Relationships: []
+      }
+      tally_alert_recipients: {
+        Row: {
+          added_by: string | null
+          created_at: string
+          tenant_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          added_by?: string | null
+          created_at?: string
+          tenant_id: string
+          user_id: string
+        }
+        Update: {
+          added_by?: string | null
+          created_at?: string
+          tenant_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tally_alert_recipients_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tally_connection_incidents: {
+        Row: {
+          agent_id: string | null
+          agent_name: string | null
+          causes: NonNullable<Json>
+          company_name: string | null
+          created_at: string
+          ended_at: string | null
+          id: string
+          reason: string
+          started_at: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_id?: string | null
+          agent_name?: string | null
+          causes?: NonNullable<Json>
+          company_name?: string | null
+          created_at?: string
+          ended_at?: string | null
+          id?: string
+          reason: string
+          started_at: string
+          tenant_id: string
+        }
+        Update: {
+          agent_id?: string | null
+          agent_name?: string | null
+          causes?: NonNullable<Json>
+          company_name?: string | null
+          created_at?: string
+          ended_at?: string | null
+          id?: string
+          reason?: string
+          started_at?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tally_connection_incidents_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "tally_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tally_connection_incidents_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tally_connection_status: {
+        Row: {
+          agent_id: string
+          checked_at: string
+          connector_version: string | null
+          reason: string | null
+          reason_since: string | null
+          reported_at: string | null
+          seen_at: string | null
+          state: string | null
+          tenant_id: string
+          watching_since: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_id: string
+          checked_at?: string
+          connector_version?: string | null
+          reason?: string | null
+          reason_since?: string | null
+          reported_at?: string | null
+          seen_at?: string | null
+          state?: string | null
+          tenant_id: string
+          watching_since?: string
+        }
+        Update: {
+          agent_id?: string
+          checked_at?: string
+          connector_version?: string | null
+          reason?: string | null
+          reason_since?: string | null
+          reported_at?: string | null
+          seen_at?: string | null
+          state?: string | null
+          tenant_id?: string
+          watching_since?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tally_connection_status_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: true
+            referencedRelation: "tally_agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tally_connection_status_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       tally_entity_mappings: {
         Row: {
           app_key: string
+          balance_outside_tally: number
           created_at: string
           id: string
+          last_synced_at: string | null
+          last_synced_fields: Json | null
           mapping_type: string
           source_product: string
+          tally_guid: string | null
           tally_ledger_name: string
           tenant_id: string
           updated_at: string
@@ -24297,20 +24420,28 @@ export type Database = {
         ComputedFields: never
         Insert: {
           app_key: string
+          balance_outside_tally?: number
           created_at?: string
           id?: string
+          last_synced_at?: string | null
+          last_synced_fields?: Json | null
           mapping_type: string
           source_product?: string
+          tally_guid?: string | null
           tally_ledger_name: string
           tenant_id: string
           updated_at?: string
         }
         Update: {
           app_key?: string
+          balance_outside_tally?: number
           created_at?: string
           id?: string
+          last_synced_at?: string | null
+          last_synced_fields?: Json | null
           mapping_type?: string
           source_product?: string
+          tally_guid?: string | null
           tally_ledger_name?: string
           tenant_id?: string
           updated_at?: string
@@ -24330,9 +24461,9 @@ export type Database = {
           tally_guid: string | null
           tenant_id: string
           updated_at: string
-          last_seen_job_id: string | null
+          tally_apply_ledger_details: undefined | null
         }
-        ComputedFields: never
+        ComputedFields: "tally_apply_ledger_details"
         Insert: {
           agent_id: string
           created_at?: string
@@ -24345,7 +24476,6 @@ export type Database = {
           tally_guid?: string | null
           tenant_id: string
           updated_at?: string
-          last_seen_job_id?: string | null
         }
         Update: {
           agent_id?: string
@@ -24359,7 +24489,6 @@ export type Database = {
           tally_guid?: string | null
           tenant_id?: string
           updated_at?: string
-          last_seen_job_id?: string | null
         }
         Relationships: [
           {
@@ -24393,12 +24522,6 @@ export type Database = {
           tally_response: Json | null
           tenant_id: string
           updated_at: string
-          attempt_count: number
-          created_by: string | null
-          max_attempts: number
-          next_attempt_at: string | null
-          origin: string
-          records_received: number
         }
         ComputedFields: never
         Insert: {
@@ -24422,12 +24545,6 @@ export type Database = {
           tally_response?: Json | null
           tenant_id: string
           updated_at?: string
-          attempt_count?: number
-          created_by?: string | null
-          max_attempts?: number
-          next_attempt_at?: string | null
-          origin?: string
-          records_received?: number
         }
         Update: {
           created_at?: string
@@ -24450,12 +24567,6 @@ export type Database = {
           tally_response?: Json | null
           tenant_id?: string
           updated_at?: string
-          attempt_count?: number
-          created_by?: string | null
-          max_attempts?: number
-          next_attempt_at?: string | null
-          origin?: string
-          records_received?: number
         }
         Relationships: [
           {
@@ -24466,6 +24577,86 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      tally_sync_review: {
+        Row: {
+          created_at: string
+          detail: string | null
+          field: string
+          id: string
+          quickapp_value: string | null
+          reason: string
+          retailer_id: string | null
+          status: string
+          tally_name: string
+          tally_value: string | null
+          tenant_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          detail?: string | null
+          field?: string
+          id?: string
+          quickapp_value?: string | null
+          reason: string
+          retailer_id?: string | null
+          status?: string
+          tally_name: string
+          tally_value?: string | null
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          detail?: string | null
+          field?: string
+          id?: string
+          quickapp_value?: string | null
+          reason?: string
+          retailer_id?: string | null
+          status?: string
+          tally_name?: string
+          tally_value?: string | null
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      tally_voucher_outbox: {
+        Row: {
+          arrived_at: string
+          next_try_at: string
+          note: string | null
+          record_id: string
+          record_type: string
+          retailer_id: string | null
+          status: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          arrived_at?: string
+          next_try_at?: string
+          note?: string | null
+          record_id: string
+          record_type: string
+          retailer_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          arrived_at?: string
+          next_try_at?: string
+          note?: string | null
+          record_id?: string
+          record_type?: string
+          retailer_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
       }
       target_actual_logs: {
         Row: {
@@ -29898,27 +30089,31 @@ export type Database = {
       tally_ack_agent_job: {
         Args: {
           p_agent_id: string
-          p_company_guid?: string
           p_error_message?: string
           p_job_id: string
           p_records?: Json
-          p_retryable?: boolean
-          p_snapshot_complete?: boolean
           p_status: string
           p_tally_alter_id?: string
           p_tally_guid?: string
           p_tally_response?: Json
         }
-        Returns: Json
+        Returns: undefined
+      }
+      tally_apply_ledger_details: {
+        Args: {
+          p_ledger: Omit<
+            Database["public"]["Tables"]["tally_masters_cache"]["Row"],
+            Database["public"]["Tables"]["tally_masters_cache"]["ComputedFields"]
+          >
+        }
+        Returns: undefined
+      }
+      tally_check_connections: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
       }
       tally_claim_agent_jobs: {
-        Args: {
-          p_agent_id: string
-          p_company_guid: string
-          p_company_name?: string
-          p_limit?: number
-          p_record_types?: string[]
-        }
+        Args: { p_agent_id: string; p_limit?: number }
         Returns: {
           created_at: string
           direction: string
@@ -29940,12 +30135,6 @@ export type Database = {
           tally_response: Json | null
           tenant_id: string
           updated_at: string
-          attempt_count: number
-          created_by: string | null
-          max_attempts: number
-          next_attempt_at: string | null
-          origin: string
-          records_received: number
         }[]
         SetofOptions: {
           from: "*"
@@ -29954,31 +30143,142 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      tally_close_voucher_notes: {
+        Args: { p_id: string; p_reasons: string[]; p_record_type: string }
+        Returns: undefined
+      }
+      tally_confirm_voucher: {
+        Args: { p_in_tally: boolean; p_queue_id: string }
+        Returns: undefined
+      }
+      tally_detail_key: {
+        Args: { p_field: string; p_value: string }
+        Returns: string
+      }
+      tally_detail_text: { Args: { p_value: string }; Returns: string }
+      tally_duration_text: { Args: { p_duration: string }; Returns: string }
+      tally_evaluate_connection: {
+        Args: { p_ended_reason?: string; p_tenant_id: string }
+        Returns: undefined
+      }
       tally_generate_agent_pairing: {
         Args: {
           p_agent_id?: string
           p_agent_name?: string
-          p_pairing_ttl_minutes?: number
           p_tally_port?: number
           p_tenant_id: string
         }
         Returns: {
           agent_id: string
+          agent_token: string
           pairing_code: string
-          pairing_expires_at: string
-          replaces_connected_agent: boolean
         }[]
       }
-      tally_retry_failed_jobs: {
-        Args: { p_job_id?: string; p_tenant_id: string }
-        Returns: number
+      tally_interruption_text: {
+        Args: { p_company: string; p_reason: string; p_since: string }
+        Returns: Record<string, unknown>
       }
-      tally_revoke_agent_credentials: {
+      tally_ledger_is_shared: {
+        Args: { p_name: string; p_tenant_id: string }
+        Returns: boolean
+      }
+      tally_note_review: {
         Args: {
-          p_agent_id: string
-          p_revoke_device_token?: boolean
-          p_revoke_pairing_code?: boolean
+          p_detail?: string
+          p_field: string
+          p_quickapp?: string
+          p_reason: string
+          p_retailer_id: string
+          p_tally?: string
+          p_tally_name: string
+          p_tenant_id: string
         }
+        Returns: undefined
+      }
+      tally_note_voucher: {
+        Args: {
+          p_detail: string
+          p_id: string
+          p_reason: string
+          p_record_type: string
+          p_retailer_id: string
+        }
+        Returns: undefined
+      }
+      tally_notify_connection: {
+        Args: {
+          p_incident: Omit<
+            Database["public"]["Tables"]["tally_connection_incidents"]["Row"],
+            Database["public"]["Tables"]["tally_connection_incidents"]["ComputedFields"]
+          >
+          p_state: string
+        }
+        Returns: undefined
+      }
+      tally_queue_ledger: {
+        Args: { p_payload: Json; p_retailer_id: string; p_tenant_id: string }
+        Returns: undefined
+      }
+      tally_report_connection: {
+        Args: {
+          p_connector_version?: string
+          p_ended_reason?: string
+          p_reason?: string
+          p_since_seconds?: number
+          p_state: string
+          p_token_hash: string
+        }
+        Returns: Json
+      }
+      tally_resolve_review: {
+        Args: { p_choice: string; p_review_id: string }
+        Returns: undefined
+      }
+      tally_retailer_fields: {
+        Args: {
+          p_retailer: Omit<
+            Database["public"]["Tables"]["retailers"]["Row"],
+            Database["public"]["Tables"]["retailers"]["ComputedFields"]
+          >
+        }
+        Returns: Json
+      }
+      tally_send_voucher: {
+        Args: {
+          p_config: Json
+          p_row: Omit<
+            Database["public"]["Tables"]["tally_voucher_outbox"]["Row"],
+            Database["public"]["Tables"]["tally_voucher_outbox"]["ComputedFields"]
+          >
+          p_tenant_id: string
+        }
+        Returns: undefined
+      }
+      tally_unsent: { Args: { p_retailer_id: string }; Returns: number }
+      tally_voucher_is_out: {
+        Args: { p_id: string; p_record_type: string }
+        Returns: boolean
+      }
+      tally_voucher_number: {
+        Args: { p_id: string; p_record_type: string }
+        Returns: string
+      }
+      tally_voucher_party: {
+        Args: { p_config: Json; p_retailer_id: string; p_tenant_id: string }
+        Returns: Record<string, unknown>
+      }
+      tally_voucher_touched: {
+        Args: {
+          p_gone: boolean
+          p_id: string
+          p_record_type: string
+          p_retailer_id: string
+          p_what: string
+        }
+        Returns: undefined
+      }
+      tally_write_retailer_fields: {
+        Args: { p_fields: Json; p_retailer_id: string }
         Returns: undefined
       }
       to_base_qty: {
