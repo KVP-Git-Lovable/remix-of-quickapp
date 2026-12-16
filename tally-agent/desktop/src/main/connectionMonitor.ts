@@ -6,6 +6,7 @@
 // once. No Electron import: the clock, the timers and what happens with an
 // alert are passed in.
 import type { AgentStatus } from "../../../src/agent.ts";
+import type { ConnectionReport } from "../../../src/apiClient.ts";
 import type { ServiceSnapshot } from "../../../src/service.ts";
 import type { AlertReason, ConnectionAlert } from "../shared/ipc.ts";
 import { interruptedText, restoredText } from "../shared/alerts.ts";
@@ -71,6 +72,8 @@ export class ConnectionMonitor {
   #company: string | null = null;
   /** Whether the agent has run: one that was never started was not interrupted. */
   #hasRun = false;
+  /** Since when the agent is not running, whether it ever ran or not. */
+  #stoppedSince: number | null = null;
   /** A problem that has not lasted long enough yet. */
   #pending: { reason: AlertReason; since: number; due: number; timer: unknown } | null = null;
   #interruption: { reason: AlertReason; since: number } | null = null;
@@ -92,12 +95,28 @@ export class ConnectionMonitor {
     return this.#alert ? { ...this.#alert } : null;
   }
 
+  /**
+   * The same, for QuickApp to pass on to people elsewhere. They are also told
+   * of an agent that was never started: they cannot see that it is not.
+   */
+  report(): Exclude<ConnectionReport, { state: "closed" }> {
+    const now = this.#now();
+    const idle = this.#stoppedSince !== null && now - this.#stoppedSince >= STOPPED_WAIT_MS
+      ? { reason: "stopped" as const, since: this.#stoppedSince } : null;
+    const held = this.#interruption ?? idle;
+    if (!held) return { state: this.#state === "healthy" ? "ok" : "checking" };
+    // If this arrives, QuickApp can be reached again; and the credential of a replaced connector is not accepted.
+    if (held.reason === "quickapp_unreachable" || held.reason === "pairing_replaced") return { state: "checking" };
+    return { state: "interrupted", reason: held.reason, sinceSeconds: (now - held.since) / 1000 };
+  }
+
   observe(service: ServiceSnapshot): void {
     if (this.#disposed) return;
     if (service.running) this.#hasRun = true;
     this.#company = service.agent?.boundCompany?.name ?? this.#company;
     const state = connectionState(service);
     this.#state = state;
+    this.#stoppedSince = state === "stopped" ? this.#stoppedSince ?? this.#now() : null;
     if (state === "unknown" || (state === "stopped" && !this.#hasRun)) return;
     if (state === "healthy") {
       this.#dropPending();
@@ -115,6 +134,7 @@ export class ConnectionMonitor {
     this.#clearRestored();
     this.#interruption = null;
     this.#hasRun = false;
+    this.#stoppedSince = null;
     this.#company = null;
     this.#state = "unknown";
     if (!this.#alert) return;

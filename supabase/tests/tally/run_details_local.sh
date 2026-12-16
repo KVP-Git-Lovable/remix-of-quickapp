@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests 20261215160000_tally_ledger_detail_sync.sql and
-# 20261215180000_tally_order_payment_sync.sql on a THROWAWAY local PostgreSQL, on top of the Tally migrations the deployed (classic) cloud has.
+# Tests 20261215160000_tally_ledger_detail_sync.sql, 20261215180000_tally_order_payment_sync.sql
+# and 20261215200000_tally_connection_monitoring.sql on a THROWAWAY local PostgreSQL, on top of the Tally migrations the deployed (classic) cloud has.
 # It never connects to Supabase. Usage:
 #   PG_BIN="/c/Program Files/PostgreSQL/18/bin" bash supabase/tests/tally/run_details_local.sh
 set -euo pipefail
@@ -49,3 +49,12 @@ for i in 1 2; do "${PSQL[@]}" -d tally_test_vouchers -f "$MIGRATIONS/20261215180
 unset PGOPTIONS
 "${PSQL[@]}" -d tally_test_vouchers -f "$HERE/03_orders_payments_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
 echo "All order and payment tests passed"
+
+# Connection monitoring, on top of both.
+"${PSQL[@]}" -d postgres -c "CREATE DATABASE tally_test_connection TEMPLATE tally_test_vouchers"
+export PGOPTIONS="-c client_min_messages=warning"
+"${PSQL[@]}" -d tally_test_connection -f "$HERE/04_connection_setup.sql" >/dev/null
+for i in 1 2; do "${PSQL[@]}" -d tally_test_connection -f "$MIGRATIONS/20261215200000_tally_connection_monitoring.sql" >/dev/null; done
+unset PGOPTIONS
+"${PSQL[@]}" -d tally_test_connection -f "$HERE/04_connection_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
+echo "All connection monitoring tests passed"

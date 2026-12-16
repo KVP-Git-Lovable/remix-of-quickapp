@@ -19,3 +19,6 @@ verify_jwt = false
 
 [functions.tally-agent-ack]
 verify_jwt = false
+
+[functions.tally-agent-status]
+verify_jwt = false

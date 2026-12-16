@@ -105,6 +105,12 @@ try {
   total = result.checks.length;
   failed = result.checks.filter((item: { ok: boolean }) => !item.ok).length;
   if (result.error) console.error(result.error);
+  // Known only after the application has exited: the last thing it told QuickApp.
+  const reports = backend.callsTo("tally-agent-status").map((call) => `${call.body.state} ${call.body.reason ?? ""}`.trim());
+  const reported = reports.includes("ok") && reports.at(-1) === "closed connector_closed";
+  total += 1;
+  if (!reported) failed += 1;
+  console.log(`${reported ? "ok  " : "FAIL"} QuickApp was told that the connection works, and at the end that the connector was closed`);
 } catch {
   console.error("The application did not write a result");
 }

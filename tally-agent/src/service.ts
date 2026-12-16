@@ -15,6 +15,7 @@ import {
   DEFAULT_AGENT_NAME, readConfigFile, resolveConfig, resolveTallyConfig, writeConfigFile, type AgentConfig,
 } from "./config.ts";
 import { AgentError, toAgentError } from "./errors.ts";
+import type { ConnectionReport } from "./apiClient.ts";
 import type { FetchLike } from "./http.ts";
 import type { Logger } from "./logger.ts";
 import type { StateStore } from "./state.ts";
@@ -432,6 +433,12 @@ export class AgentService {
     this.#deps.logger.info("Tally connection test", { status: check.status, reason: check.message ?? undefined });
     this.#emit();
     return { ...check };
+  }
+
+  /** Tells QuickApp how the connection is doing. Apart from synchronising: it neither waits for a job nor delays one. */
+  async reportConnection(report: ConnectionReport, timeoutMs: number): Promise<void> {
+    if (!this.#agent || !this.#config) throw new AgentError("not_configured", "The QuickApp Cloud address is not set");
+    await this.#agent.backend.reportConnection(report, this.#config.agentVersion, timeoutMs);
   }
 
   /** Stops the agent and refuses further work. Safe to call more than once. */

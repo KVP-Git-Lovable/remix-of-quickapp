@@ -161,4 +161,14 @@ if [ "$CLAIMED" != "$JOBS" ] || [ "$DISTINCT" != "$JOBS" ] || [ "$STATE" != "$JO
 fi
 echo "PASS 14  concurrent polls: every job is claimed exactly once"
 
+echo "== Connection monitoring on the hardened database"
+export PGOPTIONS="-c client_min_messages=warning"
+"${PSQL[@]}" -d "$DB" -c "DELETE FROM public.user_profiles" -c "DELETE FROM public.tally_agents" \
+  -c "INSERT INTO public.security_profiles (id, name, is_system) VALUES ('33333333-0000-0000-0000-000000000003', 'Monitoring admin', true)" \
+  -c "INSERT INTO public.user_profiles VALUES ('11111111-0000-0000-0000-000000000001', '33333333-0000-0000-0000-000000000003')"
+"${PSQL[@]}" -d "$DB" -f "$HERE/04_connection_setup.sql" >/dev/null
+for i in 1 2; do "${PSQL[@]}" -d "$DB" -f "$MIGRATIONS/20261215200000_tally_connection_monitoring.sql" >/dev/null; done
+unset PGOPTIONS
+"${PSQL[@]}" -d "$DB" -f "$HERE/04_connection_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
+
 echo "== ALL TALLY SECURITY AND MVP BACKEND SCENARIOS PASSED (local PostgreSQL only; nothing was run against Supabase)"

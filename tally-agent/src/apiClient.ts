@@ -5,6 +5,7 @@
 //   POST /functions/v1/tally-agent-heartbeat   (Bearer device token)
 //   POST /functions/v1/tally-agent-poll        (Bearer device token)
 //   POST /functions/v1/tally-agent-ack         (Bearer device token)
+//   POST /functions/v1/tally-agent-status      (Bearer device token; may not be deployed)
 //
 // Every response is validated: a 2xx status alone is never treated as success.
 //
@@ -113,6 +114,20 @@ export interface AckResult {
   recordsReceived: number;
 }
 
+/** What the connector tells QuickApp about its connection, so that QuickApp can tell people who are not at this computer. */
+export type ConnectionReport =
+  /** Synchronising. endedReason: why QuickApp could not be reached before. */
+  | { state: "ok"; endedReason?: "quickapp_unreachable" | "quickapp_error" }
+  /** Running, but not sure yet. */
+  | { state: "checking" }
+  | {
+    state: "interrupted";
+    reason: "tally_unreachable" | "tally_not_answering" | "tally_error" | "no_company" | "several_companies" | "wrong_company" | "stopped" | "quickapp_error";
+    sinceSeconds: number;
+  }
+  /** The last report for now: the application exits, or this computer is being disconnected. */
+  | { state: "closed"; reason: "connector_closed" | "connector_disconnected" };
+
 export interface BackendClientOptions {
   baseUrl: string;
   apiKey?: string | null;
@@ -151,7 +166,7 @@ export class BackendClient {
   }
 
   /** Sends one request and returns the parsed JSON body of a 2xx response. */
-  async #post(endpoint: string, body: unknown, authenticated: boolean): Promise<Record<string, unknown>> {
+  async #post(endpoint: string, body: unknown, authenticated: boolean, timeoutMs = this.#timeoutMs): Promise<Record<string, unknown>> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.#apiKey) headers.apikey = this.#apiKey;
     if (authenticated) {
@@ -163,7 +178,7 @@ export class BackendClient {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      timeoutMs: this.#timeoutMs,
+      timeoutMs,
       errorPrefix: "network",
       target: "QuickApp",
     });
@@ -248,6 +263,17 @@ export class BackendClient {
       heartbeatIntervalSeconds: interval && interval >= 5 ? interval : 30,
       serverTime: typeof data.server_time === "string" ? data.server_time : null,
     };
+  }
+
+  // ---- connection report ----------------------------------------------------
+  /** Never part of synchronising: a QuickApp without this function answers HTTP 404. */
+  async reportConnection(report: ConnectionReport, agentVersion: string, timeoutMs: number): Promise<void> {
+    const body: Record<string, unknown> = { state: report.state, agent_version: agentVersion.slice(0, 60) };
+    if (report.state === "ok" && report.endedReason) body.ended_reason = report.endedReason;
+    if (report.state === "interrupted" || report.state === "closed") body.reason = report.reason;
+    if (report.state === "interrupted") body.since_seconds = Math.min(Math.max(Math.round(report.sinceSeconds), 0), 30 * 86_400);
+    const data = await this.#post("tally-agent-status", body, true, timeoutMs);
+    if (data.kind !== "agent_status") throw invalid("status", "kind");
   }
 
   // ---- polling ------------------------------------------------------------

@@ -1,7 +1,7 @@
 {
   "name": "quickapp-tally-agent",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "QuickApp Tally Connector - Windows agent core (runs directly on Node.js with no dependencies) and, in desktop/, the Electron desktop application built on it.",
   "type": "module",
   "engines": {

@@ -25,6 +25,17 @@ export function isAvailableManualCommand(value: unknown): boolean {
 export const TALLY_STATUSES = ["connected", "disconnected", "no_company", "error"] as const;
 export type TallyStatus = (typeof TALLY_STATUSES)[number];
 
+/**
+ * What a connector may report through tally-agent-status. The same names are in
+ * tally_report_connection (SQL) and in ConnectionReport (tally-agent/src/apiClient.ts).
+ */
+export const CONNECTION_REASONS = [
+  "tally_unreachable", "tally_not_answering", "tally_error", "no_company", "several_companies", "wrong_company", "stopped", "quickapp_error",
+] as const;
+export const CLOSED_REASONS = ["connector_closed", "connector_disconnected"] as const;
+/** Known to the connector only once QuickApp can be reached again. */
+export const LATE_REASONS = ["quickapp_unreachable", "quickapp_error"] as const;
+
 /** A Tally company GUID is opaque to the server: non-empty, bounded, no control characters. */
 export function isPlausibleCompanyGuid(value: unknown): value is string {
   if (typeof value !== "string") return false;

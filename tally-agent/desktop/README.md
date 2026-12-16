@@ -90,8 +90,13 @@ in `src/main/connectionMonitor.ts`, the words in `src/shared/alerts.ts`.
   the start of the interruption.
 - Disconnecting the computer on purpose and exiting are not interruptions.
   Time during which the computer slept does not count.
-- Every alert is also a line in the log. The connector cannot report that the
-  computer itself is off.
+- Every alert is also a line in the log.
+- QuickApp is told the same (`src/main/connectionReporter.ts`, Edge Function
+  `tally-agent-status`), so that it can tell people who are not at this
+  computer: at once when something changes, and every 40 seconds as a sign of
+  life. That the computer itself is off is found by QuickApp when the reports
+  stop. A QuickApp without that function is asked again every ten minutes;
+  nothing that goes wrong with a report affects synchronising.
 
 ## Security
 

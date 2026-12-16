@@ -292,6 +292,8 @@ export class FakeBackend {
   finished = new Map<string, { status: string; body: any }>();
   received = new Map<string, any[]>();
   calls: BackendCall[] = [];
+  /** false: tally-agent-status is not deployed. */
+  acceptsReports = true;
   /** Per endpoint: a canned response used once, before normal handling. */
   once = new Map<string, Array<() => Response | Promise<Response>>>();
   maxAttempts = 3;
@@ -309,6 +311,7 @@ export class FakeBackend {
     this.calls.push({ endpoint, body, authorization: headers.get("authorization"), apikey: headers.get("apikey") });
     const canned = this.once.get(endpoint)?.shift();
     if (canned) return canned();
+    if (endpoint === "tally-agent-status" && !this.acceptsReports) return json(404, { code: "NOT_FOUND", message: "Requested function was not found" });
 
     if (endpoint === "tally-agent-pair") {
       if (!this.pairingCode || body.pairing_code !== this.pairingCode) {
@@ -339,6 +342,8 @@ export class FakeBackend {
         pending_jobs: this.queue.length, sync_config: {}, heartbeat_interval_seconds: 30, server_time: "2026-12-10T10:00:00.000Z",
       });
     }
+
+    if (endpoint === "tally-agent-status") return json(200, { kind: "agent_status" });
 
     if (endpoint === "tally-agent-poll") {
       if (this.boundGuid && this.boundGuid.toLowerCase() !== String(body.company_guid).toLowerCase()) {
@@ -413,6 +418,8 @@ export class FakeClassicBackend {
   claimed = new Set<string>();
   finished = new Map<string, { status: string; body: any }>();
   calls: BackendCall[] = [];
+  /** false: tally-agent-status is not deployed. */
+  acceptsReports = true;
   once = new Map<string, Array<() => Response | Promise<Response>>>();
   syncConfig: Record<string, unknown> = { sync_interval_seconds: 30, conflict_resolution: "LATEST_TIMESTAMP", rules: {} };
 
@@ -428,6 +435,7 @@ export class FakeClassicBackend {
     this.calls.push({ endpoint, body, authorization: headers.get("authorization"), apikey: headers.get("apikey") });
     const canned = this.once.get(endpoint)?.shift();
     if (canned) return canned();
+    if (endpoint === "tally-agent-status" && !this.acceptsReports) return json(404, { code: "NOT_FOUND", message: "Requested function was not found" });
 
     // What the Supabase gateway answers for a function that is not deployed.
     if (endpoint === "tally-agent-heartbeat") return json(404, { code: "NOT_FOUND", message: "Requested function was not found" });
@@ -447,6 +455,8 @@ export class FakeClassicBackend {
     if (!this.token || headers.get("authorization") !== `Bearer ${this.token}`) {
       return json(401, { error: "Invalid or revoked agent token", code: "invalid_agent_token" });
     }
+
+    if (endpoint === "tally-agent-status") return json(200, { kind: "agent_status" });
 
     if (endpoint === "tally-agent-poll") {
       // The deployed function validates with a strict limit and ignores unknown keys.

@@ -14,6 +14,7 @@ import type { AgentService, ServiceSettings, TallyCheck } from "../../../src/ser
 import { EVENTS, type ConnectionAlert, type DesktopSnapshot, type PairRequest, type Result, type SaveSettingsRequest } from "../shared/ipc.ts";
 import type { AutoStart } from "./autostart.ts";
 import { ConnectionMonitor, type MonitorOptions } from "./connectionMonitor.ts";
+import { ConnectionReporter } from "./connectionReporter.ts";
 import type { PreferencesStore, StoredPreferences } from "./preferences.ts";
 import type { TrayActions, TrayController } from "./tray.ts";
 
@@ -55,6 +56,7 @@ function failure(raw: unknown): { ok: false; code: string; message: string } {
 export class DesktopController {
   #deps: ControllerDeps;
   #monitor: ConnectionMonitor;
+  #reporter: ConnectionReporter;
   #tray: TrayController | null = null;
   #quitting: Promise<void> | null = null;
   #readyToQuit = false;
@@ -66,7 +68,13 @@ export class DesktopController {
     this.#monitor = new ConnectionMonitor({
       ...deps.alerts,
       onAlert: (alert) => this.#raise(alert),
-      onChange: () => this.#broadcast(),
+      onChange: () => { this.#reporter.changed(); this.#broadcast(); },
+    });
+    this.#reporter = new ConnectionReporter({
+      now: deps.alerts?.now,
+      timers: deps.alerts?.timers,
+      current: () => (deps.service.getSnapshot().paired ? this.#monitor.report() : null),
+      send: (report, timeoutMs) => deps.service.reportConnection(report, timeoutMs),
     });
   }
 
@@ -93,7 +101,9 @@ export class DesktopController {
     await this.#checkSecureStorage();
     await service.init();
     this.#stopListening.push(service.subscribe((snapshot) => {
+      this.#reporter.awake();
       this.#monitor.observe(snapshot);
+      this.#reporter.changed();
       this.#broadcast();
     }));
     this.#stopListening.push(logs.onEntry((entry) => window.send(EVENTS.log, this.#safeLog(entry))));
@@ -112,6 +122,8 @@ export class DesktopController {
       // Give the dashboard a real TallyPrime status even while the agent is stopped.
       void service.testTally();
     }
+    this.#monitor.observe(service.getSnapshot());
+    this.#reporter.start();
     this.#broadcast();
   }
 
@@ -152,6 +164,7 @@ export class DesktopController {
   /** The alert also goes to the log, where its time can be looked up later. */
   #raise(alert: ConnectionAlert): void {
     const { logger, notify } = this.#deps;
+    if (alert.state === "restored") this.#reporter.ended(alert.reason);
     logger[alert.state === "restored" ? "info" : "warn"](alert.title, { reason: alert.reason, since: localTime(new Date(alert.since)) });
     try {
       notify(alert);
@@ -194,6 +207,7 @@ export class DesktopController {
       }
       await this.#deps.service.pair(request.pairingCode, options);
       this.#deps.preferences.update({ welcomeDismissed: true });
+      this.#reporter.reset();
       try {
         await this.#deps.service.start();
       } catch (raw) {
@@ -205,8 +219,14 @@ export class DesktopController {
   /** Removes the credential from this computer. */
   unpair(): Promise<Result> {
     return this.#run(async () => {
-      await this.#deps.service.unpair();
-      this.#monitor.reset();
+      // While the credential still exists: afterwards QuickApp would only see that the connector went silent.
+      await this.#reporter.close("connector_disconnected");
+      try {
+        await this.#deps.service.unpair();
+        this.#monitor.reset();
+      } finally {
+        this.#reporter.reset();
+      }
     });
   }
 
@@ -304,7 +324,7 @@ export class DesktopController {
       logger.info("Exiting");
       this.#monitor.dispose();
       try {
-        await service.shutdown(shutdownTimeoutMs ?? 10_000);
+        await Promise.all([service.shutdown(shutdownTimeoutMs ?? 10_000), this.#reporter.close("connector_closed")]);
       } catch (raw) {
         logger.error("The agent did not stop cleanly", { error: toAgentError(raw).message });
       }
