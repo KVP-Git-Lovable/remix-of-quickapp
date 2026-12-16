@@ -7,8 +7,10 @@
 - [ ] Signed-in pairing and manual queue run — blocked because automatic sign-in is unsupported and the existing admin password is rejected
 - [ ] Windows agent (deferred by user)
 
-# Address autocomplete
+# Address autocomplete (build in this project — user's answer)
 
-- [ ] Selecting a searched address fills PIN code, state and country (still editable) in retailer and distributor address forms — waits for the user's answers: which project, and which address search is meant (this project has no address search; its forms have no PIN code or country fields)
+- [ ] Address search that fills address, PIN code, state and country; all stay editable
+- [ ] Retailer forms: add PIN code and country fields, save them
+- [ ] Distributor forms: add PIN code and country (new optional columns), save them
 - [ ] Check on mobile and desktop
 - [ ] Port to Production — waits for the user's approval after checking here
