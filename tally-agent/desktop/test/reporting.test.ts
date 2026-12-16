@@ -29,7 +29,7 @@ async function connected(options: Parameters<typeof setupDesktop>[0] & { accepts
   };
   const reports = () => cloud.callsTo(ENDPOINT).map((call) => {
     const { agent_version, ...rest } = call.body;
-    assert.equal(agent_version, "0.6.0");
+    assert.equal(agent_version, "0.6.2");
     return rest as Record<string, unknown>;
   });
   const last = () => reports().at(-1);
@@ -55,14 +55,14 @@ test("reports: TallyPrime is closed - told with its reason when the user is told
   c.tally.down = true;
   await c.cycle();
   assert.deepEqual(c.last(), { state: "checking" });
-  await c.wait(60);
-  assert.deepEqual(c.last(), { state: "interrupted", reason: "tally_unreachable", since_seconds: 60 });
+  await c.wait(10);
+  assert.deepEqual(c.last(), { state: "interrupted", reason: "tally_unreachable", since_seconds: 8 });
   const polls = c.cloud.callsTo("tally-agent-poll").length;
   const before = c.reports().length;
   await c.wait(120);
   assert.equal(c.cloud.callsTo("tally-agent-poll").length, polls);
   assert.equal(c.reports().length, before + 3);
-  assert.deepEqual(c.last(), { state: "interrupted", reason: "tally_unreachable", since_seconds: 180 });
+  assert.deepEqual(c.last(), { state: "interrupted", reason: "tally_unreachable", since_seconds: 130 });
   c.tally.down = false;
   await c.cycle();
   assert.deepEqual(c.last(), { state: "ok" });
@@ -74,7 +74,7 @@ test("reports: a short glitch is never reported as an interruption", async () =>
   for (let i = 0; i < 3; i += 1) {
     c.tally.down = true;
     await c.cycle();
-    await c.wait(50);
+    await c.wait(5);
     c.tally.down = false;
     await c.cycle();
     await c.wait(20);

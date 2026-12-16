@@ -17,7 +17,7 @@ export interface MonitorTimers {
 }
 
 export interface MonitorOptions {
-  /** How long a problem must last before it is reported. */
+  /** How long a problem must last before it is reported, whatever it is. */
   waitMs?: number;
   /** How long the window keeps showing that the connection is back. */
   restoredMs?: number;
@@ -30,6 +30,13 @@ export interface MonitorOptions {
 }
 
 export const DEFAULT_WAIT_MS = 60_000;
+/**
+ * TallyPrime was closed, or its company: that is certain and does not pass by
+ * itself, unlike a lost internet connection or a TallyPrime that is busy. Long
+ * enough for a second look.
+ */
+const CERTAIN_WAIT_MS = 8_000;
+const CERTAIN: AlertReason[] = ["tally_unreachable", "no_company", "several_companies", "wrong_company"];
 const DEFAULT_RESTORED_MS = 15_000;
 /** Long enough for the restart that follows a change of settings. */
 const STOPPED_WAIT_MS = 3_000;
@@ -72,6 +79,8 @@ export class ConnectionMonitor {
   #company: string | null = null;
   /** Whether the agent has run: one that was never started was not interrupted. */
   #hasRun = false;
+  /** Synchronising worked, and nothing was reported since. Someone who is only opening TallyPrime gets more time. */
+  #working = false;
   /** Since when the agent is not running, whether it ever ran or not. */
   #stoppedSince: number | null = null;
   /** A problem that has not lasted long enough yet. */
@@ -120,6 +129,7 @@ export class ConnectionMonitor {
     if (state === "unknown" || (state === "stopped" && !this.#hasRun)) return;
     if (state === "healthy") {
       this.#dropPending();
+      this.#working = true;
       if (this.#interruption) this.#restored(this.#interruption.since);
       return;
     }
@@ -134,6 +144,7 @@ export class ConnectionMonitor {
     this.#clearRestored();
     this.#interruption = null;
     this.#hasRun = false;
+    this.#working = false;
     this.#stoppedSince = null;
     this.#company = null;
     this.#state = "unknown";
@@ -156,7 +167,8 @@ export class ConnectionMonitor {
     if (reason === "pairing_replaced") return this.#interrupted(reason, before?.since ?? now);
     // A reason that changes while the connection stays down does not start the wait again.
     const since = reason === "stopped" ? now : before?.since ?? now;
-    const due = since + (reason === "stopped" ? STOPPED_WAIT_MS : this.#options.waitMs ?? DEFAULT_WAIT_MS);
+    const wait = this.#options.waitMs ?? (this.#working && CERTAIN.includes(reason) ? CERTAIN_WAIT_MS : DEFAULT_WAIT_MS);
+    const due = since + (reason === "stopped" ? STOPPED_WAIT_MS : wait);
     this.#pending = { reason, since, due, timer: this.#timers.set(() => this.#elapsed(), Math.max(0, due - now)) };
   }
 
@@ -172,6 +184,7 @@ export class ConnectionMonitor {
 
   #interrupted(reason: AlertReason, since: number): void {
     this.#clearRestored();
+    this.#working = false;
     // Another reason for the same interruption: it still began when the first one did.
     this.#interruption = { reason, since: this.#interruption?.since ?? since };
     this.#raise({

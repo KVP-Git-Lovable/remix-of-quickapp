@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { AgentError } from "./errors.ts";
 import type { LogLevel } from "./logger.ts";
 
-export const AGENT_VERSION = "0.6.0";
+export const AGENT_VERSION = "0.6.2";
 export const DEFAULT_AGENT_NAME = "QuickApp Tally Connector";
 /** Record types this build can execute. The agent never asks the backend for anything else. */
 export const SUPPORTED_RECORD_TYPES: readonly string[] = ["PULL_MASTERS"];

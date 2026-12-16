@@ -25,8 +25,8 @@
 //     OUT_OF_SCOPE, and nothing is sent to TallyPrime for it;
 //   * a voucher whose date TallyPrime refuses (Educational mode) is sent on
 //     the nearest date that mode takes, with its own date in the narration.
-import type { AgentJob, BackendClient, MasterRecord } from "../apiClient.ts";
-import { AgentError, isAuthError, toAgentError } from "../errors.ts";
+import type { AgentJob, BackendClient, ClassicAck, MasterRecord } from "../apiClient.ts";
+import { AgentError, isAuthError, isLostRequest, toAgentError } from "../errors.ts";
 import type { Logger } from "../logger.ts";
 import type { TallyClient } from "../tally/client.ts";
 import { assertSameCompany } from "../tally/company.ts";
@@ -66,6 +66,8 @@ export const VOUCHER_UNCERTAIN = "TallyPrime did not answer in time. The voucher
 export interface ClassicContext {
   /** Where outcomes are reported. Earlier records (backlog.ts) pass a recorder that tells QuickApp nothing. */
   backend: Pick<BackendClient, "ackClassic">;
+  /** Keeps a report that got lost on the way, to be sent again before the next poll. */
+  keepUnreported?: (job: AgentJob, ack: ClassicAck) => void;
   tally: TallyClient;
   logger: Logger;
   company: { guid: string; name: string };
@@ -117,17 +119,29 @@ function missingName(result: ImportResult, kind: string): string | null {
   return null;
 }
 
+const NOT_CONFIRMED = "QuickApp did not confirm this yet; it will be told again.";
+
+/** True when the report was lost on the way and is kept to be sent again. */
+function keepLostReport(context: ClassicContext, job: AgentJob, ack: ClassicAck, error: AgentError): boolean {
+  if (!context.keepUnreported || !isLostRequest(error)) return false;
+  context.keepUnreported(job, ack);
+  context.logger.warn("QuickApp did not confirm the result of a job; it will be sent again", { job_id: job.id, code: error.code });
+  return true;
+}
+
 async function reportFailure(context: ClassicContext, job: AgentJob, message: string, response: Record<string, unknown> = {}): Promise<JobOutcome> {
+  const ack: ClassicAck = {
+    jobId: job.id, status: "failed", errorMessage: message,
+    response: { ok: false, company_name: context.company.name, ...response },
+  };
   try {
-    await context.backend.ackClassic({
-      jobId: job.id, status: "failed", errorMessage: message,
-      response: { ok: false, company_name: context.company.name, ...response },
-    });
+    await context.backend.ackClassic(ack);
     return { status: "failed", error: message, willRetry: false };
   } catch (raw) {
     const error = toAgentError(raw);
     if (isAuthError(error)) throw error;
     if (error.code === "job_not_claimed") return { status: "abandoned", reason: error.message };
+    if (keepLostReport(context, job, ack, error)) return { status: "failed", error: message, willRetry: false };
     context.logger.warn("Could not report the failed job", { job_id: job.id, code: error.code, error: error.message });
     // Unreported: the lease expires and QuickApp hands the job out again.
     return { status: "failed", error: message, willRetry: true };
@@ -139,16 +153,20 @@ async function reportSynced(
   ack: { response: Record<string, unknown>; records?: MasterRecord[]; tallyGuid?: string | null; tallyAlterId?: string | null },
   outcome: Extract<JobOutcome, { status: "synced" }>,
 ): Promise<JobOutcome> {
+  const report: ClassicAck = {
+    jobId: job.id, status: "synced", response: { company_name: context.company.name, ...ack.response },
+    records: ack.records ?? [], tallyGuid: ack.tallyGuid, tallyAlterId: ack.tallyAlterId,
+  };
   try {
-    await context.backend.ackClassic({
-      jobId: job.id, status: "synced", response: { company_name: context.company.name, ...ack.response },
-      records: ack.records ?? [], tallyGuid: ack.tallyGuid, tallyAlterId: ack.tallyAlterId,
-    });
+    await context.backend.ackClassic(report);
     return outcome;
   } catch (raw) {
     const error = toAgentError(raw);
     if (isAuthError(error)) throw error;
     if (error.code === "job_not_claimed") return { status: "abandoned", reason: error.message };
+    if (keepLostReport(context, job, report, error)) {
+      return { ...outcome, note: outcome.note ? `${outcome.note} ${NOT_CONFIRMED}` : NOT_CONFIRMED };
+    }
     context.logger.warn("The job was done but QuickApp did not record it", { job_id: job.id, code: error.code, error: error.message });
     return { status: "failed", error: `Done in TallyPrime, but QuickApp did not record it: ${error.message}`, willRetry: true };
   }

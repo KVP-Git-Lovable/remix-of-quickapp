@@ -350,6 +350,109 @@ test("a cloud upgraded to the current contract is noticed", async () => {
   assert.equal((await stateStore.load())!.contract, "current");
 });
 
+// ---------------------------------------------------------------------------
+// An unstable internet connection
+// ---------------------------------------------------------------------------
+const lost = async (): Promise<Response> => { throw new TypeError("fetch failed"); };
+const RECEIPT = { date: "2026-12-09", voucher_number: "RCPT-1", party_ledger_name: "ABC Traders", cash_bank_ledger_name: "Cash", amount: 10 };
+
+test("a voucher whose confirmation is lost is confirmed again before the next poll, and never sent to TallyPrime twice", async () => {
+  const { agent, backend, tally } = await paired();
+  tally.ledgers.push({ name: "ABC Traders", parent: "Sundry Debtors" });
+  backend.queue.push(push(1, "RECEIPT_VOUCHER", RECEIPT));
+  backend.failNext("tally-agent-ack", lost);
+
+  const first = await agent.cycle();
+  assert.equal(first.jobs[0].outcome.status, "synced", JSON.stringify(first.jobs[0].outcome));
+  assert.match((first.jobs[0].outcome as any).note, /did not confirm this yet/);
+  assert.equal(backend.finished.has(id(1)), false);
+  const vouchers = tally.vouchers.length;
+
+  backend.calls.length = 0;
+  await agent.cycle();
+  assert.deepEqual(backend.calls.map((call) => call.endpoint).filter(Boolean), ["tally-agent-ack", "tally-agent-poll"], "the result goes first");
+  assert.equal(backend.finished.get(id(1))!.status, "synced");
+  assert.equal(tally.vouchers.length, vouchers);
+
+  backend.calls.length = 0;
+  await agent.cycle();
+  assert.equal(backend.callsTo("tally-agent-ack").length, 0, "sent again once only");
+});
+
+test("a kept result holds back the poll for as long as it cannot be delivered", async () => {
+  const { agent, backend } = await paired();
+  backend.queue.push(push(1, "LEDGER", { name: "New Shop", parent_group: "Sundry Debtors" }));
+  backend.failNext("tally-agent-ack", lost);
+  await agent.cycle();
+  backend.failNext("tally-agent-ack", lost);
+  const polls = backend.callsTo("tally-agent-poll").length;
+  await assert.rejects(agent.cycle(), (error: any) => error.code === "network_unreachable");
+  assert.equal(backend.callsTo("tally-agent-poll").length, polls);
+  await agent.cycle();
+  assert.equal(backend.finished.get(id(1))!.status, "synced");
+  assert.equal(backend.callsTo("tally-agent-poll").length, polls + 1);
+});
+
+test("a confirmation that did arrive, while only its answer was lost, is settled quietly", async () => {
+  const { agent, backend, lines } = await paired();
+  backend.queue.push(push(1, "LEDGER", { name: "New Shop", parent_group: "Sundry Debtors" }));
+  backend.failNext("tally-agent-ack", async () => {
+    backend.claimed.delete(id(1));
+    backend.finished.set(id(1), { status: "synced", body: {} });
+    throw new TypeError("fetch failed");
+  });
+  await agent.cycle();
+  await agent.cycle();
+  await agent.cycle();
+  assert.equal(backend.callsTo("tally-agent-ack").length, 2);
+  assert.ok(lines.some((line) => String(JSON.stringify(line)).includes("already had the result")));
+});
+
+test("a pull that could not be reported for minutes is left out: QuickApp asks for fresh data", async () => {
+  const { agent, backend, advance } = await paired();
+  backend.queue.push({ id: id(1), record_type: "RUN_SYNC", direction: "TALLY_TO_APP" });
+  backend.failNext("tally-agent-ack", lost);
+  await agent.cycle();
+  advance(5 * 60_000);
+  await agent.cycle();
+  assert.equal(backend.callsTo("tally-agent-ack").length, 1);
+});
+
+test("a kept result is delivered even while TallyPrime is closed, and forgotten when the agent is disconnected", async () => {
+  const closed = await paired();
+  closed.backend.queue.push(push(1, "LEDGER", { name: "New Shop", parent_group: "Sundry Debtors" }));
+  closed.backend.failNext("tally-agent-ack", lost);
+  await closed.agent.cycle();
+  closed.tally.companies = [];
+  await closed.agent.cycle();
+  assert.equal(closed.backend.finished.get(id(1))!.status, "synced");
+
+  const gone = await paired();
+  gone.backend.queue.push(push(1, "LEDGER", { name: "New Shop", parent_group: "Sundry Debtors" }));
+  gone.backend.failNext("tally-agent-ack", lost);
+  await gone.agent.cycle();
+  await gone.agent.unpair();
+  gone.backend.pairingCode = PAIRING_CODE;
+  await gone.agent.pair(PAIRING_CODE);
+  await gone.agent.cycle();
+  assert.equal(gone.backend.callsTo("tally-agent-ack").length, 1);
+});
+
+test("no jobs are fetched while QuickApp gives no sign of life, and a short stall is ridden out", async () => {
+  const { agent, backend } = await paired();
+  await agent.cycle();
+  const polls = backend.callsTo("tally-agent-poll").length;
+  backend.failNext("", lost); backend.failNext("", lost);
+  await agent.cycle();
+  assert.equal(backend.callsTo("tally-agent-poll").length, polls + 1, "the third try got through");
+  assert.equal(agent.getStatus().backend, "online");
+  for (let i = 0; i < 3; i += 1) backend.failNext("", lost);
+  await assert.rejects(agent.cycle(), (error: any) => error.code === "network_unreachable");
+  assert.equal(backend.callsTo("tally-agent-poll").length, polls + 1);
+  assert.equal(agent.getStatus().backend, "offline");
+  assert.ok(backend.callsTo("").every((call) => call.authorization === null), "the sign-of-life request carries no credential");
+});
+
 test("import answers: TallyPrime's counters decide, in the shape TallyPrime was seen to send", () => {
   const created = readImportResponse(importResponseXml({ created: 1, lastVchId: 50 }));
   assert.equal(created.ok, true);

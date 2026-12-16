@@ -10,10 +10,10 @@
 // The class has no timers of its own apart from run(). A host (the CLI, or the
 // desktop application through AgentService) reads getStatus() for its UI and
 // may listen to onEvent to learn when that status changed.
-import { BackendClient, type AgentJob, type HeartbeatResult } from "./apiClient.ts";
+import { BackendClient, type AgentJob, type ClassicAck, type HeartbeatResult } from "./apiClient.ts";
 import type { BacklogStore } from "./backlog.ts";
 import { SUPPORTED_RECORD_TYPES, type AgentConfig } from "./config.ts";
-import { AgentError, isAuthError, toAgentError } from "./errors.ts";
+import { AgentError, isAuthError, isLostRequest, toAgentError } from "./errors.ts";
 import type { FetchLike } from "./http.ts";
 import { OUT_OF_SCOPE, runClassicJob, VOUCHER_UNCERTAIN } from "./jobs/classic.ts";
 import { runPullMasters, type JobOutcome } from "./jobs/pullMasters.ts";
@@ -28,6 +28,10 @@ export type BackendState = "unknown" | "online" | "offline" | "unpaired" | "revo
 /** Classic contract: jobs claimed per poll, and how long a batch may run (the lease is five minutes). */
 const CLASSIC_BATCH = 10;
 const CLASSIC_BATCH_BUDGET_MS = 3.5 * 60_000;
+/** A pull whose report got lost is not reported later than this: QuickApp asks for fresh data instead. */
+const PULL_REPORT_MAX_AGE_MS = 4 * 60_000;
+/** How often a cycle looks for a sign of life from QuickApp before it counts as unreachable. */
+const REACH_ATTEMPTS = 3;
 /** Earlier records sent per cycle, so that QuickApp keeps being polled in between. */
 const BACKLOG_BATCH = 10;
 /** Earlier records are not acknowledged to QuickApp: its queue and database stay as they are. */
@@ -115,6 +119,11 @@ export class TallyAgent {
   #pullCursor = { offset: 0 };
   /** The last classic poll returned a full batch: more jobs are probably waiting. */
   #moreWork = false;
+  /**
+   * Results whose acknowledgement got lost on the way (classic contract). They are sent again
+   * before the next poll, because a poll makes QuickApp give up on a voucher it has no answer for.
+   */
+  #unreported = new Map<string, { ack: ClassicAck; pull: boolean; at: number }>();
   #backlog: BacklogStore | undefined;
   /** Earlier records tried since the agent started: a refused record is tried once per start. */
   #backlogTried = new Set<string>();
@@ -218,6 +227,7 @@ export class TallyAgent {
     this.#contract = "current";
     this.#syncConfig = result.syncConfig;
     this.#pullCursor.offset = 0;
+    this.#unreported.clear();
     this.#status = { ...this.#status, paired: true, agentId: result.agentId, tenantId: result.tenantId, backend: "online", backendProblem: null, lastError: null, boundCompany: null };
     this.#log.info("Paired with QuickApp", { agent_id: result.agentId, tenant_id: result.tenantId });
     this.#emit({ type: "status" });
@@ -228,6 +238,7 @@ export class TallyAgent {
   async unpair(): Promise<void> {
     await this.#tokens.clear();
     await this.#states.clear();
+    this.#unreported.clear();
     this.#status = { ...this.#status, paired: false, agentId: null, tenantId: null, backend: "unpaired", backendProblem: null, boundCompany: null };
     this.#emit({ type: "status" });
   }
@@ -252,6 +263,7 @@ export class TallyAgent {
   async #handleRevoked(error: AgentError) {
     this.#log.error("QuickApp no longer accepts this agent's credential. Pair the agent again.", { code: error.code });
     await this.#tokens.clear();
+    this.#unreported.clear();
     this.#status = { ...this.#status, paired: false, backend: "revoked", backendProblem: null, lastError: "Credential revoked or replaced; pair the agent again" };
     this.#emit({ type: "status" });
   }
@@ -377,6 +389,39 @@ export class TallyAgent {
     if (state) await this.#states.save({ ...state, contract });
   }
 
+  /** A harmless request first: a poll whose answer is lost leaves its jobs claimed but unknown. */
+  async #reachQuickApp(): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.backend.checkReachable();
+      } catch (raw) {
+        if (attempt >= REACH_ATTEMPTS) throw raw;
+        await this.#sleep(2_000);
+      }
+    }
+  }
+
+  /** Sends the kept results again. Throws while QuickApp cannot be reached, or when the credential is refused. */
+  async #sendUnreported(): Promise<void> {
+    for (const [jobId, entry] of [...this.#unreported]) {
+      if (entry.pull && this.#now().getTime() - entry.at > PULL_REPORT_MAX_AGE_MS) {
+        this.#unreported.delete(jobId);
+        continue;
+      }
+      try {
+        await this.backend.ackClassic(entry.ack);
+        this.#log.info("QuickApp has now recorded the result of an earlier job", { job_id: jobId });
+      } catch (raw) {
+        const error = toAgentError(raw);
+        if (isAuthError(error) || isLostRequest(error)) throw error;
+        // Not claimed any more: the first report did arrive, only its answer was lost.
+        if (error.code === "job_not_claimed") this.#log.info("QuickApp already had the result of an earlier job", { job_id: jobId });
+        else this.#log.warn("QuickApp did not accept the result of an earlier job", { job_id: jobId, code: error.code, error: error.message });
+      }
+      this.#unreported.delete(jobId);
+    }
+  }
+
   /**
    * One cycle of the classic contract: poll (which is also the heartbeat and
    * claims jobs), then process. QuickApp is contacted only while the bound
@@ -388,6 +433,13 @@ export class TallyAgent {
       this.#setTally(company.status, company.error, company.problem);
       this.#status.lastError = company.error;
       this.#emit({ type: "status" });
+      // A kept result needs QuickApp only. If it does not get through now, a later cycle tries again.
+      try {
+        await this.#sendUnreported();
+      } catch (raw) {
+        const error = toAgentError(raw);
+        if (isAuthError(error)) await this.#handleRevoked(error);
+      }
       return result;
     }
 
@@ -409,6 +461,8 @@ export class TallyAgent {
 
     let jobs: AgentJob[];
     try {
+      await this.#reachQuickApp();
+      await this.#sendUnreported();
       const polled = await this.backend.pollClassic({ companyName: company.name, limit: CLASSIC_BATCH });
       jobs = polled.jobs;
       this.#syncConfig = polled.syncConfig ?? this.#syncConfig;
@@ -433,6 +487,8 @@ export class TallyAgent {
     this.#emit({ type: "heartbeat", pendingJobs: null });
 
     await this.#processJobs(jobs, { guid: company.guid, name: company.name }, result, this.#now().getTime() + CLASSIC_BATCH_BUDGET_MS);
+    // Come back quickly to send a result again.
+    if (this.#unreported.size > 0) this.#moreWork = true;
     if (this.#status.paired) await this.#sendBacklog({ guid: company.guid, name: company.name }, result);
     return result;
   }
@@ -512,7 +568,9 @@ export class TallyAgent {
     let outcome: JobOutcome;
     if (this.#contract === "classic") {
       outcome = await runClassicJob(job, {
-        backend: this.backend, tally: this.tally, logger: this.#log, company,
+        backend: this.backend,
+        keepUnreported: (kept, ack) => this.#unreported.set(kept.id, { ack, pull: kept.direction !== "APP_TO_TALLY", at: this.#now().getTime() }),
+        tally: this.tally, logger: this.#log, company,
         preferredCompanyName: this.#config.tallyCompanyName, syncConfig: this.#syncConfig, scope: this.#config.syncScope, cursor: this.#pullCursor,
       });
     } else if (job.recordType === "PULL_MASTERS") {

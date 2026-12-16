@@ -152,6 +152,7 @@ const invalid = (endpoint: string, what: string) =>
 
 export class BackendClient {
   #baseUrl: string;
+  #healthUrl: string;
   #apiKey: string | null;
   #fetch: FetchLike;
   #timeoutMs: number;
@@ -159,10 +160,19 @@ export class BackendClient {
 
   constructor(options: BackendClientOptions) {
     this.#baseUrl = `${options.baseUrl.replace(/\/+$/, "")}/functions/v1`;
+    this.#healthUrl = `${options.baseUrl.replace(/\/+$/, "")}/auth/v1/health`;
     this.#apiKey = options.apiKey ?? null;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#getToken = options.getToken;
+  }
+
+  /**
+   * Asks QuickApp's server for a sign of life; any HTTP answer will do. Carries no
+   * credential and changes nothing, so it may be repeated. Throws when nothing comes back.
+   */
+  async checkReachable(timeoutMs = 8_000): Promise<void> {
+    await httpRequest(this.#fetch, this.#healthUrl, { method: "GET", timeoutMs, errorPrefix: "network", target: "QuickApp" });
   }
 
   /** Sends one request and returns the parsed JSON body of a 2xx response. */
@@ -316,7 +326,8 @@ export class BackendClient {
   async pollClassic(request: { companyName?: string | null; limit?: number }): Promise<ClassicPollResult> {
     const body: Record<string, unknown> = { limit: Math.min(Math.max(request.limit ?? 1, 1), 100) };
     if (request.companyName) body.company_name = request.companyName.slice(0, 200);
-    const data = await this.#post("tally-agent-poll", body, true);
+    // The jobs in a lost answer are claimed but unknown here, so a slow answer is worth waiting for.
+    const data = await this.#post("tally-agent-poll", body, true, this.#timeoutMs * 2);
     if (data.kind !== "agent_jobs" || !Array.isArray(data.jobs)) throw invalid("poll", "jobs");
     const jobs: AgentJob[] = [];
     for (const raw of data.jobs) {

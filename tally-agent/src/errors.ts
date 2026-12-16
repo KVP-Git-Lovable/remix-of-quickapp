@@ -28,6 +28,11 @@ export function toAgentError(error: unknown, fallbackCode = "unexpected_error"):
   return new AgentError(fallbackCode, message, { cause: error });
 }
 
+/** The request or its answer was lost on the way: the other side may or may not have handled it. */
+export function isLostRequest(error: unknown): boolean {
+  return error instanceof AgentError && (error.code === "network_timeout" || error.code === "network_unreachable");
+}
+
 /** The device credential is unknown, revoked or replaced: the agent must be paired again. */
 export function isAuthError(error: unknown): boolean {
   return error instanceof AgentError && error.code === "invalid_agent_token";

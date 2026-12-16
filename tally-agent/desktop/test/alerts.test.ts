@@ -38,6 +38,9 @@ function failRequests(c: Context, response: () => Response | Promise<Response>) 
   }
 }
 
+/** Certain at once: TallyPrime or its company was closed. Anything else may pass by itself. */
+const waitFor = (reason: AlertReason) => (["tally_unreachable", "no_company", "several_companies", "wrong_company"].includes(reason) ? 8 : 60);
+
 const FAILURES: Array<{ name: string; reason: AlertReason; title: string; message: RegExp; start(c: Context): void; end(c: Context): void }> = [
   {
     name: "TallyPrime is closed", reason: "tally_unreachable", title: "Tally sync interrupted", message: /TallyPrime is closed .* Open TallyPrime/,
@@ -66,14 +69,14 @@ const FAILURES: Array<{ name: string; reason: AlertReason; title: string; messag
 ];
 
 for (const classic of [false, true]) for (const failure of FAILURES) {
-  test(`alerts (${classic ? "deployed" : "current"} cloud): ${failure.name} - told once after a minute, and once when it is over`, async () => {
+  test(`alerts (${classic ? "deployed" : "current"} cloud): ${failure.name} - told once after ${waitFor(failure.reason)} seconds, and once when it is over`, async () => {
     const c = await connected({ classic });
     assert.equal(c.alert(), null);
 
     failure.start(c);
     await c.cycle();
-    c.alertClock.advance(59);
-    assert.equal(c.notified.length, 0, "not before the problem has lasted a minute");
+    c.alertClock.advance(waitFor(failure.reason) - 1);
+    assert.equal(c.notified.length, 0, "not at the first sign of it");
     await c.cycle();
     c.alertClock.advance(1);
     assert.equal(c.notified.length, 1);
@@ -83,7 +86,7 @@ for (const classic of [false, true]) for (const failure of FAILURES) {
     assert.match(c.notified[0].message, failure.message);
     assert.deepEqual(c.window.lastSnapshot().alert, c.notified[0], "the window shows the same words");
 
-    c.alertClock.advance(11 * 60);
+    c.alertClock.advance(12 * 60 - waitFor(failure.reason));
     assert.equal(c.notified.length, 1, "the same interruption is not repeated");
 
     failure.end(c);
@@ -106,8 +109,14 @@ test("alerts: a short glitch stays silent", async () => {
   for (let i = 0; i < 3; i += 1) {
     c.tally.down = true;
     await c.cycle();
-    c.alertClock.advance(40);
+    c.alertClock.advance(7);
     c.tally.down = false;
+    await c.cycle();
+    c.alertClock.advance(40);
+    failRequests(c, refuse);
+    await c.cycle();
+    c.alertClock.advance(40);
+    await c.cycle();
     await c.cycle();
     c.alertClock.advance(40);
   }
@@ -166,6 +175,21 @@ test("alerts: stopping the agent is told, starting it again is the end of it", a
   await c.controller.stopAgent();
 });
 
+test("alerts: after starting the connector there is a minute to open TallyPrime", async () => {
+  const c = await connected();
+  await c.controller.unpair();
+  c.tally.down = true;
+  c.backend.pairingCode = PAIRING_CODE;
+  const before = c.clock.sleeps.length;
+  assert.deepEqual(await c.controller.pair(PAIR), { ok: true });
+  await until(() => c.clock.sleeps.length > before, "the first cycle");
+  c.alertClock.advance(59);
+  assert.deepEqual(c.notified, []);
+  c.alertClock.advance(1);
+  assert.equal(c.notified.length, 1);
+  await c.controller.stopAgent();
+});
+
 test("alerts: saving settings restarts the agent without a message", async () => {
   const c = await connected();
   const before = c.clock.sleeps.length;
@@ -202,7 +226,7 @@ test("alerts: waking up from sleep is not mistaken for a long interruption", asy
   const c = await connected();
   c.tally.down = true;
   await c.cycle();
-  c.alertClock.advance(10);
+  c.alertClock.advance(5);
   c.alertClock.sleep(8 * 3600);
   assert.deepEqual(c.notified, []);
   c.tally.down = false;
@@ -210,7 +234,7 @@ test("alerts: waking up from sleep is not mistaken for a long interruption", asy
   c.alertClock.advance(120);
   assert.deepEqual(c.notified, []);
 
-  // Still broken a minute after waking up: that is worth a message.
+  // Still broken a while after waking up: that is worth a message.
   c.tally.down = true;
   await c.cycle();
   c.alertClock.sleep(8 * 3600);

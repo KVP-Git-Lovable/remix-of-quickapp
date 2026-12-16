@@ -16,7 +16,7 @@ type DeepPartial<T> = { [K in keyof T]?: T[K] extends object | null ? DeepPartia
 
 function snapshot(service: DeepPartial<DesktopSnapshot["service"]> = {}, top: Partial<DesktopSnapshot> = {}): DesktopSnapshot {
   const base: DesktopSnapshot = {
-    app: { name: "QuickApp Tally Connector", version: "0.6.0", agentVersion: "0.6.0", packaged: true, dataDir: "C:\\data", addressBuiltIn: false },
+    app: { name: "QuickApp Tally Connector", version: "0.6.2", agentVersion: "0.6.2", packaged: true, dataDir: "C:\\data", addressBuiltIn: false },
     secureStorage: true,
     welcomeDismissed: false,
     startWithWindowsAvailable: true,

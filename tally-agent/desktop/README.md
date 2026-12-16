@@ -82,8 +82,10 @@ When synchronising stops, the user is told in the Windows notification panel
 and in a banner across the window, and told again when it works. The rules are
 in `src/main/connectionMonitor.ts`, the words in `src/shared/alerts.ts`.
 
-- A problem is reported after it has lasted a minute, once. A replaced pairing
-  is reported at once, a stopped agent after three seconds (a restart after a
+- A problem is reported once, after it has lasted a minute: a lost internet
+  connection or a busy TallyPrime often passes by itself. That TallyPrime or
+  its company was closed while synchronising worked is certain and is reported
+  after eight seconds. A replaced pairing is reported at once, a stopped agent after three seconds (a restart after a
   change of settings is shorter than that).
 - If the cause changes while the connection is down, the new cause is reported
   too, again after a minute. The duration in the "restored" message counts from
