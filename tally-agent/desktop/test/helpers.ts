@@ -138,7 +138,7 @@ export function setupDesktop(options: SetupOptions = {}) {
   const controller = new DesktopController({
     service, preferences, logs, logger,
     autoStart: new AutoStart(loginApp, "win32"),
-    app: { name: "QuickApp Tally Connector", version: "0.6.2", packaged: options.packaged ?? true, dataDir: "C:\\data", addressBuiltIn: builtIn !== "" },
+    app: { name: "QuickApp Tally Connector", version: "0.7.0", packaged: options.packaged ?? true, dataDir: "C:\\data", addressBuiltIn: builtIn !== "" },
     secureStorageAvailable: typeof secure === "function" ? secure : () => secure,
     window,
     notify: (alert) => { notified.push(alert); },

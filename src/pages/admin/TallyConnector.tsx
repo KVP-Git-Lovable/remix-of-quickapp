@@ -82,6 +82,7 @@ const DEFAULT_CONFIG: SyncConfig = {
   rules: {
     invoices_app_to_tally: true,
     retailers_app_to_tally: true,
+    products_app_to_tally: true,
     receipts_app_to_tally: true,
     ledgers_tally_to_app: true,
     stock_tally_to_app: true,
@@ -92,10 +93,11 @@ const DEFAULT_CONFIG: SyncConfig = {
 
 const RULE_ROWS = [
   { key: 'invoices_app_to_tally', label: 'Sales invoices / orders', direction: 'App → Tally' },
-  { key: 'retailers_app_to_tally', label: 'Retailer / customer ledgers', direction: 'App → Tally' },
+  { key: 'retailers_app_to_tally', label: 'Retailers, distributors, customers & vendors', direction: 'App → Tally' },
+  { key: 'products_app_to_tally', label: 'Products', direction: 'App → Tally' },
   { key: 'receipts_app_to_tally', label: 'Payment receipts / collections', direction: 'App → Tally' },
   { key: 'ledgers_tally_to_app', label: 'Party ledgers', direction: 'Tally → App' },
-  { key: 'stock_tally_to_app', label: 'Stock items & closing quantities', direction: 'Tally → App' },
+  { key: 'stock_tally_to_app', label: 'Products (stock items)', direction: 'Tally → App' },
   { key: 'outstandings_tally_to_app', label: 'Customer outstandings', direction: 'Tally → App' },
   { key: 'receipts_tally_to_app', label: 'Tally-entered receipts', direction: 'Tally → App' },
 ];

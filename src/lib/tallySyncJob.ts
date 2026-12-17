@@ -38,7 +38,8 @@ const DETAIL_LABELS: Record<string, string> = {
   contact_name: 'Contact person', phone: 'Phone', alternate_phone: 'Other phone', email: 'Email',
   address: 'Address', state: 'State', pincode: 'PIN code', country: 'Country',
   gstin: 'GST number', gst_registration_type: 'GST registration', pan: 'PAN',
-  hsn_code: 'HSN code', gst_rate: 'GST rate', sku: 'SKU',
+  hsn_code: 'HSN code', gst_rate: 'GST rate', sku: 'SKU', barcode: 'Barcode', product_number: 'Product number', description: 'Description',
+  unit: 'Unit', alternate_unit: 'Second unit', supply_type: 'Goods or service', standard_price: 'Price', standard_cost: 'Cost',
 };
 
 const object = (value: unknown): Data => (value && typeof value === 'object' && !Array.isArray(value) ? value as Data : {});
@@ -78,7 +79,7 @@ export function explainFailure(message: string | null, voucher = ''): { reason: 
     const reason = /item lines/i.test(raw) ? 'Orders that list their products are not sent to TallyPrime with the current connector settings.'
       : /discount/i.test(raw) ? 'Orders with a discount are not sent to TallyPrime with the current connector settings.'
       : /stock items/i.test(raw) ? 'Products are not sent to TallyPrime with the current connector settings.'
-      : /only ledgers under/i.test(raw) ? 'Only retailers are sent to TallyPrime with the current connector settings.'
+      : /only ledgers under/i.test(raw) ? 'Only retailers, distributors, customers and vendors are sent to TallyPrime with the current connector settings.'
       : 'This kind of record is not sent to TallyPrime with the current connector settings.';
     return { reason, help: 'Nothing was changed in TallyPrime. Retrying gives the same result unless the settings change.' };
   }
@@ -96,14 +97,18 @@ export function explainFailure(message: string | null, voucher = ''): { reason: 
   if (/switched off in QuickApp's sync rules/i.test(raw)) {
     return { reason: 'Sending this kind of record is switched off in QuickApp.', help: 'Switch it on under Bidirectional Sync Rules, then retry.' };
   }
-  if (/already has another ledger called/i.test(raw)) {
-    return { reason: 'The retailer was not renamed, because TallyPrime already has another account with the new name.', help: 'Use a different name for one of the two, then retry.' };
+  if (/already has another (ledger|stock item) called/i.test(raw)) {
+    const product = /stock item called/i.test(raw);
+    return { reason: `The ${product ? 'product' : 'account'} was not renamed, because TallyPrime already has another ${product ? 'product' : 'account'} with the new name.`, help: 'Use a different name for one of the two, then retry.' };
   }
   if (/voucher date is missing/i.test(raw)) {
     return { reason: 'TallyPrime did not accept the date of this entry.', help: 'Check that the date is inside the financial year open in TallyPrime, then retry.' };
   }
   if (/accepted the request but stored nothing/i.test(raw)) {
     return { reason: 'TallyPrime received this record but did not save it.', help: 'Check in TallyPrime whether the record can be entered by hand, then retry.' };
+  }
+  if (/exception\(s\) without a reason/i.test(raw)) {
+    return { reason: 'TallyPrime refused this record without saying why. Nothing was saved.', help: 'In TallyPrime, press Alt+O (Import) and open Exceptions: the reason is listed there. Correct it, then retry.' };
   }
   if (!raw) return { reason: 'No reason was given.', help: 'Retry. If it fails again, contact support.' };
   return { reason: `The reason given was: ${raw}`, help: 'Retry. If it fails again, contact support with the technical details below.' };
@@ -123,6 +128,8 @@ function describePull(job: SyncJob, payload: Data, response: Data): Parts {
   const ledgers = (number(counts.ledgers) ?? 0) + (number(counts.tax_ledgers) ?? 0);
   const units = number(counts.units) ?? 0;
   const products = number(counts.stock_items) ?? 0;
+  // Connectors before 0.7.0 leave the products out.
+  const withProducts = !core || response.stock_items_included === true;
   const godowns = number(counts.godowns) ?? 0;
   const partial = response.truncated === true && received !== null && total !== null;
   const first = (number(response.first_record) ?? 0) + 1;
@@ -136,11 +143,12 @@ function describePull(job: SyncJob, payload: Data, response: Data): Parts {
     facts: Object.keys(counts).length === 0 ? [] : facts(
       ['Accounts (ledgers)', `${ledgers.toLocaleString('en-IN')} – retailers, suppliers, cash, bank and others`],
       ['Units of measure', units.toLocaleString('en-IN')],
-      ['Products', core ? 'Not included in this sync' : products.toLocaleString('en-IN')],
+      ['Products (stock items)', withProducts ? products.toLocaleString('en-IN') : 'Not included in this sync'],
       ['Warehouses (godowns)', core ? 'Not included in this sync' : godowns.toLocaleString('en-IN')],
     ),
     notes: [
-      ...(received === null ? [] : ['The whole list is read again at every sync, so these numbers do not mean that everything changed. Only retailers linked to a TallyPrime account get their balance and contact details from it.']),
+      ...(received === null ? [] : ['The whole list is read again at every sync, so these numbers do not mean that everything changed. Only retailers linked to a TallyPrime account get their balance and contact details from it.'
+        + (core && withProducts ? ' Stock quantities are not taken over.' : '')]),
       ...list(response.warnings).map(text).filter(Boolean).map((warning) => `TallyPrime could not give everything: ${warning}`),
     ],
   };
@@ -149,13 +157,14 @@ function describePull(job: SyncJob, payload: Data, response: Data): Parts {
 function describeLedger(payload: Data, response: Data): Parts {
   const retailer = text(payload.parent_group).toLowerCase() === RETAILER_GROUP;
   const name = text(payload.name) || 'Unnamed';
-  const what = retailer ? 'retailer' : 'account';
+  // Distributors, institutional customers and vendors say what they are.
+  const what = text(payload.party_kind) || (retailer ? 'retailer' : 'account');
   const before = text(payload.previous_name);
   const renamed = before !== '' && before !== name;
   const notSent = list(response.fields_not_sent).map(label);
   const notKept = [...list(response.fields_not_kept), ...list(response.not_kept)].map(label);
   return {
-    title: `${retailer ? 'Retailer' : 'Account'}: ${name}`,
+    title: `${what.charAt(0).toUpperCase()}${what.slice(1)}: ${name}`,
     done: response.agreed === true || payload.agreed === true ? `This ${what} already had the same details in QuickApp and TallyPrime, so nothing had to change.`
       : (number(response.created) ?? 0) > 0 ? `This ${what} was added to TallyPrime as a new account.`
       : renamed ? `This ${what} was renamed in TallyPrime from "${before}" to "${name}".`
@@ -210,31 +219,42 @@ function describeProduct(payload: Data, response: Data): Parts {
   const name = text(payload.name) || 'Unnamed';
   const unit = text(response.unit) || text(payload.unit);
   const rate = text(payload.gst_rate);
-  const notSent = list(response.fields_not_sent).map(label);
+  const per = unit ? ` per ${unit}` : '';
+  const price = rupees(payload.standard_price);
+  const cost = rupees(payload.standard_cost);
+  const before = text(payload.previous_name);
+  const notSent = list(response.fields_not_sent);
+  const notKept = list(response.fields_not_kept).map(label);
   const created = [response.created_stock_group, response.created_unit].map(text).filter(Boolean);
   return {
     title: `Product: ${name}`,
     done: response.stock_item_sent === false
       ? `Only the unit "${unit}" of this product ${response.unit_created === true ? 'was added to TallyPrime' : 'was needed, and TallyPrime already has it'}. The product itself is not sent with the current connector settings.`
-      : (number(response.created) ?? 0) > 0 ? 'This product was added to TallyPrime.' : 'This product was updated in TallyPrime.',
+      : (response.new_item ?? (number(response.created) ?? 0) > 0) === true ? 'This product was added to TallyPrime.'
+      : before && before !== name ? `This product was renamed in TallyPrime from "${before}" to "${name}".` : 'This product was updated in TallyPrime.',
     factsTitle: 'Details in QuickApp',
     facts: facts(['Product', name], ['Product group', text(payload.parent_group).toLowerCase() === 'primary' ? '' : text(payload.parent_group)],
-      ['Unit', unit], ['SKU', text(payload.sku)], ['HSN code', text(payload.hsn_code)], ['GST rate', rate ? `${rate}%` : '']),
+      ['Unit', unit], ['Second unit', text(payload.alternate_unit) && `1 ${text(payload.alternate_unit)} = ${text(payload.alternate_conversion)} ${unit}`],
+      ['SKU', text(payload.sku)], ['Barcode', text(payload.barcode)], ['Product number', text(payload.product_number)], ['Description', text(payload.description)],
+      ['HSN code', text(payload.hsn_code)], ['GST rate', rate ? `${rate}%` : ''], ['Goods or service', text(payload.supply_type)],
+      ['Price', price && price + per], ['Cost', cost && cost + per]),
     notes: [
       ...(created.length ? [`Also added to TallyPrime, because it was missing: ${created.join(', ')}.`] : []),
-      ...(notSent.length ? [`Not sent to TallyPrime: ${notSent.join(', ')}.`] : []),
+      ...(notSent.includes('hsn_code') ? [`The HSN code "${text(payload.hsn_code)}" was not sent: it must have 4, 6 or 8 digits. Correct it on the product; it is then sent by itself.`] : []),
+      ...(notSent.some((field) => field !== 'hsn_code') ? [`Not sent, because TallyPrime cannot use it for this product: ${notSent.filter((field) => field !== 'hsn_code').map(label).join(', ')}.`] : []),
+      ...(notKept.length ? [`TallyPrime did not save: ${notKept.join(', ')}.`] : []),
+      ...(response.details_checked === false ? ['The details could not be checked in TallyPrime afterwards.'] : []),
     ],
   };
 }
 
 /**
- * The connector's default settings leave products out, and orders with product
- * lines or a discount. The page cannot see those settings, hence "may".
+ * The connector's default settings leave out orders with product lines or a
+ * discount. The page cannot see those settings, hence "may".
  */
 function retryLimit(job: SyncJob, payload: Data): string {
   if (/^Outside this connector's sync scope/i.test(job.error_message ?? '')) return '';
-  const what = job.record_type === 'STOCK_ITEM' ? 'Products'
-    : job.record_type === 'SALES_VOUCHER' && list(payload.items).length > 0 ? 'Orders that list their products'
+  const what = job.record_type === 'SALES_VOUCHER' && list(payload.items).length > 0 ? 'Orders that list their products'
     : job.record_type === 'SALES_VOUCHER' && (number(payload.discount_amount) ?? 0) > 0 ? 'Orders with a discount' : '';
   return what ? ` ${what} may be left out by the connector settings; then a retry does not send this either.` : '';
 }

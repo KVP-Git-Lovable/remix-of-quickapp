@@ -186,6 +186,34 @@
 //   Tally's documented form). After each ledger import the agent reads the
 //   ledger back: a detail that is missing is reported, and a rename that did
 //   not happen fails the job.
+//
+// I. STOCK ITEM DETAILS (added 2026-12-16)
+//   Written from Tally's published samples and field lists. 36 new items
+//   were sent to one real TallyPrime on 2026-12-17; 35 were kept as sent: a
+//   stock group, BASEUNITS, the alias, GSTAPPLICABLE, GSTDETAILS.LIST and
+//   STANDARDPRICELIST.LIST. For some new items the answer said ALTERED 1, CREATED 0.
+//   One item was refused every time with EXCEPTIONS 1, ERRORS 0 and no reason,
+//   while its neighbours with the same fields went in; nothing was stored.
+//   TallyPrime lists such records under Import (Alt+O) > Exceptions. The whole FETCH list of STOCK_ITEM_DETAILS_COLLECTION
+//   was accepted. NOT YET SEEN on a real TallyPrime: changing or renaming an
+//   item, a second unit, HSN code, part number, description, type of supply,
+//   cost, a unit's formal name, and a ledger under "Sundry Creditors".
+//   * STOCKITEM: ADDITIONALUNITS with DENOMINATOR and CONVERSION (1 alternate
+//     unit = CONVERSION base units), DESCRIPTION, MAILINGNAME.LIST (shown as
+//     "Part No."), LANGUAGENAME.LIST (the name, then the aliases),
+//     GSTAPPLICABLE ("&#4; Applicable"), GSTTYPEOFSUPPLY ("Goods"/"Services").
+//   * Dated sections: HSNDETAILS.LIST (APPLICABLEFROM, HSNCODE,
+//     SRCOFHSNDETAILS), GSTDETAILS.LIST (APPLICABLEFROM, TAXABILITY,
+//     SRCOFGSTDETAILS, STATEWISEDETAILS.LIST > RATEDETAILS.LIST with one entry
+//     each for CGST, SGST/UTGST and IGST), STANDARDPRICELIST.LIST and
+//     STANDARDCOSTLIST.LIST (DATE, RATE as "333.33/kg").
+//   * UNIT with ORIGINALNAME (the formal name).
+//   * Ledgers under "Sundry Creditors" (the shape is that of section H).
+//   Not sent, because their form or effect is not known well enough: credit
+//   limit and credit period of a party, its bank details, a second phone
+//   number, reorder quantity, and stock quantities.
+//   Every item is read back after it was written; what TallyPrime did not keep
+//   is reported (fields_not_kept).
 import { escapeXml } from "./xml.ts";
 
 export interface CollectionSpec {
@@ -237,6 +265,21 @@ export const LEDGER_DETAILS_COLLECTION: CollectionSpec = {
 export function oneLedgerCollection(name: string): CollectionSpec {
   return name.includes('"') ? LEDGER_DETAILS_COLLECTION
     : { ...LEDGER_DETAILS_COLLECTION, id: "QTC One Ledger", filter: `$Name = "${name.trim()}"` };
+}
+
+/** Everything the connector writes on a stock item (section I). */
+export const STOCK_ITEM_DETAILS_COLLECTION: CollectionSpec = {
+  id: "QTC Stock Item Details", type: "StockItem", methods: [], element: "STOCKITEM",
+  fetch: [
+    "Name", "Parent", "BaseUnits", "AdditionalUnits", "Denominator", "Conversion", "Description", "GSTApplicable", "GSTTypeOfSupply",
+    "LanguageName.*", "MailingName.*", "HSNDetails.*", "GSTDetails.*", "StandardPriceList.*", "StandardCostList.*",
+  ],
+};
+
+/** The same for one item, under the same rule for names with a double quote as oneLedgerCollection. */
+export function oneStockItemCollection(name: string): CollectionSpec {
+  return name.includes('"') ? STOCK_ITEM_DETAILS_COLLECTION
+    : { ...STOCK_ITEM_DETAILS_COLLECTION, id: "QTC One Stock Item", filter: `$Name = "${name.trim()}"` };
 }
 
 export const COMPANY_DATES_COLLECTION: CollectionSpec = {

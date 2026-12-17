@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests 20261215160000_tally_ledger_detail_sync.sql, 20261215180000_tally_order_payment_sync.sql,
-# 20261215200000_tally_connection_monitoring.sql and 20261215220000_tally_alerts_live.sql on a THROWAWAY local PostgreSQL, on top of the Tally migrations the deployed (classic) cloud has.
+# 20261215200000_tally_connection_monitoring.sql, 20261215220000_tally_alerts_live.sql and 20261216140000_tally_products_parties_sync.sql on a THROWAWAY local PostgreSQL, on top of the Tally migrations the deployed (classic) cloud has.
 # It never connects to Supabase. Usage:
 #   PG_BIN="/c/Program Files/PostgreSQL/18/bin" bash supabase/tests/tally/run_details_local.sh
 set -euo pipefail
@@ -47,6 +47,7 @@ export PGOPTIONS="-c client_min_messages=warning"
 "${PSQL[@]}" -d tally_test_vouchers -f "$HERE/03_orders_payments_setup.sql" >/dev/null
 for i in 1 2; do "${PSQL[@]}" -d tally_test_vouchers -f "$MIGRATIONS/20261215180000_tally_order_payment_sync.sql" >/dev/null; done
 unset PGOPTIONS
+"${PSQL[@]}" -d postgres -c "CREATE DATABASE tally_test_vouchers_start TEMPLATE tally_test_vouchers"
 "${PSQL[@]}" -d tally_test_vouchers -f "$HERE/03_orders_payments_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
 echo "All order and payment tests passed"
 
@@ -59,3 +60,12 @@ for i in 1 2; do "${PSQL[@]}" -d tally_test_connection -f "$MIGRATIONS/202612152
 unset PGOPTIONS
 "${PSQL[@]}" -d tally_test_connection -f "$HERE/04_connection_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
 echo "All connection monitoring tests passed"
+
+# Products, distributors, institutional customers and vendors, on top of everything.
+"${PSQL[@]}" -d postgres -c "CREATE DATABASE tally_test_masters TEMPLATE tally_test_vouchers_start"
+export PGOPTIONS="-c client_min_messages=warning"
+"${PSQL[@]}" -d tally_test_masters -f "$HERE/05_products_parties_setup.sql" >/dev/null
+for i in 1 2; do "${PSQL[@]}" -d tally_test_masters -f "$MIGRATIONS/20261216140000_tally_products_parties_sync.sql" >/dev/null; done
+unset PGOPTIONS
+"${PSQL[@]}" -d tally_test_masters -f "$HERE/05_products_parties_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
+echo "All product and party tests passed"

@@ -16,7 +16,7 @@
 //     prerequisites the job itself names and TallyPrime reported missing: the
 //     stock group and the unit of a stock item, the sales ledger of a sales
 //     voucher, and its party ledger when the job carries the party's details;
-//   * a ledger is read before it is written: TallyPrime erases what a section
+//   * a ledger or stock item is read before it is written: TallyPrime erases what a section
 //     does not repeat, so the details QuickApp does not name are sent back as
 //     they were. It is read again afterwards, and details TallyPrime did not
 //     keep are reported (fields_not_kept), never assumed stored;
@@ -36,26 +36,29 @@ import {
   type LedgerLine, type SalesItem, type SalesVoucherInput,
 } from "../tally/import.ts";
 import { detailsNotKept, fetchBooksFrom, fetchLedger, fetchLedgerDetails, planLedger, type LedgerDetails, type LedgerPlan } from "../tally/ledgerDetails.ts";
-import { fetchBalances, fetchMasters, readMasters } from "../tally/masters.ts";
-import { MASTER_COLLECTIONS } from "../tally/schema.ts";
-import { childText } from "../tally/xml.ts";
+import { fetchBalances, fetchMasters } from "../tally/masters.ts";
+import { fetchStockItem, fetchStockItemDetails, planStockItem, stockItemNotKept, type StockItemDetails } from "../tally/stockItem.ts";
+import { childText, type XmlNode } from "../tally/xml.ts";
 import { splitIntoBatches, type JobOutcome } from "./pullMasters.ts";
 
 export const CLASSIC_PULL_TYPES: readonly string[] = ["RUN_SYNC", "PULL_MASTERS", "PULL_OUTSTANDING"];
 export const CLASSIC_PUSH_TYPES: readonly string[] = ["LEDGER", "STOCK_ITEM", "SALES_VOUCHER", "RECEIPT_VOUCHER"];
 /**
  * Which records this connector synchronises.
- *   "core"  retailers (ledgers under Sundry Debtors), units (from a product's
- *           unit; the stock item itself is not sent), sales vouchers without
- *           item lines and without a discount, and receipts. From TallyPrime:
- *           ledgers with their balances, and units.
+ *   "core"  parties (ledgers under Sundry Debtors and Sundry Creditors),
+ *           products (stock items with their group and units, never a stock
+ *           quantity), sales vouchers without item lines and without a
+ *           discount, and receipts. From TallyPrime: ledgers with their
+ *           balances, units, and stock items with their details but without
+ *           a quantity.
  *   "full"  everything the connector can do.
  */
 export type SyncScope = "core" | "full";
 export const SYNC_SCOPES: readonly SyncScope[] = ["core", "full"];
 /** How the reason of a record that is not sent because of the scope begins. */
 export const OUT_OF_SCOPE = "Outside this connector's sync scope: ";
-const RETAILER_GROUP = "Sundry Debtors";
+/** Retailers, distributors and institutional customers; vendors. */
+const PARTY_GROUPS: readonly string[] = ["Sundry Debtors", "Sundry Creditors"];
 /** Tally's reserved group for income from sales; a sales ledger the job names is created under it. */
 const SALES_GROUP = "Sales Accounts";
 /** A rounding difference larger than this is a mistake in the voucher, not rounding. */
@@ -185,14 +188,19 @@ const UNREACHABLE = new Set(["tally_unreachable", "tally_company_unavailable"]);
 // TALLY_TO_APP
 // ---------------------------------------------------------------------------
 /** Like the balances: masters are still useful without the details, but losing the connection fails the pull. */
-async function readDetails(context: ClassicContext): Promise<{ ledgers: Map<string, LedgerDetails>; warnings: string[] }> {
-  try {
-    return { ledgers: await fetchLedgerDetails(context.tally, context.company.name), warnings: [] };
-  } catch (raw) {
-    const error = toAgentError(raw, "tally_error");
-    if (UNREACHABLE.has(error.code) || error.code === "tally_timeout" || error.code === "tally_http_error") throw error;
-    return { ledgers: new Map(), warnings: [`ledger details could not be retrieved: ${error.message}`] };
-  }
+async function readDetails(context: ClassicContext): Promise<{ ledgers: Map<string, LedgerDetails>; items: Map<string, StockItemDetails>; warnings: string[] }> {
+  const warnings: string[] = [];
+  const read = async <T>(label: string, fetch: (tally: TallyClient, company: string) => Promise<Map<string, T>>): Promise<Map<string, T>> => {
+    try {
+      return await fetch(context.tally, context.company.name);
+    } catch (raw) {
+      const error = toAgentError(raw, "tally_error");
+      if (UNREACHABLE.has(error.code) || error.code === "tally_timeout" || error.code === "tally_http_error") throw error;
+      warnings.push(`${label} details could not be retrieved: ${error.message}`);
+      return new Map();
+    }
+  };
+  return { ledgers: await read("ledger", fetchLedgerDetails), items: await read("stock item", fetchStockItemDetails), warnings };
 }
 
 async function runPull(job: AgentJob, context: ClassicContext): Promise<JobOutcome> {
@@ -211,20 +219,20 @@ async function runPull(job: AgentJob, context: ClassicContext): Promise<JobOutco
     records = snapshot.records.map((found) => {
       const key = found.name.trim().toLowerCase();
       // Every detail is named, with null for a blank: QuickApp can tell "blank in TallyPrime" from "not reported".
-      const record = found.master_type === "LEDGER" && details.ledgers.has(key)
-        ? { ...found, metadata: { ...found.metadata, ...details.ledgers.get(key)! } } : found;
+      const shown = found.master_type === "LEDGER" ? details.ledgers.get(key) : found.master_type === "STOCK_ITEM" ? details.items.get(key) : undefined;
+      const record = shown ? { ...found, metadata: { ...found.metadata, ...shown } } : found;
       if (record.master_type === "LEDGER" && balances.ledgers.has(key)) {
         const balance = balances.ledgers.get(key)!;
         // What the party owes. A credit balance (an advance) is not an outstanding amount.
         return { ...record, metadata: { ...record.metadata, closing_balance: balance, outstanding_amount: Math.max(balance, 0) } };
       }
-      if (record.master_type === "STOCK_ITEM" && balances.stock.has(key)) {
+      // Outside "full" no quantity goes along: QuickApp's stock is not touched.
+      if (context.scope === "full" && record.master_type === "STOCK_ITEM" && balances.stock.has(key)) {
         return { ...record, metadata: { ...record.metadata, closing_stock: balances.stock.get(key)! } };
       }
       return record;
     });
-    // Stock and godowns are outside the core scope: QuickApp's stock is not touched.
-    if (context.scope === "core") records = records.filter((record) => record.master_type !== "STOCK_ITEM" && record.master_type !== "GODOWN");
+    if (context.scope === "core") records = records.filter((record) => record.master_type !== "GODOWN");
   } catch (raw) {
     const error = toAgentError(raw, "tally_error");
     logger.warn("The pull could not read from TallyPrime", { job_id: job.id, code: error.code, error: error.message });
@@ -244,7 +252,7 @@ async function runPull(job: AgentJob, context: ClassicContext): Promise<JobOutco
     records: window,
     tallyAlterId: maxAlterId ? String(maxAlterId) : null,
     response: {
-      record_type: job.recordType, scope: context.scope, total_discovered: total, uploaded_count: window.length, truncated,
+      record_type: job.recordType, scope: context.scope, stock_items_included: true, total_discovered: total, uploaded_count: window.length, truncated,
       first_record: start, max_alter_id: maxAlterId, since_alter_id: 0, counts, warnings: warnings.slice(0, 20),
     },
   }, {
@@ -278,22 +286,26 @@ function responseOf(result: ImportResult, extra: Record<string, unknown> = {}): 
 const pushed = (note: string | null = null): Extract<JobOutcome, { status: "synced" }> =>
   ({ status: "synced", recordsSent: 1, recordsAccepted: 1, recordsRejected: 0, snapshotComplete: true, warnings: [], note });
 
+/** The record as TallyPrime has it, under its present name or, when the job renames it, under the one before. */
+async function findExisting(
+  what: "ledger" | "stock item", name: string, previous: string | null, fetch: (name: string) => Promise<XmlNode | null>,
+): Promise<{ existing: XmlNode | null; currentName: string | null }> {
+  const existing = await fetch(name);
+  if (!previous || previous === name) return { existing, currentName: null };
+  const old = await fetch(previous);
+  // Without this, the details of one record would be written over those of another.
+  if (old && existing && !sameName(previous, name)) {
+    throw new AgentError("ledger_name_in_use", `"${previous}" was not renamed: TallyPrime already has another ${what} called "${name}"`, { retryable: false });
+  }
+  // Already renamed (by hand, or by this job before its answer was lost): nothing is left to rename.
+  return old && (!existing || sameName(previous, name)) ? { existing: old, currentName: old.attrs.NAME ?? previous } : { existing, currentName: null };
+}
+
 /** Reads the ledger and works out what to send, so that nothing TallyPrime already holds is lost. */
 async function preparedLedger(payload: Record<string, unknown>, action: "Create" | "Alter", context: ClassicContext): Promise<LedgerPlan> {
   const name = required(payload, "name");
   const group = required(payload, "parent_group");
-  const previous = text(payload, "previous_name");
-  let existing = await fetchLedger(context.tally, context.company.name, name);
-  let currentName: string | null = null;
-  if (previous && previous !== name) {
-    const old = await fetchLedger(context.tally, context.company.name, previous);
-    // Without this, the details of one party would be written over those of another.
-    if (old && existing && !sameName(previous, name)) {
-      throw new AgentError("ledger_name_in_use", `"${previous}" was not renamed: TallyPrime already has another ledger called "${name}"`, { retryable: false });
-    }
-    // Already renamed (by hand, or by this job before its answer was lost): nothing is left to rename.
-    if (old && (!existing || sameName(previous, name))) { existing = old; currentName = old.attrs.NAME ?? previous; }
-  }
+  const { existing, currentName } = await findExisting("ledger", name, text(payload, "previous_name"), (wanted) => fetchLedger(context.tally, context.company.name, wanted));
   return planLedger({
     name, currentName,
     // A ledger stays in the group it was put in by hand.
@@ -320,8 +332,9 @@ async function notKept(plan: LedgerPlan, context: ClassicContext): Promise<strin
 }
 
 async function pushLedger(job: AgentJob, payload: Record<string, unknown>, context: ClassicContext): Promise<JobOutcome> {
-  if (context.scope === "core" && !sameName(required(payload, "parent_group"), RETAILER_GROUP)) {
-    return outOfScope(context, job, `only ledgers under ${RETAILER_GROUP} are sent`);
+  const group = required(payload, "parent_group");
+  if (context.scope === "core" && !PARTY_GROUPS.some((item) => sameName(item, group))) {
+    return outOfScope(context, job, `only ledgers under ${PARTY_GROUPS.join(" and ")} are sent`);
   }
   const plan = await preparedLedger(payload, text(payload, "action") === "alter" ? "Alter" : "Create", context);
   const { result } = await send(context, "All Masters", ledgerXml(plan.input));
@@ -346,67 +359,76 @@ async function pushLedger(job: AgentJob, payload: Record<string, unknown>, conte
   }, pushed(notes.length ? notes.join("; ") : null));
 }
 
-/**
- * Core scope: a product contributes its unit, nothing else. The unit is created
- * only when TallyPrime does not list it, so a unit set up by hand is not touched.
- */
-async function pushUnit(job: AgentJob, payload: Record<string, unknown>, context: ClassicContext): Promise<JobOutcome> {
-  const unit = text(payload, "unit", 60);
-  if (!unit) return outOfScope(context, job, "stock items are not sent, and this product names no unit");
-  let present = false;
-  try {
-    const spec = MASTER_COLLECTIONS.units;
-    const listed = readMasters(await context.tally.exportCollection(spec, context.company.name), spec.element, [], "units");
-    present = listed.some((item) => sameName(item.name, unit));
-  } catch (raw) {
-    const error = toAgentError(raw, "tally_error");
-    if (UNREACHABLE.has(error.code) || error.code === "tally_timeout" || error.code === "tally_http_error") throw error;
-    // The list could not be read. Sending a unit that exists stores nothing new, so go on.
-  }
-  const extra = { scope: "core", unit, stock_item_sent: false };
-  if (present) {
-    return reportSynced(context, job, { response: { ok: true, ...extra, unit_created: false } },
-      pushed(`Unit "${unit}" is already in TallyPrime; the stock item itself is outside the sync scope`));
-  }
-  const { result } = await send(context, "All Masters", unitXml(unit));
-  if (!result.ok) return reportFailure(context, job, `The unit could not be created: ${importFailureMessage(result)}`, responseOf(result, extra));
-  return reportSynced(context, job, { response: responseOf(result, { ...extra, unit_created: true }) },
-    pushed(`Unit "${unit}" was created; the stock item itself is outside the sync scope`));
-}
+const PRODUCT_TEXTS = ["sku", "previous_sku", "barcode", "product_number", "description", "parent_group", "previous_group", "unit", "alternate_unit", "hsn_code", "supply_type"] as const;
+const PRODUCT_NUMBERS = ["alternate_conversion", "gst_rate", "standard_price", "standard_cost"] as const;
 
 async function pushStockItem(job: AgentJob, payload: Record<string, unknown>, context: ClassicContext): Promise<JobOutcome> {
-  if (context.scope === "core") return pushUnit(job, payload, context);
-  const group = text(payload, "parent_group");
-  const item = {
-    name: required(payload, "name"),
-    // "Primary" is how QuickApp says "top level"; TallyPrime has no stock group of that name.
-    parentGroup: group && !sameName(group, "Primary") ? group : null,
-    unit: text(payload, "unit", 60),
-    action: text(payload, "action") === "alter" ? "Alter" as const : "Create" as const,
-  };
-  const notSentFields = ["hsn_code", "gst_rate", "sku"].filter((key) => payload[key] !== undefined && payload[key] !== null && payload[key] !== "");
-  let { result } = await send(context, "All Masters", stockItemXml(item));
-  let createdGroup = false;
-  let createdUnit = false;
-  // The job names its group and its unit; when TallyPrime says one does not exist it is created, then the item is sent again.
-  for (let round = 0; !result.ok && round < 2; round += 1) {
-    const group2 = missingName(result, "Stock Group");
-    const unit2 = missingName(result, "Unit");
-    if (!createdGroup && item.parentGroup && group2 && sameName(group2, item.parentGroup)) {
-      const made = (await send(context, "All Masters", stockGroupXml(item.parentGroup))).result;
+  const { tally, company } = context;
+  const name = required(payload, "name");
+  const { existing, currentName } = await findExisting("stock item", name, text(payload, "previous_name"), (wanted) => fetchStockItem(tally, company.name, wanted));
+  const plan = await planStockItem(
+    { name, currentName, action: existing || text(payload, "action") === "alter" ? "Alter" : "Create" },
+    {
+      ...Object.fromEntries(PRODUCT_TEXTS.map((key) => [key, text(payload, key, key === "description" ? 1000 : 300)])),
+      ...Object.fromEntries(PRODUCT_NUMBERS.map((key) => [key, amount(payload, key)])),
+    },
+    existing, () => fetchBooksFrom(tally, company.name),
+  );
+  const { input } = plan;
+  const alternate = typeof plan.expected.alternate_unit === "string" ? plan.expected.alternate_unit : null;
+
+  let { result } = await send(context, "All Masters", stockItemXml(input));
+  let createdGroup: string | null = null;
+  const createdUnits: string[] = [];
+  // The job names its group and its units; when TallyPrime says one does not exist it is created, then the item is sent again.
+  for (let round = 0; !result.ok && round < 3; round += 1) {
+    const group = missingName(result, "Stock Group");
+    const unit = missingName(result, "Unit");
+    if (!createdGroup && input.parentGroup && group && sameName(group, input.parentGroup)) {
+      const made = (await send(context, "All Masters", stockGroupXml(input.parentGroup))).result;
       if (!made.ok) return reportFailure(context, job, `The stock group could not be created: ${importFailureMessage(made)}`, responseOf(made));
-      createdGroup = true;
-    } else if (!createdUnit && item.unit && unit2 && sameName(unit2, item.unit)) {
-      const made = (await send(context, "All Masters", unitXml(item.unit))).result;
+      createdGroup = input.parentGroup;
+    } else {
+      const named = [input.unit, alternate].find((item) => item && unit && sameName(item, unit));
+      if (!named || createdUnits.includes(named)) break;
+      const formal = text(payload, named === input.unit ? "unit_name" : "alternate_unit_name", 60);
+      const made = (await send(context, "All Masters", unitXml(named, formal && !sameName(formal, named) ? formal : null))).result;
       if (!made.ok) return reportFailure(context, job, `The unit could not be created: ${importFailureMessage(made)}`, responseOf(made));
-      createdUnit = true;
-    } else break;
-    result = (await send(context, "All Masters", stockItemXml(item))).result;
+      createdUnits.push(named);
+    }
+    result = (await send(context, "All Masters", stockItemXml(input))).result;
   }
-  const extra = { created_stock_group: createdGroup ? item.parentGroup : null, created_unit: createdUnit ? item.unit : null, fields_not_sent: notSentFields };
-  if (!result.ok) return reportFailure(context, job, importFailureMessage(result), responseOf(result, extra));
-  const notes = [createdGroup ? `Stock group "${item.parentGroup}" was created` : null, createdUnit ? `Unit "${item.unit}" was created` : null].filter(Boolean);
-  return reportSynced(context, job, { response: responseOf(result, extra) }, pushed(notes.length ? notes.join("; ") : null));
+  const made = { created_stock_group: createdGroup, created_unit: createdUnits.join(", ") || null, fields_not_sent: plan.notSent };
+  if (!result.ok) return reportFailure(context, job, importFailureMessage(result), responseOf(result, made));
+
+  // TallyPrime counts an item as stored even when it dropped a detail, or did not rename it.
+  let stored: XmlNode | null | undefined;
+  try {
+    stored = await fetchStockItem(tally, company.name, name);
+  } catch (raw) {
+    context.logger.warn("The stock item was stored but could not be read back", { error: toAgentError(raw, "tally_error").message });
+  }
+  if (stored === null) {
+    return reportFailure(context, job, currentName ? `TallyPrime did not rename "${currentName}" to "${name}"` : "TallyPrime accepted the request but stored nothing", responseOf(result, made));
+  }
+  const missing = stored ? stockItemNotKept(plan.expected, stored) : null;
+  const notes = [
+    createdGroup ? `Stock group "${createdGroup}" was created` : null,
+    ...createdUnits.map((unit) => `Unit "${unit}" was created`),
+    plan.notSent.length ? `Not sent because the value cannot be used: ${plan.notSent.join(", ")}` : null,
+    missing?.length ? `TallyPrime did not keep: ${missing.join(", ")}` : null,
+    missing === null ? "The stock item could not be read back to check its details" : null,
+  ].filter(Boolean);
+  if (plan.notSent.length || missing?.length) {
+    context.logger.warn("A stock item was stored without all of its details", { job_id: job.id, fields_not_sent: plan.notSent, fields_not_kept: missing });
+  }
+  return reportSynced(context, job, {
+    response: responseOf(result, {
+      // TallyPrime was seen to count a new item as altered, so its own numbers do not say whether it is new.
+      ...made, stock_item_sent: true, new_item: !existing, details_checked: missing !== null, fields_not_kept: missing ?? [],
+      details_stored: Object.keys(plan.expected).filter((key) => missing !== null && !missing.includes(key)),
+    }),
+  }, pushed(notes.length ? notes.join("; ") : null));
 }
 
 // ---------------------------------------------------------------------------

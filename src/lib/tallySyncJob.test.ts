@@ -26,11 +26,15 @@ describe('a sync from TallyPrime', () => {
     expect(value(story, 'Units of measure')).toBe('2');
     // Godowns are counted by the connector but not delivered in the core scope.
     expect(value(story, 'Warehouses (godowns)')).toBe('Not included in this sync');
-    expect(value(story, 'Products')).toBe('Not included in this sync');
+    expect(value(story, 'Products (stock items)')).toBe('Not included in this sync');
   });
   it('shows products when they are part of the sync', () => {
     const story = describeSyncJob(pull({ scope: 'full', counts: { ledgers: 1, units: 1, stock_items: 12, godowns: 1 } }));
-    expect(value(story, 'Products')).toBe('12');
+    expect(value(story, 'Products (stock items)')).toBe('12');
+    const core = describeSyncJob(pull({ stock_items_included: true, counts: { ledgers: 1, units: 1, stock_items: 45, godowns: 1 } }));
+    expect(value(core, 'Products (stock items)')).toBe('45');
+    expect(value(core, 'Warehouses (godowns)')).toBe('Not included in this sync');
+    expect(core.notes.join(' ')).toContain('Stock quantities are not taken over.');
   });
   it('says which part of a long list came', () => {
     const story = describeSyncJob(pull({ truncated: true, uploaded_count: 500, first_record: 500, total_discovered: 1200 }));
@@ -108,6 +112,33 @@ describe('orders and payments', () => {
 });
 
 describe('products', () => {
+  it('shows what was sent, and says what was held back or dropped', () => {
+    const story = describeSyncJob(job({
+      record_type: 'STOCK_ITEM',
+      payload: { name: 'Tea', parent_group: 'Beverage', unit: 'kg', alternate_unit: 'Box', alternate_conversion: 5, hsn_code: '90230', gst_rate: 5, standard_price: 333.33, action: 'create' },
+      tally_response: { created: 0, altered: 1, new_item: true, stock_item_sent: true, created_stock_group: 'Beverage', created_unit: null, fields_not_sent: ['hsn_code', 'standard_cost'], fields_not_kept: ['gst_rate'], details_checked: true },
+    }));
+    expect(story.summary).toBe('This product was added to TallyPrime.');
+    expect(story.facts).toContainEqual({ label: 'Price', value: '₹333.33 per kg' });
+    expect(story.facts).toContainEqual({ label: 'Second unit', value: '1 Box = 5 kg' });
+    expect(story.facts.map((fact) => fact.label)).not.toContain('Cost');
+    expect(story.notes).toEqual([
+      'Also added to TallyPrime, because it was missing: Beverage.',
+      'The HSN code "90230" was not sent: it must have 4, 6 or 8 digits. Correct it on the product; it is then sent by itself.',
+      'Not sent, because TallyPrime cannot use it for this product: Cost.',
+      'TallyPrime did not save: GST rate.',
+    ]);
+  });
+  it('names a renamed product, and one that could not be renamed', () => {
+    expect(describeSyncJob(job({ record_type: 'STOCK_ITEM', payload: { name: 'Tea', previous_name: 'Chai' }, tally_response: { altered: 1, stock_item_sent: true } })).summary).toContain('from "Chai" to "Tea"');
+    expect(explainFailure('"Chai" was not renamed: TallyPrime already has another stock item called "Tea"').reason).toContain('The product was not renamed');
+  });
+  it('calls distributors, customers and vendors what they are', () => {
+    const title = (party_kind: string, parent_group = 'Sundry Debtors') => describeSyncJob(job({ record_type: 'LEDGER', payload: { name: 'X', parent_group, party_kind }, tally_response: {} })).title;
+    expect(title('distributor')).toBe('Distributor: X');
+    expect(title('institutional customer')).toBe('Institutional customer: X');
+    expect(title('vendor', 'Sundry Creditors')).toBe('Vendor: X');
+  });
   it('says that only the unit went', () => {
     const story = describeSyncJob(job({ record_type: 'STOCK_ITEM', payload: { name: 'Tea', unit: 'Nos' }, tally_response: { unit: 'Nos', unit_created: false, stock_item_sent: false } }));
     expect(story.summary).toContain('TallyPrime already has it');
@@ -118,7 +149,7 @@ describe('products', () => {
 describe('advice to retry', () => {
   const failed = (record_type: string, payload: Record<string, unknown>, error_message: string) => describeSyncJob(job({ record_type, payload, error_message, status: 'failed', tally_response: null })).help;
   it('says when the settings may leave the record out', () => {
-    expect(failed('STOCK_ITEM', { name: 'Tea' }, "Stock Group 'Beverage' does not exist!")).toContain('Products may be left out');
+    expect(failed('STOCK_ITEM', { name: 'Tea' }, "Stock Group 'Beverage' does not exist!")).not.toContain('left out');
     expect(failed('SALES_VOUCHER', { items: [{}] }, "Ledger 'Discount' does not exist!")).toContain('Orders that list their products may be left out');
     expect(failed('SALES_VOUCHER', { items: [] }, "Ledger 'Sales' does not exist!")).not.toContain('left out');
     expect(failed('STOCK_ITEM', {}, "Outside this connector's sync scope: stock items are not sent, and this product names no unit")).not.toContain('left out');
@@ -126,6 +157,9 @@ describe('advice to retry', () => {
 });
 
 describe('explainFailure', () => {
+  it('says where TallyPrime keeps a reason it did not give', () => {
+    expect(explainFailure('TallyPrime reported 0 error(s) and 1 exception(s) without a reason').help).toContain('open Exceptions');
+  });
   it('explains what is missing in TallyPrime', () => {
     expect(explainFailure("Ledger 'Discount' does not exist!")).toEqual({ reason: 'TallyPrime has no account (ledger) called "Discount".', help: 'Create it in TallyPrime with exactly this name, then retry.' });
     expect(explainFailure("Stock Group 'Beverage' does not exist!").reason).toBe('TallyPrime has no product group called "Beverage".');

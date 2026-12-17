@@ -206,7 +206,8 @@ test("STOCK_ITEM: a missing stock group or unit named by the job is created; 'Pr
   assert.match(tally.imports[1], /<STOCKGROUP NAME="Beverage" ACTION="Create">/);
   const first = backend.finished.get(id(1))!.body;
   assert.equal(first.tally_response.created_stock_group, "Beverage");
-  assert.deepEqual(first.tally_response.fields_not_sent, ["hsn_code", "gst_rate", "sku"]);
+  assert.deepEqual(first.tally_response.fields_not_sent, []);
+  assert.deepEqual(first.tally_response.details_stored, ["unit", "sku", "hsn_code", "gst_rate"]);
   assert.equal(/<PARENT>/.test(tally.imports[3]), false, "no PARENT is sent for a top-level item");
   assert.ok(tally.units.some((unit) => unit.name === "Bottles"), "the unit the job names is created before the item");
   assert.equal(backend.finished.get(id(3))!.body.tally_response.created_unit, "Bottles");

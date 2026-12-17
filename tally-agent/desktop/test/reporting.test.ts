@@ -29,7 +29,7 @@ async function connected(options: Parameters<typeof setupDesktop>[0] & { accepts
   };
   const reports = () => cloud.callsTo(ENDPOINT).map((call) => {
     const { agent_version, ...rest } = call.body;
-    assert.equal(agent_version, "0.6.2");
+    assert.equal(agent_version, "0.7.0");
     return rest as Record<string, unknown>;
   });
   const last = () => reports().at(-1);

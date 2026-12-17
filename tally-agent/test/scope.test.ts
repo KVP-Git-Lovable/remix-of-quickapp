@@ -1,4 +1,4 @@
-// The default sync scope ("core"): retailers, units, orders without item
+// The default sync scope ("core"): parties, products, orders without item
 // lines and without a discount, and receipts. Also what the connector does
 // when a TallyPrime in Educational mode refuses a voucher's date.
 // Simulated cloud and simulated TallyPrime; every name and amount is invented.
@@ -49,26 +49,21 @@ test("the scope is core unless the settings say full; anything else is refused",
   assert.throws(() => testConfig({ syncScope: "everything" }), /syncScope must be core or full/);
 });
 
-test("a product contributes its unit and nothing else: the unit is created once, the stock item is not sent", async () => {
+test("a product is sent as a stock item, with its unit created once; a vendor's ledger goes under Sundry Creditors", async () => {
   const { agent, backend, tally } = await paired();
+  tally.groups.push({ name: "Sundry Creditors", parent: "Current Liabilities" });
   backend.queue.push(
-    push(1, "STOCK_ITEM", { name: "Tea 1kg", parent_group: "Primary", unit: "kg", hsn_code: "0901" }),
+    push(1, "STOCK_ITEM", { name: "Tea 1kg", parent_group: "Primary", unit: "kg", hsn_code: "0902" }),
     push(2, "STOCK_ITEM", { name: "Tea 5kg", parent_group: "Primary", unit: "KG" }),
-    push(3, "STOCK_ITEM", { name: "Loose Tea", parent_group: "Primary" }),
+    push(3, "LEDGER", { name: "Box Maker", parent_group: "Sundry Creditors", phone: "98765 43210", party_kind: "vendor" }),
   );
   const result = await agent.cycle();
 
-  assert.deepEqual(result.jobs.map((job) => job.outcome.status), ["synced", "synced", "failed"]);
-  assert.deepEqual(tally.imports.length, 1, "one import: the unit, once");
-  assert.ok(tally.imports[0].includes(unitXml("kg")));
-  assert.ok(tally.units.some((unit) => unit.name === "kg"));
-  assert.equal(tally.stockItems.some((item) => item.name.startsWith("Tea")), false, "no stock item reaches TallyPrime");
-
-  const first = backend.finished.get(id(1))!.body.tally_response;
-  assert.equal(first.unit_created, true);
-  assert.equal(first.stock_item_sent, false, "QuickApp is told that the stock item itself was not sent");
-  assert.equal(backend.finished.get(id(2))!.body.tally_response.unit_created, false, "an existing unit is left as it is");
-  assert.ok(backend.finished.get(id(3))!.body.error_message.startsWith(OUT_OF_SCOPE));
+  assert.deepEqual(result.jobs.map((job) => job.outcome.status), ["synced", "synced", "synced"]);
+  assert.equal(tally.imports.filter((body) => body.includes(unitXml("kg"))).length, 1);
+  assert.deepEqual(tally.stockItems.map((item) => item.name), ["Widget", "Tea 1kg", "Tea 5kg"]);
+  assert.equal(tally.ledgers.find((ledger) => ledger.name === "Box Maker")?.parent, "Sundry Creditors");
+  assert.equal(backend.finished.get(id(1))!.body.tally_response.stock_item_sent, true);
 });
 
 test("orders with item lines or a discount are not sent; QuickApp is told why and TallyPrime sees nothing", async () => {
@@ -84,7 +79,7 @@ test("orders with item lines or a discount are not sent; QuickApp is told why an
   assert.equal(tally.imports.length, 0);
   assert.equal(backend.finished.get(id(1))!.body.error_message, `${OUT_OF_SCOPE}orders with item lines are not sent`);
   assert.equal(backend.finished.get(id(2))!.body.error_message, `${OUT_OF_SCOPE}orders with a discount are not sent`);
-  assert.equal(backend.finished.get(id(3))!.body.error_message, `${OUT_OF_SCOPE}only ledgers under Sundry Debtors are sent`);
+  assert.equal(backend.finished.get(id(3))!.body.error_message, `${OUT_OF_SCOPE}only ledgers under Sundry Debtors and Sundry Creditors are sent`);
   assert.equal(backend.finished.get(id(1))!.body.tally_response.out_of_scope, true);
 });
 
@@ -177,7 +172,7 @@ test("a voucher TallyPrime refuses on every date is reported with TallyPrime's r
   assert.equal(tally.vouchers.length, 0);
 });
 
-test("from TallyPrime: ledgers with what the retailer owes, and units; stock items and godowns stay behind", async () => {
+test("from TallyPrime: ledgers with what the retailer owes, units, and stock items without a quantity; godowns stay behind", async () => {
   const { agent, backend, tally } = await paired();
   tally.ledgers[0].closing = "-1500.50";
   tally.stockItems[0].closing = " 12 Nos";
@@ -187,7 +182,11 @@ test("from TallyPrime: ledgers with what the retailer owes, and units; stock ite
   assert.equal(result.jobs[0].outcome.status, "synced");
   const ack = backend.finished.get(id(1))!.body;
   const types = new Set<string>(ack.pulled_records.map((record: any) => record.master_type));
-  assert.deepEqual([...types].sort(), ["LEDGER", "TAX_LEDGER", "UNIT"]);
+  assert.deepEqual([...types].sort(), ["LEDGER", "STOCK_ITEM", "TAX_LEDGER", "UNIT"]);
+  const item = ack.pulled_records.find((record: any) => record.master_type === "STOCK_ITEM");
+  assert.equal("closing_stock" in item.metadata || "quantity" in item.metadata, false, "the cloud would write a quantity over QuickApp's stock");
+  assert.deepEqual(item.metadata.aliases, []);
+  assert.equal(item.metadata.hsn_code, null, "a blank is named");
   const retailer = ack.pulled_records.find((record: any) => record.name === "ABC Traders");
   assert.equal(retailer.metadata.outstanding_amount, 1500.5);
   assert.equal(ack.tally_response.scope, "core");
@@ -208,7 +207,7 @@ test("earlier records outside the scope are skipped without touching TallyPrime,
     STOCK_ITEM1: "stored", SALES_VOUCHER2: "stored", SALES_VOUCHER3: "skipped", SALES_VOUCHER4: "skipped", RECEIPT_VOUCHER5: "stored",
   });
   assert.ok(tally.units.some((unit) => unit.name === "kg"));
-  assert.equal(tally.stockItems.some((item) => item.name === "Tea 1kg"), false);
+  assert.ok(tally.stockItems.some((item) => item.name === "Tea 1kg"));
   assert.deepEqual(tally.vouchers.map((voucher) => voucher.type), ["Sales", "Receipt"]);
   const summary = lines.find((line) => line.includes("nothing left to send")) ?? "";
   assert.match(summary, /"stored":3,"refused":0,"uncertain":0,"outside_scope":2/);

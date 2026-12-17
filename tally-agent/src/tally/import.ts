@@ -173,9 +173,9 @@ export function ledgerXml(input: LedgerInput): string {
   );
 }
 
-/** A simple unit of measure ("kg", "Nos"), as QuickApp names it on a product. */
-export function unitXml(name: string): string {
-  return `<UNIT NAME="${escapeXml(name)}" ACTION="Create">${el("NAME", name)}<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT></UNIT>`;
+/** A simple unit of measure ("kg", "Nos"), as QuickApp names it on a product, with its full name ("Kilogram") when known. */
+export function unitXml(name: string, formalName: string | null = null): string {
+  return `<UNIT NAME="${escapeXml(name)}" ACTION="Create">${el("NAME", name)}${el("ORIGINALNAME", formalName)}<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT></UNIT>`;
 }
 
 export function stockGroupXml(name: string): string {
@@ -184,18 +184,30 @@ export function stockGroupXml(name: string): string {
 
 export interface StockItemInput {
   name: string;
+  /** The name TallyPrime has now, when this import renames the item. */
+  currentName?: string | null;
   /** Null: the item sits at the top level. */
   parentGroup: string | null;
   unit: string | null;
   action: "Create" | "Alter";
+  /** Everything else, in complete sections; stockItem.ts prepares them. */
+  details?: XmlNode[];
 }
+
+/**
+ * TallyPrime writes its own words with a control character before them
+ * ("&#4; Applicable"), which the reader drops and escapeXml cannot write.
+ */
+const OWN_WORDS = /<(GSTAPPLICABLE|STATENAME|TAXABILITY)>(Applicable|Not Applicable|Any|Unknown)<\//g;
+const withOwnWords = (xml: string) => xml.replace(OWN_WORDS, "<$1>&#4; $2</");
 
 export function stockItemXml(input: StockItemInput): string {
   return (
-    `<STOCKITEM NAME="${escapeXml(input.name)}" ACTION="${input.action}">` +
+    `<STOCKITEM NAME="${escapeXml(input.currentName ?? input.name)}" ACTION="${input.action}">` +
       el("NAME", input.name) +
       el("PARENT", input.parentGroup) +
       el("BASEUNITS", input.unit) +
+      withOwnWords((input.details ?? []).map(serializeXml).join("")) +
     "</STOCKITEM>"
   );
 }

@@ -96,23 +96,23 @@ export function addressLines(address: string | null | undefined): string[] {
 // Reading
 // ---------------------------------------------------------------------------
 /** Tally writes "Not Applicable" (after a control character) for a field that was never filled. */
-const meaningful = (value: string | null | undefined): string | null => {
+export const meaningful = (value: string | null | undefined): string | null => {
   const text = (value ?? "").trim();
   return text && !/^not applicable$/i.test(text) ? text : null;
 };
 const value = (node: XmlNode | undefined, name: string) => meaningful(childText(node, name));
 
-const today = () => {
+export const today = () => {
   const now = new Date();
   return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
 };
 
 /** The entries of a dated section. TallyPrime writes an empty element for a section without entries. */
-const entries = (ledger: XmlNode | undefined, section: string) => childrenOf(ledger, section).filter((entry) => entry.children.length > 0);
+export const entries = (ledger: XmlNode | undefined, section: string) => childrenOf(ledger, section).filter((entry) => entry.children.length > 0);
 
 /** The entry in force today: the latest one that has started, else the earliest. */
-function currentEntry(ledger: XmlNode | undefined, section: string): XmlNode | undefined {
-  const from = (entry: XmlNode) => childText(entry, "APPLICABLEFROM") ?? "";
+export function currentEntry(ledger: XmlNode | undefined, section: string, dateTag = "APPLICABLEFROM"): XmlNode | undefined {
+  const from = (entry: XmlNode) => childText(entry, dateTag) ?? "";
   const sorted = entries(ledger, section).sort((a, b) => from(a).localeCompare(from(b)));
   const started = sorted.filter((entry) => from(entry) <= today());
   return started[started.length - 1] ?? sorted[0];
@@ -138,7 +138,7 @@ export function readLedgerDetails(ledger: XmlNode): LedgerDetails {
   };
 }
 
-const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+export const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** One ledger with its details, or null when TallyPrime has no ledger of that name. */
 export async function fetchLedger(client: TallyClient, company: string, name: string): Promise<XmlNode | null> {
@@ -166,9 +166,9 @@ export async function fetchBooksFrom(client: TallyClient, company: string): Prom
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------
-const leaf = (name: string, text: string): XmlNode => ({ name, attrs: {}, children: [], text });
+export const leaf = (name: string, text: string): XmlNode => ({ name, attrs: {}, children: [], text });
 
-function setChild(entry: XmlNode, node: XmlNode): void {
+export function setChild(entry: XmlNode, node: XmlNode): void {
   const index = entry.children.findIndex((item) => item.name === node.name);
   if (index === -1) entry.children.push(node); else entry.children[index] = node;
 }

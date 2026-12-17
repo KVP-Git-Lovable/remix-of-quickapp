@@ -7,7 +7,7 @@
 import { resolveConfig, type AgentConfig } from "../src/config.ts";
 import type { FetchLike } from "../src/http.ts";
 import { createLogger, type Logger } from "../src/logger.ts";
-import { parseXml } from "../src/tally/xml.ts";
+import { parseXml, serializeXml } from "../src/tally/xml.ts";
 
 export const AGENT_ID = "0b0f6a52-3d0c-4c57-9a3e-2f3a5f0f8c11";
 export const TENANT_ID = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -75,6 +75,21 @@ export function ledgerDetailsXml(items: FakeMaster[]): string {
     `<LEDGER NAME="${esc(item.name)}" RESERVEDNAME=""><PARENT TYPE="String">${esc(item.parent ?? "")}</PARENT>` +
     SECTIONS.map((tag) => item.details?.[tag] ?? `<${tag}>     </${tag}>`).join("") +
     Object.entries(item.details ?? {}).filter(([tag]) => !SECTIONS.includes(tag)).map(([, xml]) => xml).join("") + "</LEDGER>").join("");
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DESC></DESC><DATA><COLLECTION>${objects}</COLLECTION></DATA></BODY></ENVELOPE>`;
+}
+
+/** Stores what an import says about a stock item. Like a ledger's: the entries of a section that is sent replace the stored ones. */
+function storeItemDetails(item: FakeMaster, xml: string): void {
+  const details = (item.details ??= {});
+  const sent = parseXml(xml).children.filter((node) => node.name !== "NAME" && node.name !== "PARENT");
+  for (const tag of new Set(sent.map((node) => node.name))) details[tag] = sent.filter((node) => node.name === tag).map(serializeXml).join("");
+}
+
+export function itemDetailsXml(items: FakeMaster[]): string {
+  const objects = items.map((item) =>
+    `<STOCKITEM NAME="${esc(item.name)}" RESERVEDNAME=""><PARENT TYPE="String">${item.parent ? esc(item.parent) : "&#4; Primary"}</PARENT>` +
+    (item.details?.["LANGUAGENAME.LIST"] ?? `<LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>${esc(item.name)}</NAME></NAME.LIST></LANGUAGENAME.LIST>`) +
+    Object.entries(item.details ?? {}).filter(([tag]) => tag !== "LANGUAGENAME.LIST").map(([, xml]) => xml).join("") + "</STOCKITEM>").join("");
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DESC></DESC><DATA><COLLECTION>${objects}</COLLECTION></DATA></BODY></ENVELOPE>`;
 }
 
@@ -160,6 +175,8 @@ export class FakeTally {
   educational = false;
   /** A TallyPrime that counts a rename as altered without doing it. */
   ignoreRenames = false;
+  /** Elements of a stock item this TallyPrime counts as stored and drops. */
+  dropItemDetails: string[] = [];
   /** Called for each import; return a body to answer with instead of the simulated one. */
   onImport: ((body: string) => string | null) | null = null;
 
@@ -198,10 +215,17 @@ export class FakeTally {
         return importResponseXml(exists ? { altered: 1 } : { created: 1 });
       }
       if (parent && !this.stockGroups.some((group) => group.toLowerCase() === parent.toLowerCase())) return fail(`Stock Group '${parent}' does not exist!`);
-      const unit = first(inner, "BASEUNITS");
-      if (unit && !has(this.units, unit)) return fail(`Unit '${unit}' does not exist!`);
+      for (const unit of [first(inner, "BASEUNITS"), first(inner, "ADDITIONALUNITS")]) {
+        if (unit && !has(this.units, unit)) return fail(`Unit '${unit}' does not exist!`);
+      }
       const exists = has(this.stockItems, name);
+      if (!exists && action === "Alter") return fail(`Stock Item '${name}' does not exist!`);
       if (!exists) this.stockItems.push({ name, parent: parent ?? "" });
+      const stored = this.stockItems.find((item) => item.name.toLowerCase() === name.toLowerCase())!;
+      if (exists && parent) stored.parent = parent;
+      if (exists && !this.ignoreRenames) stored.name = first(inner, "NAME") ?? stored.name;
+      storeItemDetails(stored, master[0]);
+      for (const tag of this.dropItemDetails) delete stored.details![tag];
       return importResponseXml(exists ? { altered: 1 } : { created: 1 });
     }
 
@@ -267,6 +291,12 @@ export class FakeTally {
         const wanted = parseXml(body).children[1].children[0].children[1].children[0].children.find((node) => node.name === "SYSTEM")!.text;
         const name = /^\$Name = "(.*)"$/.exec(wanted)![1].toLowerCase();
         return new Response(ledgerDetailsXml(this.ledgers.filter((ledger) => ledger.name.toLowerCase() === name)), { status: 200 });
+      }
+      case "QTC Stock Item Details": return new Response(itemDetailsXml(this.stockItems), { status: 200 });
+      case "QTC One Stock Item": {
+        const wanted = parseXml(body).children[1].children[0].children[1].children[0].children.find((node) => node.name === "SYSTEM")!.text;
+        const name = /^\$Name = "(.*)"$/.exec(wanted)![1].toLowerCase();
+        return new Response(itemDetailsXml(this.stockItems.filter((item) => item.name.toLowerCase() === name)), { status: 200 });
       }
       case "QTC Company Dates": return new Response(collectionXml("COMPANY", this.companies).replace(/<ALTERID/g, '<BOOKSFROM TYPE="Date">20260401</BOOKSFROM><ALTERID'), { status: 200 });
       case "QTC Stock Balances": return new Response(balanceXml("STOCKITEM", this.stockItems), { status: 200 });
