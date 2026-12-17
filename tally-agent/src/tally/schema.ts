@@ -195,9 +195,11 @@
 //   One item was refused every time with EXCEPTIONS 1, ERRORS 0 and no reason,
 //   while its neighbours with the same fields went in; nothing was stored.
 //   TallyPrime lists such records under Import (Alt+O) > Exceptions. The whole FETCH list of STOCK_ITEM_DETAILS_COLLECTION
-//   was accepted. NOT YET SEEN on a real TallyPrime: changing or renaming an
-//   item, a second unit, HSN code, part number, description, type of supply,
-//   cost, a unit's formal name, and a ledger under "Sundry Creditors".
+//   was accepted. Later that day an existing item took an HSN code
+//   (HSNDETAILS.LIST), a description and the type of supply, and kept its group,
+//   alias, GST rate and price. NOT YET SEEN on a real TallyPrime: renaming an
+//   item, a changed price, a second unit, part number, cost, a unit's formal
+//   name, and a ledger under "Sundry Creditors".
 //   * STOCKITEM: ADDITIONALUNITS with DENOMINATOR and CONVERSION (1 alternate
 //     unit = CONVERSION base units), DESCRIPTION, MAILINGNAME.LIST (shown as
 //     "Part No."), LANGUAGENAME.LIST (the name, then the aliases),

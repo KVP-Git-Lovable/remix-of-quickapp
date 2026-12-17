@@ -65,7 +65,7 @@ echo "All connection monitoring tests passed"
 "${PSQL[@]}" -d postgres -c "CREATE DATABASE tally_test_masters TEMPLATE tally_test_vouchers_start"
 export PGOPTIONS="-c client_min_messages=warning"
 "${PSQL[@]}" -d tally_test_masters -f "$HERE/05_products_parties_setup.sql" >/dev/null
-for i in 1 2; do "${PSQL[@]}" -d tally_test_masters -f "$MIGRATIONS/20261216140000_tally_products_parties_sync.sql" >/dev/null; done
+for i in 1 2; do "${PSQL[@]}" -d tally_test_masters -f "$MIGRATIONS/20261216140000_tally_products_parties_sync.sql" -f "$MIGRATIONS/20261217110000_tally_hsn_keeps_tax_bracket.sql" >/dev/null; done
 unset PGOPTIONS
 "${PSQL[@]}" -d tally_test_masters -f "$HERE/05_products_parties_tests.sql" 2>&1 | sed -E 's/^psql:[^ ]+ NOTICE:  //'
 echo "All product and party tests passed"

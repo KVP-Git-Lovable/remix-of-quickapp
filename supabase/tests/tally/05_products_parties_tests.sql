@@ -159,8 +159,8 @@ CREATE FUNCTION public.sync_product_tax_link() RETURNS trigger LANGUAGE plpgsql 
   IF NEW.tax_master_id IS NOT NULL THEN SELECT total_rate INTO v_rate FROM public.tax_masters WHERE id = NEW.tax_master_id; IF v_rate IS NOT NULL THEN NEW.gst_percentage := v_rate; END IF;
   ELSIF NEW.gst_percentage IS NOT NULL THEN SELECT id INTO v_tax_id FROM public.tax_masters WHERE is_active = true AND total_rate = NEW.gst_percentage ORDER BY created_at LIMIT 1; IF v_tax_id IS NOT NULL THEN NEW.tax_master_id := v_tax_id; END IF; END IF;
   RETURN NEW; END $$;
-CREATE TRIGGER a_hsn BEFORE INSERT OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.sync_product_tax_from_hsn();
-CREATE TRIGGER b_tax BEFORE INSERT OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.sync_product_tax_link();
+CREATE TRIGGER a_hsn BEFORE INSERT OR UPDATE OF hsn_code ON public.products FOR EACH ROW EXECUTE FUNCTION public.sync_product_tax_from_hsn();
+CREATE TRIGGER b_tax BEFORE INSERT OR UPDATE OF tax_master_id, gst_percentage ON public.products FOR EACH ROW EXECUTE FUNCTION public.sync_product_tax_link();
 
 -- One stock item arrives, through the function the live cloud uses. A blank is named, as the connector does.
 CREATE FUNCTION pg_temp.item(p_name text, p_guid text, p_meta jsonb DEFAULT '{}', p_group text DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
@@ -215,6 +215,11 @@ DO $$ DECLARE p public.products; m jsonb := '{"aliases":["NT-1"],"product_number
   PERFORM pg_temp.item('New From Tally', 'i-new', m || '{"standard_price":430}', 'Green Teas');
   PERFORM pg_temp.item('New From Tally', 'i-new', m || '{"standard_price":440}', 'Green Teas');
   ASSERT (pg_temp.prod('New From Tally')).rate = 440 AND pg_temp.waiting(p.id) = 0, 'and afterwards Tally can change it again';
+  -- An HSN code changed in Tally: the live trigger looks it up, finds nothing, and clears the tax bracket.
+  PERFORM pg_temp.item('New From Tally', 'i-new', m || '{"standard_price":440,"hsn_code":"090230"}', 'Green Teas');
+  p := pg_temp.prod('New From Tally');
+  ASSERT p.hsn_code = '090230' AND p.gst_percentage = 5 AND p.tax_master_id = 'e0000000-0000-0000-0000-000000000001', 'the product keeps its GST bracket: ' || to_jsonb(p)::text;
+  PERFORM pg_temp.item('New From Tally', 'i-new', m || '{"standard_price":440}', 'Green Teas');
   -- TallyPrime refused or dropped a value QuickApp sent: it does not come back over it.
   UPDATE public.products SET hsn_code = '0902' WHERE id = p.id;
   PERFORM pg_temp.answer(p.id);
