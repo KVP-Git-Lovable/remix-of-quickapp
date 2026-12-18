@@ -108,6 +108,10 @@ changes nothing else.
   custom question fails there.
 - **Storage.** The storage areas that exist here keep their own rules; 16 of
   staging's rules for them (three of them public read access) are not taken.
+- **Connector installer.** The storage area `tally-connector` and its one rule
+  (system administrators may download) exist only here. They come from
+  `supabase/migrations/20261218120000_tally_connector_download.sql`, not from
+  staging, which has no Tally connector.
 - **Duplicate check on retailers** stays limited to changes of phone, GST
   number, location, name and address, as it is here. On staging it runs on
   every change, which here would also run on each balance pulled from Tally.

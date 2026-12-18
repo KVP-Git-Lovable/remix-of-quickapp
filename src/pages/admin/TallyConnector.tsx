@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
 import { TallyConnectionBanner, TallyConnectionMonitor } from '@/components/admin/TallyConnectionMonitor';
+import { TallyConnectorDownload } from '@/components/admin/TallyConnectorDownload';
 import { TallySyncJobDialog } from '@/components/admin/TallySyncJobDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -430,6 +431,7 @@ const TallyConnector = () => {
                       <div key={line} className="flex gap-3"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">{index + 1}</span><span>{line}</span></div>
                     ))}
                     <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground flex gap-2"><Info className="h-4 w-4 shrink-0 text-primary" />The Windows agent is a separate installation step; this screen manages its queue and credentials.</div>
+                    <TallyConnectorDownload />
                   </CardContent>
                 </Card>
               </div>

@@ -159,3 +159,15 @@ configure `win.signtoolOptions` / `win.azureSignOptions`. Do not put a
 certificate or password in the repository.
 
 The first installer build downloads NSIS from electron-builder's release host.
+
+### Offering an installer for download
+
+QuickApp's Tally Connector page (Connection & Pairing, card "TallyPrime
+setup") offers the newest installer to system administrators. It reads the
+private storage bucket `tally-connector` of the QuickApp project and takes the
+file with the highest version in its name. To release a version, upload
+`release/QuickApp-Tally-Connector-Setup.exe` to that bucket under the name
+`QuickApp-Tally-Connector-Setup-<version>.exe`, for example
+`QuickApp-Tally-Connector-Setup-0.7.0.exe` (Supabase dashboard, Storage). Files
+with any other name are ignored by the page. The installer is not kept in the
+repository: it is larger than GitHub's limit of 100 MB for a file.
