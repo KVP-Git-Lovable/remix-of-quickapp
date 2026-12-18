@@ -112,6 +112,12 @@ changes nothing else.
   (system administrators may download) exist only here. They come from
   `supabase/migrations/20261218120000_tally_connector_download.sql`, not from
   staging, which has no Tally connector.
+- **Upload limits.** Every storage area here has an upload limit of its own:
+  the 27 that had none got 50 MB
+  (`supabase/migrations/20261218153000_storage_folders_keep_50mb_limit.sql`),
+  because the project's limit went from 50 MB to 300 MB for the connector
+  installer and an area without a limit takes the project's. On staging 18
+  areas have none. An area taken over from staging later needs a limit too.
 - **Duplicate check on retailers** stays limited to changes of phone, GST
   number, location, name and address, as it is here. On staging it runs on
   every change, which here would also run on each balance pulled from Tally.

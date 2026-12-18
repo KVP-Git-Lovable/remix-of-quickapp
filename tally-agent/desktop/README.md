@@ -171,3 +171,9 @@ file with the highest version in its name. To release a version, upload
 `QuickApp-Tally-Connector-Setup-0.7.0.exe` (Supabase dashboard, Storage). Files
 with any other name are ignored by the page. The installer is not kept in the
 repository: it is larger than GitHub's limit of 100 MB for a file.
+
+The bucket takes files up to 300 MB. The project's own upload limit (Supabase
+dashboard, Storage, Settings) is 300 MB as well; it can never be set below a
+bucket's limit, and only an Owner or Administrator of the Supabase
+organisation can change it. A Developer of the organisation can upload a
+file. An installer over 300 MB needs both limits raised, the project's first.
