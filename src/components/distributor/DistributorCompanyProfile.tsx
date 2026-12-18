@@ -1,7 +1,9 @@
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import * as z from "zod/v3";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -11,6 +13,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { X } from "lucide-react";
 import { useSignedUrl } from "@/hooks/useSignedUrl";
+import { StateSelect } from "@/components/common/StateSelect";
+import { stateNameOf } from "@/lib/indianStates";
+import DistributorInvoiceTemplatePicker from "@/components/distributor/DistributorInvoiceTemplatePicker";
+import SavedAddressesManager from "@/components/distributor-portal/SavedAddressesManager";
 
 const distributorProfileSchema = z.object({
   state: z.string().optional(),
@@ -39,7 +45,7 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
   const signedQrUrl = useSignedUrl(qrCodeUrl);
 
   const form = useForm<z.infer<typeof distributorProfileSchema>>({
-    resolver: zodResolver(distributorProfileSchema),
+    resolver: zodResolver(distributorProfileSchema as any),
     defaultValues: {
       state: "",
       bank_name: "",
@@ -71,10 +77,18 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
         const d = data as any;
         setDistributorName(d.name || "");
         setGstNumber(d.gst_number || "");
+        // Onboarding writes the address state to `billing_state`; this screen
+        // owns `state`. They were never joined up, so a distributor who gave
+        // their state at onboarding still opened this form to a blank box and
+        // had to type it again. Read through to the onboarding value (and
+        // failing that, the state the GSTIN itself declares) so the form opens
+        // on what is already known; saving then settles it into `state`.
+        const resolvedState =
+          d.state || d.billing_state || stateNameOf(d.gst_number) || "";
         setLogoUrl(d.logo_url || "");
         setQrCodeUrl(d.qr_code_url || "");
         form.reset({
-          state: d.state || "",
+          state: resolvedState,
           bank_name: d.bank_name || "",
           bank_account: d.bank_account || "",
           ifsc: d.ifsc || "",
@@ -109,8 +123,11 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
     setUploading(true);
     try {
       const fileExt = file.name.split('.').pop();
-      const fileName = `distributor-logo-${distributorId}-${Date.now()}.${fileExt}`;
-      const filePath = `distributor-logos/${fileName}`;
+      // The distributor id has to be a folder, not part of the filename:
+      // the storage policy that lets a portal user write their own branding
+      // matches on the folder, so a flat path is refused.
+      const fileName = `logo-${Date.now()}.${fileExt}`;
+      const filePath = `distributor-logos/${distributorId}/${fileName}`;
 
       const { error: uploadError } = await supabase.storage
         .from('company-assets')
@@ -124,13 +141,23 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
 
       setLogoUrl(publicUrl);
 
-      const { error: updateError } = await supabase
+      // `.select()` so an UPDATE that RLS filters down to zero rows is caught.
+      // Without it PostgREST reports no error and the upload looks saved while
+      // the column is untouched -- the file is in the bucket, the row is not.
+      const { data: logoRows, error: updateError } = await supabase
         .from('distributors')
         .update({ logo_url: publicUrl })
-        .eq('id', distributorId);
+        .eq('id', distributorId)
+        .select('id');
 
       if (updateError) throw updateError;
+      if (!logoRows || logoRows.length === 0) {
+        throw new Error("Uploaded, but the logo could not be saved against this distributor.");
+      }
 
+      // The portal sidebar renders the distributor from a cached snapshot;
+      // tell it to re-read so the change shows without a sign-in.
+      window.dispatchEvent(new CustomEvent('distributor-profile-updated'));
       toast.success("Logo uploaded successfully");
     } catch (error: any) {
       console.error("Error uploading logo:", error);
@@ -158,8 +185,8 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
     setUploadingQR(true);
     try {
       const fileExt = file.name.split('.').pop();
-      const fileName = `distributor-qr-${distributorId}-${Date.now()}.${fileExt}`;
-      const filePath = `distributor-qr-codes/${fileName}`;
+      const fileName = `qr-${Date.now()}.${fileExt}`;
+      const filePath = `distributor-qr-codes/${distributorId}/${fileName}`;
 
       const { error: uploadError } = await supabase.storage
         .from('company-assets')
@@ -173,13 +200,18 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
 
       setQrCodeUrl(publicUrl);
 
-      const { error: updateError } = await supabase
+      const { data: qrRows, error: updateError } = await supabase
         .from('distributors')
         .update({ qr_code_url: publicUrl })
-        .eq('id', distributorId);
+        .eq('id', distributorId)
+        .select('id');
 
       if (updateError) throw updateError;
+      if (!qrRows || qrRows.length === 0) {
+        throw new Error("Uploaded, but the QR code could not be saved against this distributor.");
+      }
 
+      window.dispatchEvent(new CustomEvent('distributor-profile-updated'));
       toast.success("QR Code uploaded successfully");
     } catch (error: any) {
       console.error("Error uploading QR code:", error);
@@ -193,7 +225,7 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
     if (readOnly) return;
     setLoading(true);
     try {
-      const { error } = await supabase
+      const { data: rows, error } = await supabase
         .from("distributors")
         .update({
           state: data.state || null,
@@ -207,9 +239,14 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
           qr_code_url: qrCodeUrl || null,
           updated_at: new Date().toISOString(),
         })
-        .eq("id", distributorId);
+        .eq("id", distributorId)
+        .select("id");
 
       if (error) throw error;
+      if (!rows || rows.length === 0) {
+        throw new Error("Nothing was saved - your account cannot change this distributor's profile.");
+      }
+      window.dispatchEvent(new CustomEvent('distributor-profile-updated'));
       toast.success("Company profile updated successfully");
     } catch (error: any) {
       console.error("Error saving profile:", error);
@@ -283,7 +320,12 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
                   <FormItem>
                     <FormLabel>State</FormLabel>
                     <FormControl>
-                      <Input placeholder="Karnataka" {...field} disabled={readOnly} />
+                      <StateSelect
+                        value={field.value}
+                        onChange={field.onChange}
+                        gstin={gstNumber}
+                        disabled={readOnly}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -429,6 +471,10 @@ export default function DistributorCompanyProfile({ distributorId, readOnly = fa
             )}
           </form>
         </Form>
+
+        {/* Its own save, so picking a design does not require re-saving the
+            bank details above (and cannot fail validation on them). */}
+        <DistributorInvoiceTemplatePicker distributorId={distributorId} readOnly={readOnly} />
       </CardContent>
     </Card>
   );

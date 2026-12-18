@@ -4,6 +4,7 @@ import { Download, Eye } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { generateTemplate4Invoice } from "@/utils/invoiceGenerator";
+import { applyInvoiceIdentity } from "@/utils/invoiceIdentity";
 import { applyInvoiceWatermark } from "@/utils/invoiceWatermark";
 
 
@@ -70,7 +71,16 @@ export const InvoicePDFGenerator = ({
       }));
 
       // Prepare company data
-      const company = invoice.companies || {};
+      // A shop that belongs to a distributor is billed in that distributor's
+      // name, not ours. Reached from the invoice list and the customer portal,
+      // so it needs the same overlay as the order path.
+      const company = await applyInvoiceIdentity(invoice.companies || {}, invoice.customer_id);
+
+      // Invoice date must reflect the order's business date (invoices.invoice_date
+      // mirrors orders.order_date), not "today" — critical for backdated orders.
+      const displayInvoiceDate = invoice.invoice_date
+        ? new Date(`${String(invoice.invoice_date).slice(0, 10)}T00:00:00`).toLocaleDateString("en-GB")
+        : undefined;
 
       // Use unified Template 4 generator
       const rawBlob = await generateTemplate4Invoice({
@@ -78,6 +88,7 @@ export const InvoicePDFGenerator = ({
         company,
         retailer,
         cartItems,
+        displayInvoiceDate,
       });
       const blob = await applyInvoiceWatermark(rawBlob, {
         invoiceId: invoice.id,

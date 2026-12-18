@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { useNavigate } from 'react-router-dom';
 import { useManagedInterval, debounce } from '@/utils/intervalManager';
 import { useAdminAccess } from '@/hooks/useAdminAccess';
@@ -29,6 +31,7 @@ import BackdateApprovalsList from '@/components/operations/BackdateApprovalsList
 import OrderEditApprovalsList from '@/components/operations/OrderEditApprovalsList';
 
 import { usePermissions } from '@/hooks/usePermissions';
+import { useOrderEditPolicy } from '@/hooks/useOrderEditPolicy';
 
 import { CancelOrderDialog, CancelableOrder } from '@/components/CancelOrderDialog';
 import { SignedImage } from '@/components/ui/signed-image';
@@ -103,8 +106,10 @@ interface StockData {
 }
 
 const Operations = () => {
+  const { format: fmtMoney } = useCurrency();
   const { hasAdminAccess, loading } = useAdminAccess();
   const { can } = usePermissions();
+  const orderPolicy = useOrderEditPolicy();
   const navigate = useNavigate();
   const [topTab, setTopTab] = useState<string>(() => {
     try { return localStorage.getItem('operations_top_tab') || 'overview'; } catch { return 'overview'; }
@@ -282,7 +287,7 @@ const Operations = () => {
       try {
         const { data, error } = await supabase
           .from('profiles')
-          .select('id, full_name, username, profile_picture_url')
+          .select('id, full_name, username, profile_picture_url').match(ACTIVE_PROFILE)
           .order('full_name');
         if (error) throw error;
         setUsers(data || []);
@@ -605,6 +610,7 @@ const Operations = () => {
           user_id,
           created_at,
           updated_at,
+          order_date,
           subtotal,
           discount_amount,
           total_amount,
@@ -700,6 +706,7 @@ const Operations = () => {
           retailer_name: order.retailer_name || 'Unknown',
           retailer_phone: (retailer?.phone || counter?.phone || null) as string | null,
           created_at: order.created_at,
+          order_date: (order as any).order_date || null,
           updated_at: order.updated_at || order.created_at,
           total_amount: order.total_amount,
           subtotal: Number(order.subtotal || 0),
@@ -1946,7 +1953,7 @@ const Operations = () => {
                           </div>
                           <div className="rounded-lg border bg-card px-3 py-2">
                             <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Total Value</div>
-                            <div className="text-lg font-semibold">₹{totalValue.toLocaleString('en-IN')}</div>
+                            <div className="text-lg font-semibold">{fmtMoney(totalValue)}</div>
                           </div>
                           <div className="rounded-lg border bg-card px-3 py-2">
                             <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Paid</div>
@@ -1955,7 +1962,7 @@ const Operations = () => {
                           <div className="rounded-lg border bg-card px-3 py-2">
                             <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Credit Pending</div>
                             <div className="text-lg font-semibold text-amber-600">
-                              {creditCount} <span className="text-xs font-normal text-muted-foreground">(₹{pendingAmt.toLocaleString('en-IN')})</span>
+                              {creditCount} <span className="text-xs font-normal text-muted-foreground">({fmtMoney(pendingAmt)})</span>
                             </div>
                           </div>
                         </div>
@@ -2017,11 +2024,21 @@ const Operations = () => {
                             </TableCell>
                             <TableCell>
                               <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
-                                {format(new Date(item.created_at), 'MMM dd, HH:mm')}
+                                {(() => {
+                                  const createdAt = new Date(item.created_at);
+                                  // Order Date must reflect the (possibly backdated) order_date, not the
+                                  // row's creation timestamp — only the time-of-day comes from created_at.
+                                  const orderDay = item.order_date ? new Date(`${item.order_date}T00:00:00`) : createdAt;
+                                  const display = new Date(
+                                    orderDay.getFullYear(), orderDay.getMonth(), orderDay.getDate(),
+                                    createdAt.getHours(), createdAt.getMinutes()
+                                  );
+                                  return format(display, 'MMM dd, HH:mm');
+                                })()}
                               </Badge>
                             </TableCell>
                             <TableCell className="text-right">
-                              <span className="font-semibold">₹{item.total_amount.toLocaleString('en-IN')}</span>
+                              <span className="font-semibold">{fmtMoney(item.total_amount)}</span>
                             </TableCell>
                             <TableCell>
                               <div className="flex flex-col gap-0.5 text-xs">
@@ -2096,7 +2113,17 @@ const Operations = () => {
                                           </div>
                                           <div>
                                             <div className="text-xs text-muted-foreground">Order Date & Time</div>
-                                            <div className="text-sm font-medium">{format(new Date(item.created_at), 'PPpp')}</div>
+                                            <div className="text-sm font-medium">
+                                              {(() => {
+                                                const createdAt = new Date(item.created_at);
+                                                const orderDay = item.order_date ? new Date(`${item.order_date}T00:00:00`) : createdAt;
+                                                const display = new Date(
+                                                  orderDay.getFullYear(), orderDay.getMonth(), orderDay.getDate(),
+                                                  createdAt.getHours(), createdAt.getMinutes()
+                                                );
+                                                return format(display, 'PPpp');
+                                              })()}
+                                            </div>
                                           </div>
                                         </div>
                                         <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
@@ -2112,17 +2139,17 @@ const Operations = () => {
                                             </div>
                                             <div>
                                               <div className="text-xs text-muted-foreground">Paid</div>
-                                              <div className="text-sm font-medium text-emerald-600">₹{Number(item.credit_paid_amount || 0).toLocaleString('en-IN')}</div>
+                                              <div className="text-sm font-medium text-emerald-600">{fmtMoney(Number(item.credit_paid_amount || 0))}</div>
                                             </div>
                                             <div>
                                               <div className="text-xs text-muted-foreground">Pending</div>
                                               <div className={cn("text-sm font-medium", Number(item.credit_pending_amount || 0) > 0 ? "text-destructive" : "text-muted-foreground")}>
-                                                ₹{Number(item.credit_pending_amount || 0).toLocaleString('en-IN')}
+                                                {fmtMoney(Number(item.credit_pending_amount || 0))}
                                               </div>
                                             </div>
                                             <div className="col-span-2 pt-1 border-t">
                                               <div className="text-xs text-muted-foreground">Total Amount</div>
-                                              <div className="text-base font-semibold">₹{Number(item.total_amount).toLocaleString('en-IN')}</div>
+                                              <div className="text-base font-semibold">{fmtMoney(Number(item.total_amount))}</div>
                                             </div>
                                           </div>
                                         </div>
@@ -2160,15 +2187,15 @@ const Operations = () => {
                                                     <TableCell>{orderItem.product_name}</TableCell>
                                                     <TableCell className="text-right">{formatItemQty(qty, orderItem.unit)}</TableCell>
                                                     <TableCell className="text-right">
-                                                      ₹{rate.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                                                      {fmtMoney(rate)}
                                                       {orderItem.unit && (
                                                         <span className="text-xs text-muted-foreground"> /{String(orderItem.unit).toLowerCase()}</span>
                                                       )}
                                                     </TableCell>
-                                                    <TableCell className="text-right">₹{taxable.toLocaleString(undefined, { maximumFractionDigits: 2 })}</TableCell>
-                                                    <TableCell className="text-right">₹{sgst.toLocaleString(undefined, { maximumFractionDigits: 2 })}</TableCell>
-                                                    <TableCell className="text-right">₹{cgst.toLocaleString(undefined, { maximumFractionDigits: 2 })}</TableCell>
-                                                    <TableCell className="text-right font-medium">₹{total.toLocaleString(undefined, { maximumFractionDigits: 2 })}</TableCell>
+                                                    <TableCell className="text-right">{fmtMoney(taxable)}</TableCell>
+                                                    <TableCell className="text-right">{fmtMoney(sgst)}</TableCell>
+                                                    <TableCell className="text-right">{fmtMoney(cgst)}</TableCell>
+                                                    <TableCell className="text-right font-medium">{fmtMoney(total)}</TableCell>
                                                   </TableRow>
                                                 );
                                               })}
@@ -2189,13 +2216,13 @@ const Operations = () => {
                                           return (
                                             <div className="mt-3 flex justify-end">
                                               <div className="text-sm space-y-1 min-w-[260px]">
-                                                <div className="flex justify-between"><span className="text-muted-foreground">Subtotal (excl. GST)</span><span>₹{totals.taxable.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></div>
-                                                <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>₹{totals.sgst.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></div>
-                                                <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>₹{totals.cgst.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></div>
+                                                <div className="flex justify-between"><span className="text-muted-foreground">Subtotal (excl. GST)</span><span>{fmtMoney(totals.taxable)}</span></div>
+                                                <div className="flex justify-between"><span className="text-muted-foreground">SGST</span><span>{fmtMoney(totals.sgst)}</span></div>
+                                                <div className="flex justify-between"><span className="text-muted-foreground">CGST</span><span>{fmtMoney(totals.cgst)}</span></div>
                                                 {item.discount_amount > 0 && (
-                                                  <div className="flex justify-between"><span className="text-muted-foreground">Discount</span><span>- ₹{Number(item.discount_amount).toLocaleString()}</span></div>
+                                                  <div className="flex justify-between"><span className="text-muted-foreground">Discount</span><span>- {fmtMoney(Number(item.discount_amount))}</span></div>
                                                 )}
-                                                <div className="flex justify-between font-semibold border-t pt-1"><span>Grand Total</span><span>₹{Number(item.total_amount).toLocaleString()}</span></div>
+                                                <div className="flex justify-between font-semibold border-t pt-1"><span>Grand Total</span><span>{fmtMoney(Number(item.total_amount))}</span></div>
                                               </div>
                                             </div>
                                           );
@@ -2236,27 +2263,29 @@ const Operations = () => {
                                 >
                                   <Pencil size={16} />
                                 </Button>
-                                <Button 
-                                  variant="ghost" 
-                                  size="icon"
-                                  title="Cancel Order"
-                                  className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                                  onClick={() => {
-                                    setSelectedOrderForCancel({
-                                      order: {
-                                        id: item.id,
-                                        invoice_number: item.invoice_number || undefined,
-                                        total_amount: item.total_amount,
-                                        is_credit_order: item.is_credit_order,
-                                        credit_pending_amount: item.credit_pending_amount,
-                                      },
-                                      retailerName: item.retailer_name,
-                                    });
-                                    setShowCancelDialog(true);
-                                  }}
-                                >
-                                  <Ban size={16} />
-                                </Button>
+                                {orderPolicy.cancel_enabled && can('action_order_cancel', 'edit') && (
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    title="Cancel Order"
+                                    className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
+                                    onClick={() => {
+                                      setSelectedOrderForCancel({
+                                        order: {
+                                          id: item.id,
+                                          invoice_number: item.invoice_number || undefined,
+                                          total_amount: item.total_amount,
+                                          is_credit_order: item.is_credit_order,
+                                          credit_pending_amount: item.credit_pending_amount,
+                                        },
+                                        retailerName: item.retailer_name,
+                                      });
+                                      setShowCancelDialog(true);
+                                    }}
+                                  >
+                                    <Ban size={16} />
+                                  </Button>
+                                )}
                               </div>
                             </TableCell>
                           </TableRow>
@@ -2413,7 +2442,7 @@ const Operations = () => {
                               </Badge>
                             </TableCell>
                             <TableCell>{item.sku_name}</TableCell>
-                            <TableCell>₹{item.selling_price?.toLocaleString() || '-'}</TableCell>
+                            <TableCell>{item.selling_price != null ? fmtMoney(item.selling_price) : '-'}</TableCell>
                             <TableCell>{item.stock_quantity || '-'}</TableCell>
                             <TableCell>
                               <Badge variant="secondary">
@@ -2486,7 +2515,7 @@ const Operations = () => {
                               <Badge variant="secondary">{item.items?.length || 0} items</Badge>
                             </TableCell>
                             <TableCell>{item.total_quantity}</TableCell>
-                            <TableCell>₹{item.total_value?.toLocaleString() || 0}</TableCell>
+                            <TableCell>{fmtMoney(item.total_value || 0)}</TableCell>
                             <TableCell>
                               <Badge variant="secondary">
                                 {format(new Date(item.return_date), 'MMM dd, yyyy')}
@@ -2529,7 +2558,7 @@ const Operations = () => {
                                       </div>
                                       <div>
                                         <label className="text-sm font-medium">Total Value</label>
-                                        <p className="text-sm font-medium">₹{item.total_value?.toLocaleString() || 0}</p>
+                                        <p className="text-sm font-medium">{fmtMoney(item.total_value || 0)}</p>
                                       </div>
                                     </div>
                                     <div>
@@ -2650,12 +2679,12 @@ const Operations = () => {
                             <TableCell>
                               {item.cancelled_at ? format(new Date(item.cancelled_at), 'dd/MM/yyyy HH:mm') : '-'}
                             </TableCell>
-                            <TableCell>₹{item.total_amount?.toLocaleString()}</TableCell>
+                            <TableCell>{fmtMoney(item.total_amount || 0)}</TableCell>
                             <TableCell>
                               <div className="flex flex-wrap gap-1">
                                 {item.credit_reversed > 0 && (
                                   <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px]">
-                                    Credit ₹{item.credit_reversed.toLocaleString()}
+                                    Credit {fmtMoney(item.credit_reversed)}
                                   </Badge>
                                 )}
                                 {item.points_removed > 0 && (

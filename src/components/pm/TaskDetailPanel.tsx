@@ -41,6 +41,7 @@ function UserPickerField({ label, currentUser, onSave }: {
       const { data } = await supabase
         .from("profiles")
         .select("id, full_name")
+        .eq("is_active", true)
         .ilike("full_name", `%${query}%`)
         .limit(8);
       setResults(data || []);

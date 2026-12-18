@@ -5,6 +5,8 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Search, Gift, Tag, Percent, Clock, Sparkles, Package } from 'lucide-react';
 import { format } from 'date-fns';
+import { useNavigate } from 'react-router-dom';
+import { offerText, schemeTypeLabel, minOrderValue } from '@/lib/schemes/schemeText';
 
 interface Scheme {
   id: string;
@@ -19,14 +21,18 @@ interface Scheme {
   start_date: string | null;
   end_date: string | null;
   is_active: boolean | null;
+  applies_to?: string | null;
   product_name?: string;
   category_name?: string;
 }
 
 const PrimarySchemesView = () => {
+  const navigate = useNavigate();
   const [schemes, setSchemes] = useState<Scheme[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  /** Which side of the trade is being looked at. */
+  const [level, setLevel] = useState<'primary' | 'secondary'>('primary');
 
   useEffect(() => {
     loadSchemes();
@@ -35,12 +41,47 @@ const PrimarySchemesView = () => {
   const loadSchemes = async () => {
     try {
       const today = new Date().toISOString().split('T')[0];
-      const { data } = await supabase
+      const distributorId = localStorage.getItem('distributor_id');
+
+      const { data: all } = await supabase
         .from('product_schemes')
         .select('*')
         .eq('is_active', true)
-        .gte('end_date', today)
         .order('priority', { ascending: true });
+
+      /* The date window is applied here rather than in the query, because
+         `.gte('end_date', today)` drops every NULL and a scheme with no end
+         date never expires -- an evergreen offer was invisible. A missing
+         date means "open at that end" in both directions. */
+      const inWindow = (x: any) =>
+        (!x.end_date || x.end_date >= today) &&
+        (!x.start_date || x.start_date <= today);
+
+      /* A targeted scheme is only this distributor's if it names them.
+         The page used to list every active scheme in the company, so a
+         distributor saw -- and could quote -- offers meant for someone
+         else's territory. */
+      let data = (all ?? []).filter(inWindow);
+      if (data.length > 0) {
+        const targeted = data.filter((x: any) => x.applicability_type === 'targeted');
+        if (targeted.length > 0 && distributorId) {
+          const { data: rules } = await supabase
+            .from('scheme_applicability')
+            .select('scheme_id, applicability_level, entity_id')
+            .in('scheme_id', targeted.map((x: any) => x.id));
+          const mine = new Set(
+            ((rules as any[]) || [])
+              .filter((r) => r.applicability_level === 'distributor'
+                          && r.entity_id === distributorId)
+              .map((r) => r.scheme_id));
+          data = data.filter((x: any) =>
+            x.applicability_type !== 'targeted' || mine.has(x.id));
+        } else if (targeted.length > 0) {
+          // No distributor in context: show only the open ones rather than
+          // leaking the targeted list.
+          data = data.filter((x: any) => x.applicability_type !== 'targeted');
+        }
+      }
 
       if (data?.length) {
         // Get product names
@@ -92,19 +133,26 @@ const PrimarySchemesView = () => {
     return Math.ceil((new Date(endDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
   };
 
-  const getSchemeDetails = (s: Scheme) => {
-    if (s.scheme_type === 'discount') {
-      if (s.discount_percentage) return `${s.discount_percentage}% discount`;
-      if (s.discount_amount) return `₹${s.discount_amount} off`;
-    }
-    if (s.scheme_type === 'buy_get') return `Buy ${s.buy_quantity || 0} Get ${s.free_quantity || 0} Free`;
-    return s.scheme_type.replace('_', ' ');
-  };
+  /* Wording comes from the shared module so this screen says exactly what
+     Scheme Management says. The local version handled only 'discount' and
+     'buy_get' -- neither is a real scheme_type -- so every scheme fell through
+     to `.replace('_', ' ')`, which swaps only the FIRST underscore and printed
+     "buy x_get_y_free" to distributors. */
+  const getSchemeDetails = (s: Scheme) => offerText(s);
 
   const filtered = schemes.filter(s =>
     s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     s.description?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  ).filter((s) => {
+    const a = s.applies_to ?? 'both';
+    return a === 'both' || a === level;
+  });
+
+  const countFor = (lv: 'primary' | 'secondary') =>
+    schemes.filter((s) => {
+      const a = s.applies_to ?? 'both';
+      return a === 'both' || a === lv;
+    }).length;
 
   if (loading) {
     return (
@@ -116,14 +164,42 @@ const PrimarySchemesView = () => {
 
   return (
     <div className="space-y-6">
-      <div>
+      <div className="dms-page-header">
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
           <Sparkles className="w-6 h-6 text-purple-600" />
           Active Schemes
         </h1>
         <p className="text-sm text-muted-foreground mt-1">
-          {schemes.length} active schemes available for primary orders
+          {level === 'primary'
+            ? 'What you earn when you buy from the company'
+            : 'What your retailers earn when they buy from you'}
         </p>
+      </div>
+
+      {/* The two sides of the trade. A scheme set to "both" appears under
+          each, because it genuinely applies to each. */}
+      <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 max-w-md">
+        {([
+          { v: 'primary' as const, t: 'Primary' },
+          { v: 'secondary' as const, t: 'Secondary' },
+        ]).map((o) => (
+          <button
+            key={o.v}
+            type="button"
+            onClick={() => setLevel(o.v)}
+            className={
+              'rounded-md py-1.5 text-sm font-medium transition-colors ' +
+              (level === o.v
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground')
+            }
+          >
+            {o.t}
+            <span className="ml-1.5 text-xs text-muted-foreground tabular-nums">
+              {countFor(o.v)}
+            </span>
+          </button>
+        ))}
       </div>
 
       <div className="relative">
@@ -140,8 +216,23 @@ const PrimarySchemesView = () => {
         <Card>
           <CardContent className="p-8 text-center">
             <Tag className="w-12 h-12 text-muted-foreground mx-auto mb-3" />
-            <h3 className="font-medium mb-1">No Active Schemes</h3>
-            <p className="text-sm text-muted-foreground">Check back later for new promotional schemes.</p>
+            <h3 className="font-medium mb-1">
+              No {level} schemes running
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              {level === 'primary'
+                ? 'Nothing is listed on what you buy from the company right now.'
+                : 'Nothing is listed on what your retailers buy from you right now.'}
+            </p>
+            {/* This list is now everything that applies to this
+                distributor, so an empty list really does mean none are
+                running — either nothing is active, or what is active is
+                targeted at other distributors. */}
+            <p className="mt-2 text-xs text-muted-foreground max-w-md mx-auto">
+              This list shows every scheme that applies to you, so nothing is being
+              hidden. An offer you are expecting may have ended, or may be targeted at
+              other distributors — ask your company contact.
+            </p>
           </CardContent>
         </Card>
       ) : (
@@ -151,7 +242,9 @@ const PrimarySchemesView = () => {
             const isUrgent = daysLeft <= 3;
 
             return (
-              <Card key={scheme.id} className="overflow-hidden">
+              <Card key={scheme.id}
+                onClick={() => navigate(`/distributor-portal/schemes/${scheme.id}`)}
+                className="overflow-hidden cursor-pointer transition-colors hover:border-primary/50 hover:bg-muted/30">
                 <CardContent className="p-4">
                   <div className="flex gap-3">
                     <div className={`p-3 rounded-xl ${getSchemeColor(scheme.scheme_type)} flex-shrink-0`}>
@@ -159,7 +252,9 @@ const PrimarySchemesView = () => {
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-semibold text-foreground">{scheme.name}</h3>
+                        <h3 className="font-semibold text-foreground hover:text-primary">
+                          {scheme.name}
+                        </h3>
                         {scheme.end_date && (
                           <Badge variant={isUrgent ? "destructive" : "outline"} className="text-xs flex-shrink-0">
                             <Clock className="w-3 h-3 mr-1" />
@@ -176,9 +271,12 @@ const PrimarySchemesView = () => {
                         <Badge className={getSchemeColor(scheme.scheme_type)}>
                           {getSchemeDetails(scheme)}
                         </Badge>
-                        {scheme.min_order_value && (
+                        <Badge variant="secondary" className="text-xs">
+                          {schemeTypeLabel(scheme.scheme_type)}
+                        </Badge>
+                        {minOrderValue(scheme) !== null && (
                           <Badge variant="outline" className="text-xs">
-                            Min ₹{scheme.min_order_value.toLocaleString('en-IN')}
+                            Min ₹{minOrderValue(scheme)!.toLocaleString('en-IN')}
                           </Badge>
                         )}
                         {scheme.product_name && (

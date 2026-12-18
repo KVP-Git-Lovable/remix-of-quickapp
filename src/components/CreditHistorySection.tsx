@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { PaymentProofLink } from "@/components/payments/PaymentProofLink";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -338,16 +339,9 @@ export function CreditHistorySection({ retailerId }: Props) {
                                         <span className="text-muted-foreground uppercase">
                                           {c?.payment_method || "—"}
                                         </span>
-                                        {c?.payment_proof_url && (
-                                          <a
-                                            href={c.payment_proof_url}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="text-primary underline"
-                                          >
-                                            proof
-                                          </a>
-                                        )}
+                                        <PaymentProofLink path={c?.payment_proof_url}>
+                                          proof
+                                        </PaymentProofLink>
                                       </span>
                                       <span className="font-medium">
                                         {fmtINR(a.amount_applied)}
@@ -401,16 +395,7 @@ export function CreditHistorySection({ retailerId }: Props) {
                       {c.collected_by_name ? ` · by ${c.collected_by_name}` : ""}
                     </div>
                   </div>
-                  {c.payment_proof_url && (
-                    <a
-                      href={c.payment_proof_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-primary underline shrink-0"
-                    >
-                      Proof
-                    </a>
-                  )}
+                  <PaymentProofLink path={c.payment_proof_url} className="shrink-0" />
                 </div>
               ))}
             </div>

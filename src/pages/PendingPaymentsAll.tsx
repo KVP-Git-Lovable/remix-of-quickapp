@@ -4,14 +4,21 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
-import { Search, CreditCard, Loader2, MapPin } from "lucide-react";
+import { Search, CreditCard, Loader2, MapPin, Eye, IndianRupee } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { RetailerDetailModal } from "@/components/RetailerDetailModal";
+import { PaymentMarkingModal } from "@/components/PaymentMarkingModal";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useCurrency } from "@/contexts/CurrencyContext";
 
 interface PendingPaymentRetailer {
   id: string;
   name: string;
   beat_id: string;
+  /** The beat's real name. retailers.beat_name is denormalised and goes stale
+   *  when a beat is renamed -- 123 rows disagree with the beats table -- so it
+   *  is only the fallback, and the beats table is the source of truth. */
+  beat_label: string;
   address: string;
   pending_amount: number;
   last_order_date: string | null;
@@ -20,6 +27,7 @@ interface PendingPaymentRetailer {
 }
 
 export default function PendingPaymentsAll() {
+  const { format } = useCurrency();
   const { userProfile } = useAuth();
   const [retailers, setRetailers] = useState<PendingPaymentRetailer[]>([]);
   const [filteredRetailers, setFilteredRetailers] = useState<PendingPaymentRetailer[]>([]);
@@ -27,6 +35,7 @@ export default function PendingPaymentsAll() {
   const [isLoading, setIsLoading] = useState(true);
   const [selectedRetailer, setSelectedRetailer] = useState<any>(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
+  const [collectFrom, setCollectFrom] = useState<PendingPaymentRetailer | null>(null);
 
   useEffect(() => {
     if (userProfile?.id) {
@@ -41,7 +50,7 @@ export default function PendingPaymentsAll() {
       const filtered = retailers.filter(
         (r) =>
           r.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          r.beat_id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          r.beat_label.toLowerCase().includes(searchTerm.toLowerCase()) ||
           r.address.toLowerCase().includes(searchTerm.toLowerCase())
       );
       setFilteredRetailers(filtered);
@@ -53,7 +62,7 @@ export default function PendingPaymentsAll() {
       setIsLoading(true);
       const { data, error } = await supabase
         .from("retailers")
-        .select("id, name, beat_id, address, pending_amount, last_order_date, owner_id")
+        .select("id, name, beat_id, beat_name, address, pending_amount, last_order_date, owner_id")
         .or(`user_id.eq.${userProfile!.id},owner_id.eq.${userProfile!.id}`)
         .gt("pending_amount", 0)
         .order("pending_amount", { ascending: false });
@@ -78,8 +87,25 @@ export default function PendingPaymentsAll() {
           ownerNameMap[p.id] = p.full_name || p.username || p.id;
         });
       }
+      // Resolve each beat code to its current name once, for the whole page.
+      const beatCodes = Array.from(
+        new Set((data || []).map((r: any) => r.beat_id).filter(Boolean))
+      ) as string[];
+      let beatNames: Record<string, string> = {};
+      if (beatCodes.length > 0) {
+        const { data: bts } = await supabase
+          .from("beats")
+          .select("beat_id, beat_name")
+          .in("beat_id", beatCodes);
+        (bts || []).forEach((b: any) => {
+          if (b.beat_name) beatNames[b.beat_id] = b.beat_name;
+        });
+      }
+
       const enriched: PendingPaymentRetailer[] = (data || []).map((r: any) => ({
         ...r,
+        beat_label:
+          beatNames[r.beat_id] || (r.beat_name || "").trim() || "Unassigned",
         owner_id: r.owner_id || null,
         owner_name:
           r.owner_id && r.owner_id !== me ? ownerNameMap[r.owner_id] || null : null,
@@ -110,12 +136,17 @@ export default function PendingPaymentsAll() {
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 0,
-    }).format(amount);
+
+  /** Fold a collection back into the list without a round trip: drop the shop
+   *  once it is square, otherwise leave it with what is still owed. */
+  const applyCollection = (retailerId: string, newPending: number) => {
+    const next = (list: PendingPaymentRetailer[]) =>
+      list
+        .map((r) => (r.id === retailerId ? { ...r, pending_amount: newPending } : r))
+        .filter((r) => r.pending_amount > 0);
+    setRetailers(next);
+    setFilteredRetailers(next);
+    setCollectFrom(null);
   };
 
   const totalPending = retailers.reduce((sum, r) => sum + r.pending_amount, 0);
@@ -132,7 +163,7 @@ export default function PendingPaymentsAll() {
           </div>
           <div className="text-right">
             <p className="text-xs text-muted-foreground">Total Outstanding</p>
-            <p className="text-2xl font-bold text-destructive">{formatCurrency(totalPending)}</p>
+            <p className="text-2xl font-bold text-destructive">{format(totalPending)}</p>
           </div>
         </div>
 
@@ -189,7 +220,7 @@ export default function PendingPaymentsAll() {
                         <div className="text-right">
                           <p className="text-xs text-muted-foreground">Outstanding</p>
                           <p className="text-xl font-bold text-destructive">
-                            {formatCurrency(retailer.pending_amount)}
+                            {format(retailer.pending_amount)}
                           </p>
                         </div>
                       </div>
@@ -205,7 +236,7 @@ export default function PendingPaymentsAll() {
                         
                         <div>
                           <p className="text-xs text-muted-foreground">Beat</p>
-                          <p className="font-medium">{retailer.beat_id || "Unassigned"}</p>
+                          <p className="font-medium">{retailer.beat_label}</p>
                         </div>
                         
                         <div>
@@ -217,6 +248,30 @@ export default function PendingPaymentsAll() {
                           </p>
                         </div>
                       </div>
+
+                      {/* Both actions spelled out. Tapping the card already
+                          opened the overview, but nothing on screen said so,
+                          and there was no way at all to take the money from
+                          here -- which is the one thing this page is for. */}
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Button
+                          size="sm"
+                          className="gap-1.5"
+                          onClick={(e) => { e.stopPropagation(); setCollectFrom(retailer); }}
+                        >
+                          <IndianRupee className="h-4 w-4" />
+                          Collect payment
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5"
+                          onClick={(e) => { e.stopPropagation(); handleRetailerClick(retailer.id); }}
+                        >
+                          <Eye className="h-4 w-4" />
+                          Retailer overview
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 </CardContent>
@@ -225,6 +280,17 @@ export default function PendingPaymentsAll() {
           </div>
         )}
       </div>
+
+      {/* Collect straight from the list */}
+      {collectFrom && (
+        <PaymentMarkingModal
+          open={!!collectFrom}
+          onOpenChange={(v) => { if (!v) setCollectFrom(null); }}
+          retailerId={collectFrom.id}
+          currentPendingAmount={collectFrom.pending_amount}
+          onPaymentMarked={(newPending) => applyCollection(collectFrom.id, newPending)}
+        />
+      )}
 
       {/* Retailer Detail Modal */}
       {selectedRetailer && (

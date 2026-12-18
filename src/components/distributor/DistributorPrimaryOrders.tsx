@@ -1,16 +1,20 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { supabase } from '@/integrations/supabase/client';
-import { Card, CardContent } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { OnBehalfOrderReviewPanel, reviewChip } from './OnBehalfOrderReviewPanel';
 import { Badge } from '@/components/ui/badge';
-import { 
-  Package,
-  Calendar,
-  Truck,
-  Clock,
-  Eye,
-  CheckCircle,
-  XCircle
+import {
+  Package, Calendar, Truck, Clock, Eye, CheckCircle, XCircle,
+  Search, Filter, X, CalendarRange, ArrowUp, ArrowDown, ArrowUpDown,
+  ChevronLeft, ChevronRight as ChevronRightIcon, ChevronsLeft, ChevronsRight,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
@@ -29,6 +33,33 @@ import {
   TableRow,
 } from '@/components/ui/table';
 
+type SortCol = "date" | "number" | "status" | "value";
+
+/** One template for the header and every row, so columns cannot drift apart. */
+const GRID = [
+  "grid-cols-[minmax(0,1fr)_auto]",
+  "sm:grid-cols-[112px_minmax(0,1fr)_110px_112px]",
+  "md:grid-cols-[112px_minmax(0,1fr)_110px_96px_112px]",
+].join(" ");
+
+// Local parts, not toISOString: that shifts the boundary a day east of
+// Greenwich, the same bug the secondary list had.
+const isoDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const fyStart = (d: Date) => (d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1);
+const FY = fyStart(new Date());
+const fyName = (y: number) => `FY ${y}-${String(y + 1).slice(2)}`;
+
+const LIST_PERIODS: { key: string; label: string; months?: number; fy?: number }[] = [
+  { key: "1", label: "This month", months: 0 },
+  { key: "3", label: "Last 3 months", months: 2 },
+  { key: "6", label: "Last 6 months", months: 5 },
+  { key: "12", label: "Last 12 months", months: 11 },
+  { key: "fy0", label: `${fyName(FY)} (current)`, fy: FY },
+  { key: "fy1", label: fyName(FY - 1), fy: FY - 1 },
+  { key: "custom", label: "Custom range\u2026" },
+];
+
 interface PrimaryOrder {
   id: string;
   order_number: string;
@@ -46,6 +77,9 @@ interface PrimaryOrder {
   transporter_name: string | null;
   vehicle_number: string | null;
   created_at: string;
+  entry_source: string | null;
+  review_status: 'pending' | 'reviewed' | 'disputed' | null;
+  placed_on_behalf_by: string | null;
 }
 
 interface OrderItem {
@@ -61,27 +95,111 @@ interface OrderItem {
   line_total: number;
 }
 
+
+/**
+ * A column heading that sorts on click and, where one is given, carries its
+ * own filter behind the funnel. Matches the secondary list so the two tabs
+ * are read the same way.
+ */
+function PrimaryColHead({
+  label, col, sortCol, sortDir, onSort, active = false, children, className, align = "left",
+}: {
+  label: string;
+  col: SortCol;
+  sortCol: SortCol;
+  sortDir: "asc" | "desc";
+  onSort: (c: SortCol) => void;
+  active?: boolean;
+  children?: React.ReactNode;
+  className?: string;
+  align?: "left" | "right";
+}) {
+  const sorted = sortCol === col;
+  return (
+    <span className={cn("flex items-center gap-0.5 min-w-0", align === "right" && "justify-end", className)}>
+      <button
+        type="button"
+        onClick={() => onSort(col)}
+        title={`Sort by ${label.toLowerCase()}`}
+        className={cn(
+          "inline-flex items-center gap-1 rounded px-1 py-0.5 -mx-1 truncate",
+          "hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          sorted && "text-foreground",
+        )}
+      >
+        {label}
+        {sorted
+          ? (sortDir === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)
+          : <ArrowUpDown className="h-3 w-3 opacity-30" />}
+      </button>
+      {children && (
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              title={`Filter ${label.toLowerCase()}`}
+              className={cn(
+                "rounded p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                active ? "text-primary" : "opacity-40",
+              )}
+            >
+              <Filter className="h-3 w-3" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align={align === "right" ? "end" : "start"} className="w-52 p-3">
+            {children}
+          </PopoverContent>
+        </Popover>
+      )}
+    </span>
+  );
+}
+
 interface DistributorPrimaryOrdersProps {
   distributorId: string;
 }
 
 export const DistributorPrimaryOrders = ({ distributorId }: DistributorPrimaryOrdersProps) => {
+  const { format: fmtMoney } = useCurrency();
   const [orders, setOrders] = useState<PrimaryOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState<PrimaryOrder | null>(null);
+  const [placedByName, setPlacedByName] = useState<string | null>(null);
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
+  /** The list used to pull every order ever placed; it now follows a window,
+   *  so the heading counts the period rather than all history. */
+  const [period, setPeriod] = useState("12");
+  const [customFrom, setCustomFrom] = useState(() => isoDate(new Date(new Date().getFullYear(), 0, 1)));
+  const [customTo, setCustomTo] = useState(() => isoDate(new Date()));
+  const [search, setSearch] = useState("");
+  const [sortCol, setSortCol] = useState<SortCol>("date");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [colFilter, setColFilter] = useState({ status: "all", minValue: "" });
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(25);
 
-  useEffect(() => {
-    loadOrders();
-  }, [distributorId]);
+  const listWindow = useMemo(() => {
+    const chosen = LIST_PERIODS.find((x) => x.key === period);
+    if (period === "custom") return { from: customFrom, to: customTo };
+    if (chosen?.fy !== undefined) {
+      return { from: isoDate(new Date(chosen.fy, 3, 1)), to: isoDate(new Date(chosen.fy + 1, 2, 31)) };
+    }
+    const now = new Date();
+    return {
+      from: isoDate(new Date(now.getFullYear(), now.getMonth() - (chosen?.months ?? 11), 1)),
+      to: isoDate(now),
+    };
+  }, [period, customFrom, customTo]);
 
   const loadOrders = async () => {
     try {
       const { data, error } = await supabase
         .from('primary_orders')
-        .select('id, order_number, order_date, expected_delivery_date, actual_delivery_date, status, subtotal, discount_amount, tax_amount, total_amount, payment_terms, notes, dispatch_reference, transporter_name, vehicle_number, created_at')
+        .select('id, order_number, order_date, expected_delivery_date, actual_delivery_date, status, subtotal, discount_amount, tax_amount, total_amount, payment_terms, notes, dispatch_reference, transporter_name, vehicle_number, created_at, entry_source, review_status, placed_on_behalf_by')
         .eq('distributor_id', distributorId)
+        .gte('order_date', listWindow.from)
+        .lte('order_date', listWindow.to)
         .order('created_at', { ascending: false });
 
       if (error) throw error;
@@ -140,6 +258,12 @@ export const DistributorPrimaryOrders = ({ distributorId }: DistributorPrimaryOr
     return <Package className="w-4 h-4" />;
   };
 
+  // Above the loading early-return: a hook after it would never register on
+  // the first render, which left the list spinning forever.
+  useEffect(() => {
+    loadOrders();
+  }, [distributorId, listWindow.from, listWindow.to]);
+
   // Calculate summary stats
   const totalOrders = orders.length;
   const totalValue = orders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
@@ -153,89 +277,218 @@ export const DistributorPrimaryOrders = ({ distributorId }: DistributorPrimaryOr
     );
   }
 
+  // Search, per-column filters, then the chosen sort — the same shape the
+  // secondary list uses, so the two read alike.
+  const visible = (() => {
+    const q = search.trim().toLowerCase();
+    let rows = orders.filter((o) => {
+      if (q && !(o.order_number?.toLowerCase().includes(q) || o.status?.toLowerCase().includes(q))) return false;
+      if (colFilter.status !== "all" && o.status !== colFilter.status) return false;
+      if (colFilter.minValue && Number(o.total_amount ?? 0) < Number(colFilter.minValue)) return false;
+      return true;
+    });
+    const cmp: Record<SortCol, (a: PrimaryOrder, b: PrimaryOrder) => number> = {
+      date: (a, b) => (a.order_date ?? "").localeCompare(b.order_date ?? ""),
+      number: (a, b) => (a.order_number ?? "").localeCompare(b.order_number ?? ""),
+      status: (a, b) => (a.status ?? "").localeCompare(b.status ?? ""),
+      value: (a, b) => Number(a.total_amount ?? 0) - Number(b.total_amount ?? 0),
+    };
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...rows].sort((a, b) => cmp[sortCol](a, b) * dir);
+  })();
+
+  const pageCount = Math.max(1, Math.ceil(visible.length / perPage));
+  const safePage = Math.min(page, pageCount);
+  const paged = visible.slice((safePage - 1) * perPage, safePage * perPage);
+  const statuses = [...new Set(orders.map((o) => o.status).filter(Boolean))] as string[];
+
+  const sortOn = (col: SortCol) => {
+    if (sortCol === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    else { setSortCol(col); setSortDir(col === "number" || col === "status" ? "asc" : "desc"); }
+    setPage(1);
+  };
+  const setF = (patch: Partial<typeof colFilter>) => { setColFilter((c) => ({ ...c, ...patch })); setPage(1); };
+  const filtersOn = (colFilter.status !== "all" ? 1 : 0) + (colFilter.minValue ? 1 : 0);
+
   return (
     <div className="space-y-4">
-      {/* Summary Stats */}
-      <div className="grid grid-cols-3 gap-3">
-        <Card>
-          <CardContent className="p-3 text-center">
-            <p className="text-2xl font-bold text-foreground">{totalOrders}</p>
-            <p className="text-xs text-muted-foreground">Total Orders</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-3 text-center">
-            <p className="text-2xl font-bold text-foreground">₹{(totalValue / 1000).toFixed(0)}K</p>
-            <p className="text-xs text-muted-foreground">Total Value</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-3 text-center">
-            <p className="text-2xl font-bold text-yellow-600">{pendingOrders}</p>
-            <p className="text-xs text-muted-foreground">Pending</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Orders List */}
-      {orders.length === 0 ? (
-        <Card>
-          <CardContent className="py-8 text-center">
-            <Package className="w-12 h-12 mx-auto text-muted-foreground/50 mb-3" />
-            <p className="text-muted-foreground">No primary orders yet</p>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-3">
-          {orders.map((order) => (
-            <Card 
-              key={order.id}
-              className="hover:shadow-md transition-shadow"
-            >
-              <CardContent className="p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${getStatusColor(order.status)}`}>
-                      {getStatusIcon(order.status)}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-medium text-sm">{order.order_number}</h4>
-                        <Badge className={`${getStatusColor(order.status)} text-xs`}>
-                          {order.status.replace('_', ' ')}
-                        </Badge>
-                      </div>
-                      <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5">
-                        <span className="flex items-center gap-1">
-                          <Calendar className="w-3 h-3" />
-                          {format(new Date(order.order_date), 'dd MMM')}
-                        </span>
-                        {order.expected_delivery_date && (
-                          <span className="flex items-center gap-1">
-                            <Truck className="w-3 h-3" />
-                            ETA: {format(new Date(order.expected_delivery_date), 'dd MMM')}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <p className="font-semibold">₹{order.total_amount?.toLocaleString('en-IN')}</p>
-                    <Button 
-                      variant="ghost" 
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={() => handleViewOrder(order)}
-                    >
-                      <Eye className="w-4 h-4" />
-                    </Button>
-                  </div>
+      {/* The three tiles that stood here repeated the analytics block above,
+          which already reports orders, value and what is pending for the
+          same distributor. What the list needs is a way to be read. */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-sm flex items-center gap-2">
+              <Package className="h-4 w-4 text-muted-foreground" />
+              Primary Orders ({visible.length})
+            </CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={period} onValueChange={(v) => { setPeriod(v); setPage(1); }}>
+                <SelectTrigger className="h-8 w-[185px] text-xs">
+                  <CalendarRange className="h-3.5 w-3.5 mr-1.5 shrink-0 text-muted-foreground" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {LIST_PERIODS.map((x) => (
+                    <SelectItem key={x.key} value={x.key} className="text-xs">{x.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {period === "custom" && (
+                <div className="flex items-center gap-1.5">
+                  <Input type="date" value={customFrom} max={customTo} className="h-8 w-[140px] text-xs"
+                    onChange={(e) => e.target.value && setCustomFrom(e.target.value)} />
+                  <span className="text-xs text-muted-foreground">to</span>
+                  <Input type="date" value={customTo} min={customFrom} className="h-8 w-[140px] text-xs"
+                    onChange={(e) => e.target.value && setCustomTo(e.target.value)} />
                 </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      )}
+              )}
+              {filtersOn > 0 && (
+                <Button variant="ghost" size="sm" className="h-8 text-xs gap-1.5"
+                  onClick={() => setF({ status: "all", minValue: "" })}>
+                  <X className="h-3.5 w-3.5" /> Clear {filtersOn} filter{filtersOn === 1 ? "" : "s"}
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="relative mt-2">
+            <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input className="pl-8 h-9" placeholder="Search by order number or status..."
+              value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+          </div>
+        </CardHeader>
+
+        <CardContent className="pt-0">
+          <div className="rounded-lg border">
+            {/* Column headings carry their own sort and filter. */}
+            <div className={cn(
+              "grid items-center gap-x-3 px-2.5 py-1.5 bg-muted/60 border-b rounded-t-lg",
+              "text-[10px] font-semibold uppercase tracking-wider text-muted-foreground", GRID,
+            )}>
+              <PrimaryColHead label="Date" col="date" sortCol={sortCol} sortDir={sortDir} onSort={sortOn} className="hidden sm:flex" />
+              <PrimaryColHead label="Order" col="number" sortCol={sortCol} sortDir={sortDir} onSort={sortOn} />
+              <PrimaryColHead label="Status" col="status" sortCol={sortCol} sortDir={sortDir} onSort={sortOn}
+                active={colFilter.status !== "all"} className="hidden sm:flex">
+                <Select value={colFilter.status} onValueChange={(v) => setF({ status: v })}>
+                  <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">All statuses</SelectItem>
+                    {statuses.map((st) => (
+                      <SelectItem key={st} value={st} className="text-xs capitalize">{st}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </PrimaryColHead>
+              <span className="hidden md:block" />
+              <PrimaryColHead label="Value" col="value" sortCol={sortCol} sortDir={sortDir} onSort={sortOn}
+                active={!!colFilter.minValue} align="right">
+                <label className="block text-[11px] font-medium mb-1">At least</label>
+                <Input type="number" min={0} className="h-8 text-xs" placeholder="any"
+                  value={colFilter.minValue} onChange={(e) => setF({ minValue: e.target.value })} />
+              </PrimaryColHead>
+            </div>
+
+            {paged.length === 0 ? (
+              <div className="py-10 text-center">
+                <Package className="w-10 h-10 mx-auto text-muted-foreground/40 mb-2" />
+                <p className="text-sm text-muted-foreground">
+                  {orders.length === 0
+                    ? "No primary orders in this period"
+                    : "Nothing matches those filters"}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y">
+                {paged.map((order) => (
+                  <button
+                    key={order.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrder(order);
+                      loadOrderItems(order.id);
+                      setPlacedByName(null);
+                      if (order.placed_on_behalf_by) {
+                        supabase.from('profiles').select('full_name')
+                          .eq('id', order.placed_on_behalf_by).maybeSingle()
+                          .then(({ data }) => setPlacedByName((data as any)?.full_name ?? null));
+                      }
+                    }}
+                    className={cn(
+                      "grid items-center gap-x-3 w-full text-left px-2.5 py-2",
+                      "hover:bg-muted/60 transition-colors", GRID,
+                    )}
+                  >
+                    <span className="hidden sm:block text-sm tabular-nums">
+                      {order.order_date ? format(new Date(order.order_date), 'd MMM yyyy') : '—'}
+                    </span>
+                    <span className="text-sm font-medium truncate">
+                      {order.order_number}
+                      {order.entry_source === 'on_behalf' && (() => {
+                        const chip = reviewChip(order.review_status ?? null);
+                        return (
+                          <Badge
+                            variant={chip?.variant ?? 'secondary'}
+                            className="ml-1.5 align-middle text-[10px]"
+                            title={`Placed on behalf of the distributor · ${chip?.label ?? 'on behalf'}`}
+                          >
+                            On behalf{chip?.label === 'Disputed' ? ' · disputed' : ''}
+                          </Badge>
+                        );
+                      })()}
+                    </span>
+                    <span className="hidden sm:block">
+                      <Badge variant="outline" className={cn("text-[10px] capitalize", getStatusColor(order.status))}>
+                        {order.status}
+                      </Badge>
+                    </span>
+                    <span className="hidden md:block text-xs text-muted-foreground tabular-nums">
+                      {order.expected_delivery_date
+                        ? format(new Date(order.expected_delivery_date), 'd MMM')
+                        : ''}
+                    </span>
+                    <span className="text-sm font-semibold tabular-nums text-right">
+                      {fmtMoney(order.total_amount)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 border-t px-2.5 py-2">
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {visible.length === 0 ? "No orders" : (
+                  <>Orders {(safePage - 1) * perPage + 1}&ndash;
+                  {Math.min(safePage * perPage, visible.length)} of {visible.length}</>
+                )}
+              </span>
+              <Select value={String(perPage)} onValueChange={(v) => { setPerPage(Number(v)); setPage(1); }}>
+                <SelectTrigger className="h-7 w-[112px] text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {[10, 25, 50, 100].map((n) => (
+                    <SelectItem key={n} value={String(n)} className="text-xs">{n} / page</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <div className="ml-auto flex items-center gap-1">
+                <Button variant="outline" size="sm" className="h-7 px-2" disabled={safePage <= 1} onClick={() => setPage(1)}>
+                  <ChevronsLeft className="h-3.5 w-3.5" />
+                </Button>
+                <Button variant="outline" size="sm" className="h-7 px-2" disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </Button>
+                <span className="text-xs tabular-nums px-1.5">{safePage} / {pageCount}</span>
+                <Button variant="outline" size="sm" className="h-7 px-2" disabled={safePage >= pageCount} onClick={() => setPage(safePage + 1)}>
+                  <ChevronRightIcon className="h-3.5 w-3.5" />
+                </Button>
+                <Button variant="outline" size="sm" className="h-7 px-2" disabled={safePage >= pageCount} onClick={() => setPage(pageCount)}>
+                  <ChevronsRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
 
       {/* Order Detail Dialog */}
       <Dialog open={!!selectedOrder} onOpenChange={() => setSelectedOrder(null)}>
@@ -249,6 +502,16 @@ export const DistributorPrimaryOrders = ({ distributorId }: DistributorPrimaryOr
 
           {selectedOrder && (
             <div className="space-y-4">
+              {selectedOrder.entry_source === 'on_behalf' && (
+                <OnBehalfOrderReviewPanel
+                  orderId={selectedOrder.id}
+                  reviewStatus={selectedOrder.review_status ?? null}
+                  placedByName={placedByName}
+                  viewerSide="staff"
+                  onChanged={loadOrders}
+                />
+              )}
+
               {/* Order Info */}
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div>
@@ -308,10 +571,10 @@ export const DistributorPrimaryOrders = ({ distributorId }: DistributorPrimaryOr
                               {item.quantity} {item.unit}
                             </TableCell>
                             <TableCell className="text-sm text-right">
-                              ₹{item.unit_price?.toLocaleString('en-IN')}
+                              {fmtMoney(item.unit_price)}
                             </TableCell>
                             <TableCell className="text-sm text-right font-medium">
-                              ₹{item.line_total?.toLocaleString('en-IN')}
+                              {fmtMoney(item.line_total)}
                             </TableCell>
                           </TableRow>
                         ))}
@@ -326,17 +589,17 @@ export const DistributorPrimaryOrders = ({ distributorId }: DistributorPrimaryOr
                 <div className="w-48 space-y-1 text-sm">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Subtotal</span>
-                    <span>₹{selectedOrder.subtotal?.toLocaleString('en-IN')}</span>
+                    <span>{fmtMoney(selectedOrder.subtotal)}</span>
                   </div>
                   {selectedOrder.discount_amount > 0 && (
                     <div className="flex justify-between text-green-600">
                       <span>Discount</span>
-                      <span>-₹{selectedOrder.discount_amount?.toLocaleString('en-IN')}</span>
+                      <span>-{fmtMoney(selectedOrder.discount_amount)}</span>
                     </div>
                   )}
                   <div className="flex justify-between font-semibold pt-1 border-t">
                     <span>Total</span>
-                    <span>₹{selectedOrder.total_amount?.toLocaleString('en-IN')}</span>
+                    <span>{fmtMoney(selectedOrder.total_amount)}</span>
                   </div>
                 </div>
               </div>

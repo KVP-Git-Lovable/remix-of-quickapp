@@ -44,7 +44,7 @@ export default function PackingListDetail() {
 
   if (loading || !pl) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     );
@@ -62,8 +62,8 @@ export default function PackingListDetail() {
   };
 
   return (
-    <div className="min-h-screen bg-background pb-4">
-      <div className="bg-card border-b sticky top-0 z-20">
+    <div className="pb-4">
+      <div className="dms-page-header bg-card border-b sticky top-0 z-20">
         <div className="flex items-center justify-between p-4">
           <div className="flex items-center gap-3">
             <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>

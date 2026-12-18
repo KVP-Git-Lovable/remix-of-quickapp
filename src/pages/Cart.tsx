@@ -10,6 +10,7 @@ import { toast } from "@/hooks/use-toast";
 import { CartItemDetail } from "@/components/CartItemDetail";
 import { CameraCapture } from "@/components/CameraCapture";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
@@ -27,13 +28,16 @@ import { visitStatusCache } from "@/lib/visitStatusCache";
 import { addOrderToSnapshot } from "@/lib/myVisitsSnapshot";
 import { syncOrdersToVanStock, getTodayDateString } from "@/utils/vanStockSync";
 import { calculateLocalVanStockUpdate } from "@/utils/localVanStockSync";
-import { getLocalTodayDate } from "@/utils/dateUtils";
+import { getLocalTodayDate, toLocalISODate } from "@/utils/dateUtils";
 import { getOnBehalfContext, clearOnBehalfContext } from "@/lib/onBehalfContext";
 import { getOutOfBeatContext, clearOutOfBeatContext } from "@/lib/outOfBeatContext";
 import { useTodaysBeatIds } from "@/hooks/useTodaysBeatIds";
 import { isSlowConnection } from "@/utils/internetSpeedCheck";
 import { useOfflineSchemes } from "@/hooks/useOfflineSchemes";
 import { useAppliedSchemes } from "@/hooks/useAppliedSchemes";
+import { useEligibleOrderSchemes } from "@/hooks/useEligibleOrderSchemes";
+import { useAutomaticOrderSchemes } from "@/hooks/useAutomaticOrderSchemes";
+import { useSchemeFreeRates } from "@/hooks/useSchemeFreeRates";
 import { calculateOrderWithSchemes, SchemeItem, formatSchemeDetailsForInvoice, ItemSchemeDetail } from "@/utils/schemeEngine";
 import { markVisitDataChanged } from "@/lib/visitChangeMarker";
 import { useD1Delivery } from "@/hooks/useD1Delivery";
@@ -41,12 +45,16 @@ import { useOrderBasedDelivery } from "@/hooks/useOrderBasedDelivery";
 import { useVanSales } from "@/hooks/useVanSales";
 import { useOrderEditPolicy } from "@/hooks/useOrderEditPolicy";
 import { shouldGenerateInvoiceAtCart, getOrderConfirmationMessage } from "@/utils/invoiceGenerationUtils";
-import { computeLineTax, sumLineTaxes } from "@/utils/taxCalc";
+import { computeLineTax, sumLineTaxes, roundHalfUp } from "@/utils/taxCalc";
+import { resolveTaxJurisdiction, type TaxJurisdiction } from "@/utils/taxJurisdiction";
+import { useCurrency } from "@/contexts/CurrencyContext";
+import { useOrderCurrency } from "@/hooks/useOrderCurrency";
 
 interface CartItem {
   id: string;
   name: string;
   category: string;
+  category_id?: string | null;
   rate: number;
   unit: string;
   base_unit?: string;
@@ -106,18 +114,6 @@ const getDisplayRate = (item: CartItem) => {
   return Number(item.rate) || 0;
 };
 
-// Currency formatter - exact with 2 decimals for item-level values
-const formatExact = (value: number) => {
-  const num = Number(value) || 0;
-  return num.toFixed(2);
-};
-
-// Currency formatter - rounded to whole number for final totals only
-const formatRounded = (value: number) => {
-  const num = Number(value) || 0;
-  const rounded = Math.round(num);
-  return rounded.toLocaleString('en-IN');
-};
 export const Cart = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -129,6 +125,10 @@ export const Cart = () => {
   const isEditMode = !!editOrderId;
   const source = searchParams.get("source") || '';
   const isAdminEdit = source === 'admin' && isEditMode;
+  // Order money is shown in the TRANSACTION currency and never converted.
+  const { currency: txnCurrency, format: fmtMoney } = useOrderCurrency(
+    retailerId && retailerId !== '.' && retailerId.length > 1 ? retailerId : null
+  );
   const { isPaymentProofMandatory } = usePaymentProofMandatory();
   const connectivityStatus = useConnectivity();
   const { isEnabled: isD1DeliveryEnabled } = useD1Delivery();
@@ -208,6 +208,18 @@ export const Cart = () => {
 
   // Fix retailerId validation - don't use "." as a valid retailerId  
   const validRetailerId = retailerId && retailerId !== '.' && retailerId.length > 1 ? retailerId : null;
+
+  // Same state means CGST + SGST, different states mean IGST on the whole
+  // rate. Resolved from who the bill goes out in the name of against the
+  // shop's own state, and re-resolved whenever the shop changes.
+  const [taxJurisdiction, setTaxJurisdiction] = React.useState<TaxJurisdiction>({
+    isInterState: false, unconfirmed: true, sellerState: null, buyerState: null,
+  });
+  React.useEffect(() => {
+    let live = true;
+    resolveTaxJurisdiction(validRetailerId).then(j => { if (live) setTaxJurisdiction(j); });
+    return () => { live = false; };
+  }, [validRetailerId]);
   const validVisitId = visitId && visitId.length > 1 ? visitId : null;
 
   // Out-of-beat flags shipped with the order payload (server re-validates + credits per policy)
@@ -262,6 +274,18 @@ export const Cart = () => {
   const [userId, setUserId] = React.useState<string | null>(null);
   const [loggedInUserName, setLoggedInUserName] = React.useState<string>("User");
   const [visitDate, setVisitDate] = React.useState<string | null>(null);
+
+  // Second guard using the visit's real planned_date (fetched async for UUID
+  // visit ids the offline-id regex above can't decode): a backdate context
+  // left over from working a past day must never stamp an order taken on a
+  // visit that belongs to a different day.
+  React.useEffect(() => {
+    if (!visitDate || !backdateCtx) return;
+    if (backdateCtx.date !== visitDate) {
+      try { sessionStorage.removeItem('backdated_order_context'); } catch {}
+      setBackdateCtx(null);
+    }
+  }, [visitDate, backdateCtx]);
   const [selectedItem, setSelectedItem] = React.useState<CartItem | null>(null);
   const [showItemDetail, setShowItemDetail] = React.useState(false);
   const [pendingAmountFromPrevious, setPendingAmountFromPrevious] = React.useState<number>(0);
@@ -275,6 +299,9 @@ export const Cart = () => {
     visit_id?: string | null;
     retailer_id?: string | null;
     total_amount?: number | null;
+    order_date?: string | null;
+    is_backdated?: boolean | null;
+    backdate_reason?: string | null;
   } | null>(null);
   const [editInvoiceNumber, setEditInvoiceNumber] = React.useState<string | null>(null);
 
@@ -301,7 +328,7 @@ export const Cart = () => {
         // Fetch original order
         const { data: order, error: orderErr } = await supabase
           .from('orders')
-          .select('id, status, invoice_generated_at, dispatched_at, user_id, visit_id, retailer_id, total_amount, credit_pending_amount, invoice_number')
+          .select('id, status, invoice_generated_at, dispatched_at, user_id, visit_id, retailer_id, total_amount, credit_pending_amount, invoice_number, order_date, is_backdated, backdate_reason')
           .eq('id', editOrderId)
           .maybeSingle();
         if (orderErr || !order) {
@@ -348,6 +375,15 @@ export const Cart = () => {
         setEditOriginalOrder(order as any);
         setEditInvoiceNumber((order as any)?.invoice_number || null);
 
+        // Carry the original order's backdated date forward into the edit session —
+        // otherwise getEffectiveOrderDate() falls back to today and the replacement
+        // order silently loses the backdated order_date.
+        const origOrderDate = (order as any)?.order_date as string | null;
+        if ((order as any)?.is_backdated && origOrderDate && origOrderDate < getLocalTodayDate()) {
+          setBackdateCtx({ date: origOrderDate, requireReason: false });
+          setBackdateReason((order as any)?.backdate_reason || '');
+        }
+
         // Seed cart from order_items (only if edit cart not yet seeded)
         const editKey = `order_cart:edit:${editOrderId}`;
         const existing = localStorage.getItem(editKey);
@@ -355,7 +391,7 @@ export const Cart = () => {
         if (isEmpty) {
           const { data: items } = await supabase
             .from('order_items')
-            .select('id, product_id, variant_id, product_name, category, rate, unit, quantity, total, hsn_code, uom_id, uom_code, conversion_to_base, original_rate, discount_amount, is_price_edited')
+            .select('id, product_id, variant_id, product_name, category, rate, unit, quantity, total, hsn_code, uom_id, uom_code, conversion_to_base, original_rate, discount_amount, is_price_edited, products:product_id(category_id)')
             .eq('order_id', editOrderId);
           const seeded: CartItem[] = (items || []).map((it: any) => {
             const cartId = it.variant_id
@@ -365,6 +401,7 @@ export const Cart = () => {
               id: cartId,
               name: it.product_name,
               category: it.category || '',
+              category_id: it.products?.category_id ?? null,
               rate: Number(it.rate) || 0,
               unit: it.unit || 'pcs',
               quantity: Number(it.quantity) || 0,
@@ -393,8 +430,8 @@ export const Cart = () => {
   }, [isEditMode, editOrderId]);
   
   // Use scheme engine for calculations
-  const { schemes, loading: schemesLoading } = useOfflineSchemes();
-  const { appliedSchemeIds, manualSelections, clearSchemes } = useAppliedSchemes(validVisitId || '', validRetailerId || '');
+  const { schemes, loading: schemesLoading } = useEligibleOrderSchemes(validRetailerId || '', editOrderId);
+  const resolveFreeRate = useSchemeFreeRates(schemes);
 
   // Reload cart items when storage key changes, on mount, or when storage updates
   React.useEffect(() => {
@@ -434,7 +471,30 @@ export const Cart = () => {
 
   // New payment flow state
   const [paymentType, setPaymentType] = React.useState<"" | "full" | "partial" | "credit">("");
-  const [paymentMethod, setPaymentMethod] = React.useState<"" | "cash" | "cheque" | "upi" | "neft">("");
+  // A payment can arrive in more than one mode at once (1000 by UPI, 200 in
+  // cash). The modes are a set; each carries its own amount once there are two.
+  type PayMode = "cash" | "cheque" | "upi" | "neft";
+  const [paymentMethods, setPaymentMethods] = React.useState<PayMode[]>([]);
+  const [legAmounts, setLegAmounts] = React.useState<Record<string, string>>({});
+  const isSplitPayment = paymentMethods.length > 1;
+  /** The primary mode. Everything that can only mean one thing -- the order
+   *  header's single column, the UPI reference field -- still reads this. */
+  const paymentMethod: "" | PayMode = paymentMethods[0] ?? "";
+  const setPaymentMethod = (m: PayMode | "") =>
+    setPaymentMethods(m ? [m] : []);
+
+  const togglePaymentMethod = (m: PayMode) => {
+    setPaymentMethods(prev => {
+      if (!prev.includes(m)) return [...prev, m];
+      // The last mode stays: no mode at all is never what was meant.
+      if (prev.length === 1) return prev;
+      setLegAmounts(a => { const { [m]: _drop, ...rest } = a; return rest; });
+      return prev.filter(x => x !== m);
+    });
+  };
+
+  const legTotal = paymentMethods.reduce(
+    (sum, m) => sum + (parseFloat(legAmounts[m] ?? "") || 0), 0);
   const [partialAmount, setPartialAmount] = React.useState<string>("");
   const [chequePhotoUrl, setChequePhotoUrl] = React.useState<string>("");
   const [upiPhotoUrl, setUpiPhotoUrl] = React.useState<string>("");
@@ -483,10 +543,10 @@ export const Cart = () => {
   }, [validRetailerId, isEditMode, editOriginalOrder]);
 
   // Calculate order totals using scheme engine
-  const orderCalculation = React.useMemo(() => {
+  const orderSchemeItems = React.useMemo(() => {
     const schemeItems: SchemeItem[] = cartItems.map(item => {
-      const { qty: displayQuantity } = getDisplayQuantityAndUnit(item);
-      const isKgDisplayUnit = (item.display_unit || item.unit || '').toLowerCase() === 'kg';
+      const { qty: displayQuantity, unit: displayUnit } = getDisplayQuantityAndUnit(item);
+      const isKgDisplayUnit = (displayUnit || '').toLowerCase() === 'kg';
       const displayRate = isKgDisplayUnit && item.unit?.toLowerCase() === 'grams'
         ? getDisplayRate(item) * 1000
         : getDisplayRate(item);
@@ -497,12 +557,16 @@ export const Cart = () => {
         variant_id: item.id.includes('_variant_') ? item.id.split('_variant_')[1] : undefined,
         quantity: displayQuantity,
         rate: displayRate,
-        name: item.name
+        name: item.name,
+        category_id: item.category_id ?? null,
+        unit: displayUnit
       };
     });
-    
-    return calculateOrderWithSchemes(schemeItems, schemes, appliedSchemeIds, manualSelections);
-  }, [cartItems, schemes, appliedSchemeIds, manualSelections]);
+
+    return schemeItems;
+  }, [cartItems]);
+  const { appliedSchemeIds, selectedSchemeIds, manualSelections, clearSchemes } = useAutomaticOrderSchemes(validVisitId || '', validRetailerId || '', orderSchemeItems, schemes, resolveFreeRate, !schemesLoading);
+  const orderCalculation = React.useMemo(() => calculateOrderWithSchemes(orderSchemeItems, schemes, selectedSchemeIds, manualSelections), [orderSchemeItems, schemes, selectedSchemeIds, manualSelections]);
 
   const computeItemSubtotal = (item: AnyCartItem) => {
     try {
@@ -525,7 +589,17 @@ export const Cart = () => {
       if (!item) return 0;
       const subtotal = computeItemSubtotal(item);
       const discount = computeItemDiscount(item);
-      return Math.max(0, subtotal - discount);
+      // Rounded to the paise here, once, because this is the number every
+      // downstream consumer (order_items.total in storage, the tax basis,
+      // the order subtotal) is built from. Without this, quantity × rate
+      // stays a raw float (e.g. 0.2 × 342.86 = 68.572000000000003) that the
+      // DB's numeric(_,2) column quietly rounds to 68.57 on its own when the
+      // LINE is stored — but the order-level total was being summed from the
+      // unrounded 68.572, so it drifted a few paise from what the line items
+      // themselves actually add up to. A ₹404.50 order landed on 404.4988…
+      // and rounded DOWN to ₹404 instead of the correct ₹405 — right answer
+      // to the wrong number.
+      return roundHalfUp(Math.max(0, subtotal - discount));
     } catch (error) {
       console.error('Error computing total:', error);
       return 0;
@@ -710,9 +784,14 @@ export const Cart = () => {
   };
   const getAmountAfterDiscount = () => {
     try {
-      const subtotal = getSubtotal();
-      const discount = getDiscount();
-      return Math.max(0, subtotal - discount);
+      // Built from the SAME rounded per-line numbers lineTaxes (the tax
+      // basis) uses — not a separate subtotal-minus-discount computed from
+      // raw, unrounded getSubtotal()/getDiscount(). Two independently-drifting
+      // aggregates were the actual bug: this and the tax total could each be
+      // off by a paise or two in different directions, and by the time they
+      // were added and rounded to the final whole-rupee total, that was
+      // enough to tip a genuine ₹404.50 down to ₹404 instead of up to ₹405.
+      return cartItems.reduce((sum, item) => sum + computeItemTotal(item), 0);
     } catch (error) {
       console.error('Error computing amount after discount:', error);
       return 0;
@@ -724,9 +803,42 @@ export const Cart = () => {
     return cartItems.map(it => computeLineTax({
       taxableAmount: computeItemTotal(it),
       gstPercentage: (it as any).gst_percentage,
+      isInterState: taxJurisdiction.isInterState,
     }));
-  }, [cartItems, orderCalculation.itemDiscounts]);
+  }, [cartItems, orderCalculation.itemDiscounts, taxJurisdiction.isInterState]);
   const taxTotals = React.useMemo(() => sumLineTaxes(lineTaxes), [lineTaxes]);
+
+  // Read-only enrichment for the pre-submit Invoice Preview dialog. Built entirely
+  // from the same Cart-level numbers already computed above (orderCalculation,
+  // lineTaxes, computeItemTotal/computeItemDiscount) — the invoice preview should
+  // only ever display these, never derive its own rate/discount/tax math.
+  const previewInvoiceItems = React.useMemo(() => {
+    return cartItems.map((item, idx) => {
+      const { qty: displayQuantity, unit: displayUnit } = getDisplayQuantityAndUnit(item);
+      const catalogRate = getDisplayRate(item);
+      const itemDiscount = computeItemDiscount(item);
+      const itemTotal = computeItemTotal(item);
+      const lt = lineTaxes[idx];
+      const discountPerUnit = displayQuantity > 0 ? itemDiscount / displayQuantity : 0;
+      return {
+        ...item,
+        display_quantity: displayQuantity,
+        display_unit: displayUnit,
+        rate: catalogRate - discountPerUnit,
+        original_rate: catalogRate,
+        discount_amount: itemDiscount,
+        total: itemTotal,
+        taxable_amount: itemTotal,
+        tax_rate_snapshot: lt?.taxRate ?? 0,
+        cgst_rate: (lt?.taxRate ?? 0) / 2,
+        sgst_rate: (lt?.taxRate ?? 0) / 2,
+        cgst_amount: lt?.cgst ?? 0,
+        sgst_amount: lt?.sgst ?? 0,
+        igst_amount: lt?.igst ?? 0,
+        cess_amount: lt?.cess ?? 0,
+      };
+    });
+  }, [cartItems, lineTaxes, orderCalculation.itemDiscounts]);
 
   const getCGST = () => taxTotals.cgst;
   const getSGST = () => taxTotals.sgst;
@@ -738,6 +850,19 @@ export const Cart = () => {
       return 0;
     }
   };
+
+  /* What a split has to add up to, worked out in the form rather than only at
+     submit. The check existed, but it threw AFTER the order was built, so a
+     rep could type 500 cash + 1000 UPI against a 500 partial payment and see
+     nothing wrong until the very end. Money needs to be seen to balance while
+     it is being entered. Mirrors atOrderAmountPaid: a Full payment also
+     clears what was already pending. */
+  const collectingNow =
+    paymentType === 'full' ? (pendingAmountFromPrevious + getFinalTotal()) :
+    paymentType === 'partial' ? Math.max(0, parseFloat(partialAmount) || 0) : 0;
+  const splitGap = isSplitPayment ? Number((legTotal - collectingNow).toFixed(2)) : 0;
+  const splitBalances = !isSplitPayment || (collectingNow > 0 && Math.abs(splitGap) <= 0.01
+    && paymentMethods.filter(m => (parseFloat(legAmounts[m] ?? "") || 0) > 0).length >= 2);
 
   // Fetch any missing gst_percentages for current cart items in one query.
   // Returns a new array with gst_percentage filled where it can be resolved.
@@ -774,17 +899,20 @@ export const Cart = () => {
   };
 
 
-  // Check if the visit date allows order submission
+  // Check if the visit date allows order submission. A past-date visit is
+  // submittable when it matches the validated backdate context (repeat orders
+  // on a backdated day reuse the visit created by the first order).
   const canSubmitOrder = () => {
     if (!visitDate) return true; // Allow if no visit date (backwards compatibility)
     const today = getLocalTodayDate(); // Get today's date in YYYY-MM-DD format (local timezone)
+    if (backdateCtx?.date === visitDate) return true;
     console.log('Visit date:', visitDate, 'Today:', today, 'Can submit:', visitDate === today);
     return visitDate === today;
   };
   const getSubmitButtonText = () => {
     if (!visitDate) return "Submit Order";
     const today = getLocalTodayDate();
-    if (visitDate === today) return "Submit Order";
+    if (visitDate === today || backdateCtx?.date === visitDate) return "Submit Order";
     return `Order will be placed on ${new Date(visitDate).toLocaleDateString()}`;
   };
   const handleCameraCapture = async (blob: Blob) => {
@@ -866,6 +994,10 @@ export const Cart = () => {
       cartItemsCount: cartItems.length
     });
     if (isSubmitting) return;
+    // Set synchronously, before any async validation work below, so a rapid
+    // second tap can't slip past this guard (or the button's disabled state,
+    // which reads the same flag) while the first tap is still validating.
+    setIsSubmitting(true);
 
     if (isBackdated && backdateCtx?.requireReason && !backdateReason.trim()) {
       toast({
@@ -873,6 +1005,7 @@ export const Cart = () => {
         description: 'Please enter a reason for this backdated order.',
         variant: 'destructive',
       });
+      setIsSubmitting(false);
       return;
     }
 
@@ -882,16 +1015,18 @@ export const Cart = () => {
         description: 'Please enter a reason for editing this order.',
         variant: 'destructive',
       });
+      setIsSubmitting(false);
       return;
     }
 
-    
+
     if (cartItems.length === 0) {
       toast({
         title: "Empty Cart",
         description: "Please add items to cart before submitting",
         variant: "destructive"
       });
+      setIsSubmitting(false);
       return;
     }
 
@@ -902,6 +1037,7 @@ export const Cart = () => {
         description: "Please select Full Payment, Partial Payment, or Full Credit",
         variant: "destructive"
       });
+      setIsSubmitting(false);
       return;
     }
     if ((paymentType === "full" || paymentType === "partial") && !paymentMethod) {
@@ -910,6 +1046,7 @@ export const Cart = () => {
         description: "Please select a payment method",
         variant: "destructive"
       });
+      setIsSubmitting(false);
       return;
     }
     if (paymentType === "partial" && (!partialAmount || parseFloat(partialAmount) <= 0)) {
@@ -918,6 +1055,7 @@ export const Cart = () => {
         description: "Please enter a valid partial payment amount",
         variant: "destructive"
       });
+      setIsSubmitting(false);
       return;
     }
     // Check payment proof ONLY when clearly online - SKIP entirely when offline
@@ -937,31 +1075,34 @@ export const Cart = () => {
     // ONLY validate payment proofs when definitely online AND payment proof is mandatory
     if (isPaymentProofMandatory && isDefinitelyOnline) {
       console.log('✅ [Cart] Running payment proof validation (ONLINE MODE)');
-      if (paymentMethod === "cheque" && !chequePhotoUrl) {
+      if (paymentMethods.includes("cheque") && !chequePhotoUrl) {
         console.log('❌ [Cart] Blocking: cheque photo required');
         toast({
           title: "Cheque Photo Required",
           description: "Please capture cheque photo",
           variant: "destructive"
         });
+        setIsSubmitting(false);
         return;
       }
-      if (paymentMethod === "upi" && !upiPhotoUrl) {
+      if (paymentMethods.includes("upi") && !upiPhotoUrl) {
         console.log('❌ [Cart] Blocking: UPI photo required');
         toast({
           title: "Payment Confirmation Required",
           description: "Please capture payment confirmation photo",
           variant: "destructive"
         });
+        setIsSubmitting(false);
         return;
       }
-      if (paymentMethod === "neft" && !neftPhotoUrl) {
+      if (paymentMethods.includes("neft") && !neftPhotoUrl) {
         console.log('❌ [Cart] Blocking: NEFT photo required');
         toast({
           title: "NEFT Confirmation Required",
           description: "Please capture NEFT confirmation photo",
           variant: "destructive"
         });
+        setIsSubmitting(false);
         return;
       }
       console.log('✅ [Cart] Payment proof validation passed');
@@ -976,9 +1117,9 @@ export const Cart = () => {
         description: `This order will be submitted on ${new Date(visitDate!).toLocaleDateString()}. Items will remain in your cart until then.`,
         variant: "default"
       });
+      setIsSubmitting(false);
       return; // This prevents any further execution
     }
-    setIsSubmitting(true);
 
     try {
       // Get current user - use getSession() for offline support (reads from localStorage cache)
@@ -1004,6 +1145,7 @@ export const Cart = () => {
       const submissionLineTaxes = enrichedItems.map(it => computeLineTax({
         taxableAmount: computeItemTotal(it),
         gstPercentage: (it as any).gst_percentage,
+        isInterState: taxJurisdiction.isInterState,
       }));
       const submissionTaxTotals = sumLineTaxes(submissionLineTaxes);
 
@@ -1036,14 +1178,17 @@ export const Cart = () => {
         previousPendingCleared = 0;
         orderPaymentMethod = "credit";
       } else if (paymentType === "full") {
-        // Full payment - routed through FIFO post-insert. Order row starts unpaid;
-        // apply_retailer_payment_fifo will clear oldest pending first (incl. this order).
+        // Full payment = collect (previous_pending + new_order_total) in one go.
+        // The collection amount is set to totalDue below (atOrderAmountPaid), so
+        // apply_retailer_payment_fifo will settle every open pending order + this
+        // new one. previous_pending_cleared records the portion that went to
+        // older invoices.
         isCreditOrder = true;
-        newTotalPending = Math.max(0, totalDue - totalAmount);
-        previousPendingCleared = 0;
+        newTotalPending = 0;
+        previousPendingCleared = pendingAmountFromPrevious;
         creditPaid = 0;
         creditPending = totalAmount;
-        orderPaymentMethod = paymentMethod;
+        orderPaymentMethod = isSplitPayment ? "split" : paymentMethod;
         paymentProofUrl = paymentMethod === "cheque" ? chequePhotoUrl : paymentMethod === "upi" ? upiPhotoUrl : paymentMethod === "neft" ? neftPhotoUrl : "";
       } else if (paymentType === "partial") {
         // Partial payment - routed through FIFO post-insert. Order row carries its
@@ -1054,7 +1199,7 @@ export const Cart = () => {
         creditPaid = 0;
         creditPending = totalAmount;
         newTotalPending = Math.max(0, totalDue - paidAmount);
-        orderPaymentMethod = paymentMethod;
+        orderPaymentMethod = isSplitPayment ? "split" : paymentMethod;
         paymentProofUrl = paymentMethod === "cheque" ? chequePhotoUrl : paymentMethod === "upi" ? upiPhotoUrl : paymentMethod === "neft" ? neftPhotoUrl : "";
       }
 
@@ -1161,9 +1306,17 @@ export const Cart = () => {
       // This key is unique per order attempt and will be checked before insertion
       const idempotencyKey = `${currentUserId}_${validRetailerId}_${getLocalTodayDate()}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
       
+      // EDIT MODE: the replacement order must stay credited to whoever the
+      // original order belonged to, not to whoever is performing the edit —
+      // otherwise an edit done by a manager/other user silently reassigns the
+      // order away from the original salesperson (it vanishes from their visit
+      // card, reports, and gamification, and reappears under the editor's).
+      const editOwnerId = isEditMode ? (editOriginalOrder?.user_id || undefined) : undefined;
       const orderData = {
-        user_id: isOnBehalf ? onBehalfCtx!.userId : currentUserId,
-        placed_by_user_id: isOnBehalf ? currentUserId : undefined,
+        user_id: editOwnerId || (isOnBehalf ? onBehalfCtx!.userId : currentUserId),
+        placed_by_user_id: editOwnerId && editOwnerId !== currentUserId
+          ? currentUserId
+          : (isOnBehalf ? currentUserId : undefined),
         visit_id: actualVisitId, // ALWAYS include - ensures database trigger can update visit status
         retailer_id: validRetailerId,
         retailer_name: retailerName,
@@ -1245,15 +1398,19 @@ export const Cart = () => {
           hsn_code: (item as any).hsn_code || null, // Include HSN if available
           tax_master_id: (item as any).tax_master_id ?? null,
           tax_rate_snapshot: lineTax?.taxRate ?? 0,
-          cgst_rate: (lineTax?.taxRate ?? 0) / 2,
-          sgst_rate: (lineTax?.taxRate ?? 0) / 2,
+          // Interstate puts the whole rate under IGST, intrastate splits it in
+          // two. The heads are alternatives, so the unused one stores zero.
+          cgst_rate: taxJurisdiction.isInterState ? 0 : (lineTax?.taxRate ?? 0) / 2,
+          sgst_rate: taxJurisdiction.isInterState ? 0 : (lineTax?.taxRate ?? 0) / 2,
           cgst_amount: cgstAmount,
           sgst_amount: sgstAmount,
-          igst_rate: 0,
-          igst_amount: 0,
+          igst_rate: taxJurisdiction.isInterState ? (lineTax?.taxRate ?? 0) : 0,
+          igst_amount: lineTax?.igst ?? 0,
           cess_rate: 0,
           cess_amount: lineTax?.cess ?? 0,
           is_price_edited: !!(item as any).is_price_edited,
+          price_book_id: (item as any).price_book_id ?? null,
+          price_matched_on: (item as any).price_matched_on ?? null,
         };
       });
 
@@ -1263,7 +1420,8 @@ export const Cart = () => {
         .flatMap(s => s.free_items!.map(freeItem => ({
           // Only set product_id if it's a real UUID; otherwise null so the DB cast doesn't fail
           product_id: (typeof freeItem.product_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(freeItem.product_id)) ? freeItem.product_id : null,
-          variant_id: null,
+          other_free_product_id: freeItem.other_free_product_id || null,
+          variant_id: (typeof freeItem.variant_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(freeItem.variant_id)) ? freeItem.variant_id : null,
           product_name: `${freeItem.product_name} (FREE)`,
           category: 'Free Item',
           rate: 0,
@@ -1280,9 +1438,53 @@ export const Cart = () => {
       // Combine regular items with free items
       const allOrderItems = [...orderItems, ...freeOrderItems];
 
+      // DUPLICATE GUARD (live path): if this visit already has a non-cancelled
+      // order with the exact same items+quantities, ask before adding another
+      // rather than silently creating or silently blocking it. Only runs when
+      // definitely online — if we can't reach the server to check, there's
+      // nothing to ask about; the server-side guard in sync_order_with_items_v2
+      // covers that case safely (it defaults to not creating a silent duplicate).
+      let confirmedDuplicate = false;
+      if (actualVisitId && connectivityStatus === 'online' && navigator.onLine) {
+        try {
+          const incomingSignature = allOrderItems
+            .map(it => `${it.product_id || ''}:${it.variant_id || ''}:${it.quantity}`)
+            .sort()
+            .join(',');
+
+          const { data: recentOrders } = await supabase
+            .from('orders')
+            .select('id, order_items(product_id, variant_id, quantity)')
+            .eq('visit_id', actualVisitId)
+            .neq('status', 'cancelled');
+
+          const matchingOrder = (recentOrders || []).find((o: any) => {
+            const existingSignature = (o.order_items || [])
+              .map((it: any) => `${it.product_id || ''}:${it.variant_id || ''}:${it.quantity}`)
+              .sort()
+              .join(',');
+            return existingSignature.length > 0 && existingSignature === incomingSignature;
+          });
+
+          if (matchingOrder) {
+            const proceed = window.confirm(
+              'You already added the exact same items to this visit a moment ago. Add it again as a separate order?'
+            );
+            if (!proceed) {
+              setIsSubmitting(false);
+              return;
+            }
+            confirmedDuplicate = true;
+          }
+        } catch (dupCheckError) {
+          // Non-fatal — if the check itself fails, don't block a real submission on it.
+          console.warn('[Cart] Duplicate pre-check failed (non-fatal):', dupCheckError);
+        }
+      }
+
       // Submit order using offline-capable utility with improved feedback
       let orderSubmissionFailed = false;
-      const result = await submitOrderWithOfflineSupport(orderData, allOrderItems, {
+      const result = await submitOrderWithOfflineSupport({ ...orderData, confirmed_duplicate: confirmedDuplicate }, allOrderItems, {
         connectivityStatus,
         onOffline: () => {
           toast({
@@ -1332,8 +1534,9 @@ export const Cart = () => {
 
       // FIFO at-order payment: record collection + allocate oldest-first across all
       // pending credit orders (including this new one). Idempotent per collection_id.
+      // Full payment must clear ALL open pending (previous + new); partial keeps FIFO oldest-first.
       const atOrderAmountPaid =
-        paymentType === 'full' ? totalAmount :
+        paymentType === 'full' ? (pendingAmountFromPrevious + totalAmount) :
         paymentType === 'partial' ? Math.max(0, parseFloat(partialAmount) || 0) : 0;
       let syncedOrderRow: any = null;
       let syncedOrderAllocations: any[] = [];
@@ -1358,24 +1561,61 @@ export const Cart = () => {
           } catch { /* fall back to currentUserId */ }
         }
 
-        const collectionPayload = {
-          id: collectionId,
-          retailer_id: validRetailerId,
-          amount: atOrderAmountPaid,
-          payment_method: orderPaymentMethod,
-          payment_proof_url: paymentProofUrl || null,
-          collected_by_user_id: currentUserId,
-          revenue_owner_id: revenueOwnerId,
-        };
+        // The legs must add up to what is actually being collected. Checked here
+        // rather than at form level because atOrderAmountPaid is the authoritative
+        // figure (a Full payment also clears older pending).
+        if (isSplitPayment) {
+          const legs = paymentMethods.filter(m => (parseFloat(legAmounts[m] ?? "") || 0) > 0);
+          if (legs.length < 2) {
+            throw new Error("Enter an amount against at least two modes, or tick just one mode.");
+          }
+          // Entered to the rupee, so more than a paisa apart is a real mismatch.
+          if (Math.abs(legTotal - atOrderAmountPaid) > 0.01) {
+            throw new Error(
+              `The modes total ₹${legTotal.toLocaleString("en-IN")}, but ₹${atOrderAmountPaid.toLocaleString("en-IN")} is being collected.`
+            );
+          }
+        }
+
+        const proofForMode = (m: string) =>
+          m === "cheque" ? chequePhotoUrl : m === "upi" ? upiPhotoUrl : m === "neft" ? neftPhotoUrl : "";
+
+        // A split is N ledger rows, one per mode. That is what keeps the ledger,
+        // the FIFO allocation and every report that reads them working unchanged
+        // -- a row still carries exactly one mode and one amount.
+        const collectionLegs = isSplitPayment
+          ? paymentMethods.map((m, i) => ({
+              // Derived from the same base id so a replayed offline queue upserts
+              // rather than duplicating the payment.
+              id: i === 0 ? collectionId : `${collectionId.slice(0, 28)}${String(i).padStart(2, '0')}${collectionId.slice(30)}`,
+              retailer_id: validRetailerId,
+              amount: parseFloat(legAmounts[m] ?? "") || 0,
+              payment_method: m,
+              payment_proof_url: proofForMode(m) || null,
+              collected_by_user_id: currentUserId,
+              revenue_owner_id: revenueOwnerId,
+            }))
+          : [{
+              id: collectionId,
+              retailer_id: validRetailerId,
+              amount: atOrderAmountPaid,
+              payment_method: orderPaymentMethod,
+              payment_proof_url: paymentProofUrl || null,
+              collected_by_user_id: currentUserId,
+              revenue_owner_id: revenueOwnerId,
+            }];
+        const collectionPayload = collectionLegs[0];
 
         if (result.offline) {
           // Offline path — queue the ledger row; FIFO allocation runs on drain
           // (server-side via apply_retailer_payment_fifo).
           try {
-            await offlineStorage.addToSyncQueue('CREATE_COLLECTION', {
-              collection: collectionPayload,
-              apply_fifo: true,
-            });
+            for (const leg of collectionLegs) {
+              await offlineStorage.addToSyncQueue('CREATE_COLLECTION', {
+                collection: leg,
+                apply_fifo: true,
+              });
+            }
           } catch (qErr) {
             console.error('[Cart] Failed to queue offline collection:', qErr);
           }
@@ -1386,14 +1626,17 @@ export const Cart = () => {
           // queued CREATE_COLLECTION + server FIFO remain the source of truth,
           // and VisitCard's authoritative refetch reconciles on sync.
           try {
-            const paid = atOrderAmountPaid;                 // already computed above
-            const pending = Math.max(0, totalAmount - paid);
-            const payStatus = pending <= 0 ? 'paid' : (paid > 0 ? 'partial' : 'pending');
+            // atOrderAmountPaid may exceed this order's total (Full includes prior pending).
+            // Cap the paid-on-this-order at its own total for the optimistic split; the
+            // remainder settles older invoices via FIFO on sync.
+            const paidOnThisOrder = Math.min(atOrderAmountPaid, totalAmount);
+            const pending = Math.max(0, totalAmount - paidOnThisOrder);
+            const payStatus = pending <= 0 ? 'paid' : (paidOnThisOrder > 0 ? 'partial' : 'pending');
             const cachedOrder: any = await offlineStorage.getById(STORES.ORDERS, result.order.id);
             if (cachedOrder) {
               await offlineStorage.save(STORES.ORDERS, {
                 ...cachedOrder,
-                credit_paid_amount: paid,
+                credit_paid_amount: paidOnThisOrder,
                 credit_pending_amount: pending,
                 is_credit_order: pending > 0,
                 payment_status: payStatus,
@@ -1406,18 +1649,39 @@ export const Cart = () => {
           }
         } else {
           try {
-            const { data: collection, error: collErr } = await (supabase as any)
-              .from('retailer_payment_collections')
-              .upsert(collectionPayload, { onConflict: 'id', ignoreDuplicates: false })
-              .select('id')
-              .single();
-            if (collErr || !collection) throw collErr || new Error('collection insert failed');
-            const { error: fifoErr } = await (supabase as any).rpc('apply_retailer_payment_fifo', {
-              p_retailer_id: validRetailerId,
-              p_amount: atOrderAmountPaid,
-              p_collection_id: (collection as any).id,
-            });
-            if (fifoErr) throw fifoErr;
+            // Which ledger rows this payment ended up as -- one normally,
+            // several for a split. The allocation refetch below needs all of them.
+            let settledCollectionIds: string[] = [];
+
+            if (isSplitPayment) {
+              // Every leg and its allocation inside one transaction. Inserting
+              // them one at a time from here is how a payment ends up half
+              // recorded with FIFO never run against the rest.
+              const { data: splitRes, error: splitErr } = await (supabase as any).rpc(
+                'record_payment_collection_split',
+                {
+                  p_retailer_id: validRetailerId,
+                  p_splits: collectionLegs.map(l => ({ method: l.payment_method, amount: l.amount })),
+                  p_proof_url: paymentProofUrl || null,
+                }
+              );
+              if (splitErr) throw splitErr;
+              settledCollectionIds = ((splitRes as any)?.collection_ids ?? []) as string[];
+            } else {
+              const { data: collection, error: collErr } = await (supabase as any)
+                .from('retailer_payment_collections')
+                .upsert(collectionPayload, { onConflict: 'id', ignoreDuplicates: false })
+                .select('id')
+                .single();
+              if (collErr || !collection) throw collErr || new Error('collection insert failed');
+              const { error: fifoErr } = await (supabase as any).rpc('apply_retailer_payment_fifo', {
+                p_retailer_id: validRetailerId,
+                p_amount: atOrderAmountPaid,
+                p_collection_id: (collection as any).id,
+              });
+              if (fifoErr) throw fifoErr;
+              settledCollectionIds = [(collection as any).id];
+            }
 
             // Re-fetch the order row + its FIFO allocations so the UI shows the
             // post-allocation credit_paid_amount / credit_pending_amount (server-side
@@ -1432,7 +1696,7 @@ export const Cart = () => {
               const { data: allocs } = await (supabase as any)
                 .from('retailer_payment_allocations')
                 .select('id, order_id, amount, collection_id, created_at')
-                .eq('collection_id', (collection as any).id);
+                .in('collection_id', settledCollectionIds);
               syncedOrderAllocations = allocs || [];
             } catch (refetchErr) {
               console.warn('[Cart] Post-FIFO re-fetch failed:', refetchErr);
@@ -1440,10 +1704,12 @@ export const Cart = () => {
           } catch (e) {
             console.error('[Cart] At-order FIFO payment failed — queuing for retry:', e);
             try {
-              await offlineStorage.addToSyncQueue('CREATE_COLLECTION', {
-                collection: collectionPayload,
-                apply_fifo: true,
-              });
+              for (const leg of collectionLegs) {
+                await offlineStorage.addToSyncQueue('CREATE_COLLECTION', {
+                  collection: leg,
+                  apply_fifo: true,
+                });
+              }
             } catch (qErr) {
               console.error('[Cart] Failed to queue collection after online error:', qErr);
             }
@@ -1538,7 +1804,7 @@ export const Cart = () => {
             localStorage.removeItem(tableFormStorageKey);
             clearSchemes();
             setCartItems([]);
-            navigate('/visits/retailers');
+            navigate(isAdminEdit ? '/operations/edited-orders' : '/visits/retailers');
             return;
           }
 
@@ -1686,10 +1952,17 @@ export const Cart = () => {
 
       // Navigate to My Visits page - snapshot is already updated
       console.log('✅ Navigating to My Visits');
-      try { sessionStorage.removeItem('backdated_order_context'); } catch {}
+      // Keep the backdate context while the user is still working that past
+      // date — the next retailer's order must land on the same day and ask
+      // for a reason again. My Visits clears/replaces the context whenever a
+      // different date is selected. Returning with ?date= keeps the calendar
+      // on the day being worked instead of snapping back to today.
+      if (!isBackdated) {
+        try { sessionStorage.removeItem('backdated_order_context'); } catch {}
+      }
       clearOnBehalfContext();
       clearOutOfBeatContext();
-      navigate('/visits/retailers');
+      navigate(isAdminEdit ? '/operations/edited-orders' : `/visits/retailers?date=${getEffectiveOrderDate()}`);
 
       // BACKGROUND WORK - Don't block user navigation for non-critical tasks
       // Gamification, retailer sequences, and invoice DB records run in background
@@ -1711,6 +1984,7 @@ export const Cart = () => {
                 await calculateLocalVanStockUpdate(
                   orderItems.map(item => ({
                     product_id: item.product_id,
+                    variant_id: item.variant_id,
                     quantity: item.quantity,
                     unit: item.unit
                   })),
@@ -1724,6 +1998,7 @@ export const Cart = () => {
                 await calculateLocalVanStockUpdate(
                   orderItems.map(item => ({
                     product_id: item.product_id,
+                    variant_id: item.variant_id,
                     quantity: item.quantity,
                     unit: item.unit
                   })),
@@ -1752,6 +2027,10 @@ export const Cart = () => {
             const isFirstOrder = previousOrdersCount === 0;
 
             // Award gamification points
+            // Update retailer sequence first so consecutive-order conditions
+            // evaluate against the count including this order
+            await updateRetailerSequence(currentUserId, validRetailerId);
+
             await awardPointsForOrder({
               userId: currentUserId,
               retailerId: validRetailerId,
@@ -1760,11 +2039,12 @@ export const Cart = () => {
                 product_id: item.product_id,
                 quantity: item.quantity,
               })),
-              isFirstOrder
+              isFirstOrder,
+              orderId: order.id,
+              // Full credit orders have no payment method — report "credit" so
+              // activities conditioned on payment mode (e.g. cash) don't fire.
+              paymentMode: paymentType === "credit" || !paymentMethod ? "credit" : paymentMethod,
             });
-
-            // Update retailer sequence
-            await updateRetailerSequence(currentUserId, validRetailerId);
 
             // Award retailer loyalty points
             await awardLoyaltyPointsForOrder({
@@ -1784,9 +2064,14 @@ export const Cart = () => {
             const orderDate = new Date().toISOString().split('T')[0];
             await awardPointsForTotalVisits(currentUserId, orderDate);
 
-            // Create invoice record (for future editing/management)
-            const invoiceDate = new Date().toISOString().split('T')[0];
-            const dueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+            // Create invoice record (for future editing/management). The
+            // invoice carries the order's business date — for a backdated
+            // order the day the sale happened, not the day it was keyed in —
+            // and the due date counts from that same day.
+            const invoiceDate = getEffectiveOrderDate();
+            const dueDateObj = new Date(invoiceDate + 'T00:00:00');
+            dueDateObj.setDate(dueDateObj.getDate() + 30);
+            const dueDate = toLocalISODate(dueDateObj);
 
             const { data: companyData } = await supabase
               .from('companies')
@@ -1818,7 +2103,8 @@ export const Cart = () => {
                 const rate = Number(getDisplayRate(item));
                 const taxableAmount = quantity * rate;
                 const gstPct = Number((item as any).gst_percentage) || 0;
-                const lt = computeLineTax({ taxableAmount, gstPercentage: gstPct });
+                const lt = computeLineTax({ taxableAmount, gstPercentage: gstPct,
+                  isInterState: taxJurisdiction.isInterState });
                 const totalWithTax = taxableAmount + lt.cgst + lt.sgst + lt.igst + lt.cess;
                 return {
                   invoice_id: invoiceRecord.id,
@@ -1903,6 +2189,7 @@ export const Cart = () => {
       const submissionLineTaxes = enrichedItems.map(it => computeLineTax({
         taxableAmount: computeItemTotal(it),
         gstPercentage: (it as any).gst_percentage,
+        isInterState: taxJurisdiction.isInterState,
       }));
       const submissionTaxTotals = sumLineTaxes(submissionLineTaxes);
 
@@ -1959,10 +2246,11 @@ export const Cart = () => {
         previousPendingCleared = 0;
         orderPaymentMethod = "credit";
       } else if (paymentType === "full") {
-        // Full payment - routed through FIFO post-insert.
+        // Full payment = collect (previous_pending + new_order_total). FIFO settles
+        // every open order plus this new one.
         isCreditOrder = true;
-        newTotalPending = Math.max(0, totalDue - totalAmount);
-        previousPendingCleared = 0;
+        newTotalPending = 0;
+        previousPendingCleared = pendingAmountFromPrevious;
         creditPaid = 0;
         creditPending = totalAmount;
         orderPaymentMethod = paymentMethod;
@@ -2066,9 +2354,14 @@ export const Cart = () => {
       // Payment status is determined by: is_credit_order + payment_method
       // - Paid: is_credit_order=false, payment_method=cash/upi/cheque/neft
       // - Collect on Delivery: is_credit_order=true, payment_method='collect_on_delivery'
+      // See the same fix in the non-D-1 branch above: an edit must stay
+      // credited to the original order's owner, not to whoever is editing.
+      const editOwnerIdD1 = isEditMode ? (editOriginalOrder?.user_id || undefined) : undefined;
       const orderData = {
-        user_id: isOnBehalf ? onBehalfCtx!.userId : currentUserId,
-        placed_by_user_id: isOnBehalf ? currentUserId : undefined,
+        user_id: editOwnerIdD1 || (isOnBehalf ? onBehalfCtx!.userId : currentUserId),
+        placed_by_user_id: editOwnerIdD1 && editOwnerIdD1 !== currentUserId
+          ? currentUserId
+          : (isOnBehalf ? currentUserId : undefined),
         visit_id: actualVisitId,
         retailer_id: validRetailerId,
         retailer_name: retailerName,
@@ -2143,15 +2436,19 @@ export const Cart = () => {
           hsn_code: (item as any).hsn_code || null,
           tax_master_id: (item as any).tax_master_id ?? null,
           tax_rate_snapshot: lineTax?.taxRate ?? 0,
-          cgst_rate: (lineTax?.taxRate ?? 0) / 2,
-          sgst_rate: (lineTax?.taxRate ?? 0) / 2,
+          // Interstate puts the whole rate under IGST, intrastate splits it in
+          // two. The heads are alternatives, so the unused one stores zero.
+          cgst_rate: taxJurisdiction.isInterState ? 0 : (lineTax?.taxRate ?? 0) / 2,
+          sgst_rate: taxJurisdiction.isInterState ? 0 : (lineTax?.taxRate ?? 0) / 2,
           cgst_amount: cgstAmount,
           sgst_amount: sgstAmount,
-          igst_rate: 0,
-          igst_amount: 0,
+          igst_rate: taxJurisdiction.isInterState ? (lineTax?.taxRate ?? 0) : 0,
+          igst_amount: lineTax?.igst ?? 0,
           cess_rate: 0,
           cess_amount: lineTax?.cess ?? 0,
           is_price_edited: !!(item as any).is_price_edited,
+          price_book_id: (item as any).price_book_id ?? null,
+          price_matched_on: (item as any).price_matched_on ?? null,
         };
       });
 
@@ -2160,7 +2457,8 @@ export const Cart = () => {
         .filter(s => s.free_items && s.free_items.length > 0)
         .flatMap(s => s.free_items!.map(freeItem => ({
           product_id: (typeof freeItem.product_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(freeItem.product_id)) ? freeItem.product_id : null,
-          variant_id: null,
+          other_free_product_id: freeItem.other_free_product_id || null,
+          variant_id: (typeof freeItem.variant_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(freeItem.variant_id)) ? freeItem.variant_id : null,
           product_name: `${freeItem.product_name} (FREE)`,
           category: 'Free Item',
           rate: 0,
@@ -2202,8 +2500,9 @@ export const Cart = () => {
       }
 
       // FIFO at-order payment (D-1 path): same flow as regular order.
+      // Full payment must clear ALL open pending (previous + new); partial keeps FIFO oldest-first.
       const atOrderAmountPaidD1 =
-        paymentType === 'full' ? totalAmount :
+        paymentType === 'full' ? (pendingAmountFromPrevious + totalAmount) :
         paymentType === 'partial' ? Math.max(0, parseFloat(partialAmount) || 0) : 0;
       let syncedOrderRowD1: any = null;
       let syncedOrderAllocationsD1: any[] = [];
@@ -2215,6 +2514,28 @@ export const Cart = () => {
             .eq('id', validRetailerId)
             .maybeSingle();
           const revenueOwnerId = (ret as any)?.owner_id || (ret as any)?.user_id || currentUserId;
+          /* A split here used to collapse into ONE row carrying the literal
+             'split' as its payment mode and the whole amount, so the ledger
+             lost the per-mode breakdown entirely. Same N-rows-one-transaction
+             shape as the ordinary path. */
+          if (isSplitPayment) {
+            if (Math.abs(legTotal - atOrderAmountPaidD1) > 0.01) {
+              throw new Error(
+                `The modes total ₹${legTotal.toLocaleString("en-IN")}, but ₹${atOrderAmountPaidD1.toLocaleString("en-IN")} is being collected.`
+              );
+            }
+            const { data: splitResD1, error: splitErrD1 } = await (supabase as any).rpc(
+              'record_payment_collection_split',
+              {
+                p_retailer_id: validRetailerId,
+                p_splits: paymentMethods.map(m => ({
+                  method: m, amount: parseFloat(legAmounts[m] ?? "") || 0,
+                })).filter(l => l.amount > 0),
+                p_proof_url: paymentProofUrl || null,
+              }
+            );
+            if (splitErrD1) throw splitErrD1;
+          } else {
           const { data: collection, error: collErr } = await (supabase as any)
             .from('retailer_payment_collections')
             .insert({
@@ -2250,6 +2571,7 @@ export const Cart = () => {
             syncedOrderAllocationsD1 = allocs || [];
           } catch (refetchErr) {
             console.warn('[Cart][D-1] Post-FIFO re-fetch failed:', refetchErr);
+          }
           }
         } catch (e) {
           console.error('[Cart][D-1] At-order FIFO payment failed:', e);
@@ -2338,7 +2660,7 @@ export const Cart = () => {
             localStorage.removeItem(tableFormStorageKey);
             clearSchemes();
             setCartItems([]);
-            navigate('/visits/retailers');
+            navigate(isAdminEdit ? '/operations/edited-orders' : '/visits/retailers');
             return;
           }
 
@@ -2451,11 +2773,14 @@ export const Cart = () => {
         markVisitDataChanged(orderDate);
       }
 
-      // Navigate back to My Visits
-      try { sessionStorage.removeItem('backdated_order_context'); } catch {}
+      // Navigate back to My Visits (same backdate-context handling as the
+      // regular submit path above).
+      if (!isBackdated) {
+        try { sessionStorage.removeItem('backdated_order_context'); } catch {}
+      }
       clearOnBehalfContext();
       clearOutOfBeatContext();
-      navigate('/visits/retailers');
+      navigate(isEditMode && isAdminEdit ? '/operations/edited-orders' : `/visits/retailers?date=${getEffectiveOrderDate()}`);
 
     } catch (error: any) {
       console.error('Error submitting D-1 order:', error);
@@ -2508,7 +2833,9 @@ export const Cart = () => {
                       ? `Edit Order${editInvoiceNumber ? ` #${editInvoiceNumber}` : ''}`
                       : 'Cart'}
                   </CardTitle>
-                  <p className="text-[10px] sm:text-xs text-primary-foreground/80 leading-tight truncate">{retailerName}</p>
+                  <p className="text-[10px] sm:text-xs text-primary-foreground/80 leading-tight truncate">
+                    {retailerName} · Currency: {txnCurrency}
+                  </p>
                 </div>
               </div>
               
@@ -2662,8 +2989,8 @@ export const Cart = () => {
                                 && Math.abs(originalPerDisplayUnit - ratePerDisplayUnit) > 0.005) {
                               return (
                                 <p className="text-xs text-muted-foreground flex items-center gap-1 flex-wrap">
-                                  <span className="line-through mr-1">₹{originalPerDisplayUnit.toFixed(2)}</span>
-                                  <span className="text-primary font-medium">₹{ratePerDisplayUnit.toFixed(2)}</span>
+                                  <span className="line-through mr-1">{fmtMoney(originalPerDisplayUnit)}</span>
+                                  <span className="text-primary font-medium">{fmtMoney(ratePerDisplayUnit)}</span>
                                   /{displayUnit}
                                   <Badge variant="secondary" className="text-[9px] px-1 py-0 bg-amber-500/15 text-amber-700 border-amber-500/30">
                                     price edited
@@ -2673,12 +3000,12 @@ export const Cart = () => {
                             }
                             return hasDiscount ? (
                               <p className="text-xs text-muted-foreground">
-                                <span className="line-through mr-1">₹{ratePerDisplayUnit.toFixed(2)}</span>
-                                <span className="text-success font-medium">₹{ratePerDisplayUnitAfterDiscount.toFixed(2)}</span>
+                                <span className="line-through mr-1">{fmtMoney(ratePerDisplayUnit)}</span>
+                                <span className="text-success font-medium">{fmtMoney(ratePerDisplayUnitAfterDiscount)}</span>
                                 /{displayUnit}
                               </p>
                             ) : (
-                              <p className="text-xs text-muted-foreground">₹{ratePerDisplayUnit.toFixed(2)}/{displayUnit}</p>
+                              <p className="text-xs text-muted-foreground">{fmtMoney(ratePerDisplayUnit)}/{displayUnit}</p>
                             );
                           })()}
                           
@@ -2688,9 +3015,9 @@ export const Cart = () => {
                             return (
                               <p className="text-[10px] text-muted-foreground mt-0.5">
                                 {lineTax.igst > 0 ? (
-                                  <>IGST {lineTax.taxRate}% ₹{lineTax.igst.toFixed(2)}</>
+                                  <>IGST {lineTax.taxRate}% {fmtMoney(lineTax.igst)}</>
                                 ) : (
-                                  <>CGST {half}% ₹{lineTax.cgst.toFixed(2)} • SGST {half}% ₹{lineTax.sgst.toFixed(2)}</>
+                                  <>CGST {half}% {fmtMoney(lineTax.cgst)} • SGST {half}% {fmtMoney(lineTax.sgst)}</>
                                 )}
                               </p>
                             );
@@ -2709,7 +3036,7 @@ export const Cart = () => {
                                       <>
                                         {scheme.schemeName}
                                         {scheme.discountPercentage && ` (${scheme.discountPercentage}% off)`}
-                                        {scheme.discountAmount > 0 && ` - ₹${scheme.discountAmount.toFixed(2)} saved`}
+                                        {scheme.discountAmount > 0 && ` - ${fmtMoney(scheme.discountAmount)} saved`}
                                       </>
                                     )}
                                   </span>
@@ -2735,8 +3062,8 @@ export const Cart = () => {
                         
                         {/* Price - Compact */}
                         <div className="text-right min-w-[60px] shrink-0">
-                          <div className="font-bold text-xs">₹{formatExact(finalPrice)}</div>
-                          {hasDiscount && <div className="text-[10px] text-green-600 font-medium">-₹{formatExact(discount)}</div>}
+                          <div className="font-bold text-xs">{fmtMoney(finalPrice)}</div>
+                          {hasDiscount && <div className="text-[10px] text-green-600 font-medium">-{fmtMoney(discount)}</div>}
                         </div>
                         
                         {/* Action Buttons - Compact */}
@@ -2776,7 +3103,7 @@ export const Cart = () => {
                         <span className="text-xs text-muted-foreground">Qty: {freeItem.quantity} {freeItem.unit || 'pcs'}</span>
                       </div>
                       <div className="text-right shrink-0">
-                        <span className="text-lg font-bold text-green-600">₹0</span>
+                        <span className="text-lg font-bold text-green-600">{fmtMoney(0)}</span>
                       </div>
                     </div>
                   </CardContent>
@@ -2794,7 +3121,7 @@ export const Cart = () => {
                 )}
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Subtotal:</span>
-                  <span className="font-semibold">₹{formatExact(getSubtotal())}</span>
+                  <span className="font-semibold">{fmtMoney(getSubtotal())}</span>
                 </div>
 
                 {getDiscount() > 0 && <div className="p-2 bg-success/10 rounded-lg border border-success/20">
@@ -2804,7 +3131,7 @@ export const Cart = () => {
                     </div>
                     <div className="flex justify-between text-xs">
                       <span>Discount:</span>
-                      <span className="text-success font-medium">-₹{formatExact(getDiscount())}</span>
+                      <span className="text-success font-medium">-{fmtMoney(getDiscount())}</span>
                     </div>
                   </div>}
 
@@ -2819,11 +3146,11 @@ export const Cart = () => {
                       <>
                         <div className="flex justify-between text-xs text-muted-foreground">
                           <span>CGST{half != null ? ` @ ${half}%` : ''}:</span>
-                          <span>₹{formatExact(getCGST())}</span>
+                          <span>{fmtMoney(getCGST())}</span>
                         </div>
                         <div className="flex justify-between text-xs text-muted-foreground">
                           <span>SGST{half != null ? ` @ ${half}%` : ''}:</span>
-                          <span>₹{formatExact(getSGST())}</span>
+                          <span>{fmtMoney(getSGST())}</span>
                         </div>
                         {rates.length > 1 && (
                           <div className="text-[10px] text-muted-foreground italic">
@@ -2835,31 +3162,51 @@ export const Cart = () => {
                   })()}
                   <div className="flex justify-between text-xs font-medium border-t border-dashed mt-1 pt-1">
                     <span>Total Tax:</span>
-                    <span>₹{formatExact(taxTotals.cgst + taxTotals.sgst + taxTotals.igst + taxTotals.cess)}</span>
+                    <span>{fmtMoney(taxTotals.cgst + taxTotals.sgst + taxTotals.igst + taxTotals.cess)}</span>
                   </div>
                 </div>
 
-                <div className="flex justify-between text-base font-bold border-t pt-2">
-                  <span>Total:</span>
-                  <span>₹{formatExact(getFinalTotal())}</span>
-                </div>
+                {(() => {
+                  // The rounded whole-rupee figure below is exactly what gets
+                  // submitted as orders.total_amount and what the invoice
+                  // shows — surfaced here too instead of only appearing once
+                  // the invoice is generated.
+                  const exactTotal = getFinalTotal();
+                  const roundedTotal = Math.round(Math.max(0, exactTotal));
+                  const roundOff = roundedTotal - exactTotal;
+                  const hasRoundOff = Math.abs(roundOff) >= 0.005;
+                  return (
+                    <>
+                      {hasRoundOff && (
+                        <div className="flex justify-between text-xs text-muted-foreground border-t pt-1">
+                          <span>Round Off:</span>
+                          <span>{roundOff >= 0 ? '+' : '-'}{fmtMoney(Math.abs(roundOff))}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-base font-bold border-t pt-2">
+                        <span>Total:</span>
+                        <span>{fmtMoney(roundedTotal)}</span>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div className="flex justify-between text-[11px] text-muted-foreground -mt-1">
                   <span>(excl. GST)</span>
-                  <span>₹{formatExact(getAmountAfterDiscount())}</span>
+                  <span>{fmtMoney(getAmountAfterDiscount())}</span>
                 </div>
 
                 {pendingAmountFromPrevious > 0 && <div className="space-y-1.5 p-2 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-200 dark:border-amber-800">
                     <div className="flex justify-between text-xs">
                       <span className="text-muted-foreground">Previous Pending:</span>
-                      <span className="font-semibold text-warning">₹{formatRounded(pendingAmountFromPrevious)}</span>
+                      <span className="font-semibold text-warning">{fmtMoney(pendingAmountFromPrevious)}</span>
                     </div>
                     <div className="flex justify-between text-xs">
                       <span className="text-muted-foreground">Current Order:</span>
-                      <span className="font-semibold">₹{formatRounded(getFinalTotal())}</span>
+                      <span className="font-semibold">{fmtMoney(getFinalTotal())}</span>
                     </div>
                     <div className="flex justify-between text-xs pt-1.5 border-t border-amber-200 dark:border-amber-800">
                       <span className="font-medium">Total Due:</span>
-                      <span className="font-bold">₹{formatRounded(pendingAmountFromPrevious + getFinalTotal())}</span>
+                      <span className="font-bold">{fmtMoney(pendingAmountFromPrevious + getFinalTotal())}</span>
                     </div>
                   </div>}
 
@@ -2971,6 +3318,19 @@ export const Cart = () => {
                             Full Credit
                           </Button>
                         </div>
+                        {paymentType === "full" && pendingAmountFromPrevious > 0 && (
+                          <div className="p-2 rounded-lg border border-primary/30 bg-primary/5 space-y-0.5">
+                            <div className="flex justify-between text-xs font-semibold">
+                              <span className="text-primary">Full Payment — collect</span>
+                              <span className="text-primary">{fmtMoney(pendingAmountFromPrevious + getFinalTotal())}</span>
+                            </div>
+                            <div className="flex justify-between text-[10px] text-muted-foreground">
+                              <span>{fmtMoney(pendingAmountFromPrevious)} old dues</span>
+                              <span>+ {fmtMoney(getFinalTotal())} this order</span>
+                            </div>
+                            <p className="text-[10px] text-muted-foreground pt-0.5">Clears all pending invoices for this retailer.</p>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="flex items-center gap-2 p-2.5 rounded-[12px] border border-border bg-muted/40">
@@ -2989,11 +3349,11 @@ export const Cart = () => {
                     {partialAmount && parseFloat(partialAmount) > 0 && <div className="p-2 bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-200 dark:border-amber-800 space-y-1">
                         <div className="flex justify-between text-xs">
                           <span className="text-success">Paying Now:</span>
-                          <span className="font-semibold text-success">₹{formatRounded(parseFloat(partialAmount))}</span>
+                          <span className="font-semibold text-success">{fmtMoney(parseFloat(partialAmount))}</span>
                         </div>
                         <div className="flex justify-between text-xs pt-1 border-t border-amber-200 dark:border-amber-800">
                           <span className="font-medium text-warning">Remaining:</span>
-                          <span className="font-bold text-warning">₹{formatRounded(Math.max(0, getFinalTotal() + pendingAmountFromPrevious - parseFloat(partialAmount)))}</span>
+                          <span className="font-bold text-warning">{fmtMoney(Math.max(0, getFinalTotal() + pendingAmountFromPrevious - parseFloat(partialAmount)))}</span>
                         </div>
                       </div>}
                   </div>}
@@ -3001,27 +3361,67 @@ export const Cart = () => {
                 {/* Payment Method Selection - Only for legacy flow when full or partial payment selected */}
                 {(paymentType === "full" || paymentType === "partial") && (deliveryPaymentType === "pay_now" || !isOrderBasedDeliveryEnabled || isVanSalesEnabled) && <div className="space-y-2 p-2.5 border rounded-lg bg-muted/50">
                     <p className="text-xs font-medium">Payment Method:</p>
-                    <RadioGroup value={paymentMethod} onValueChange={(value: any) => setPaymentMethod(value)} className="flex items-center gap-6">
-                      <div className="flex items-center space-x-1.5">
-                        <RadioGroupItem value="cash" id="cash" className="h-3.5 w-3.5" />
-                        <Label htmlFor="cash" className="text-xs">Cash</Label>
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                      {(["cash", "cheque", "upi", "neft"] as const).map(m => (
+                        <label key={m} className="flex cursor-pointer items-center space-x-1.5">
+                          <Checkbox
+                            id={m}
+                            checked={paymentMethods.includes(m)}
+                            onCheckedChange={() => togglePaymentMethod(m)}
+                            className="h-3.5 w-3.5"
+                          />
+                          <span className="text-xs capitalize">{m === "upi" || m === "neft" ? m.toUpperCase() : m}</span>
+                        </label>
+                      ))}
+                      <span className="text-[10px] text-muted-foreground">Tick more than one to split</span>
+                    </div>
+
+                    {isSplitPayment && (
+                      <div className="space-y-1.5 rounded-md border bg-background p-2">
+                        <p className="text-[11px] text-muted-foreground">How much came in by each mode.</p>
+                        {paymentMethods.map(m => (
+                          <div key={m} className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs capitalize">
+                              {m === "upi" || m === "neft" ? m.toUpperCase() : m}
+                            </span>
+                            <Input
+                              type="number"
+                              inputMode="decimal"
+                              className="h-7 text-xs"
+                              placeholder="0"
+                              value={legAmounts[m] ?? ""}
+                              onChange={e => setLegAmounts(a => ({ ...a, [m]: e.target.value }))}
+                            />
+                          </div>
+                        ))}
+                        <div className="flex items-center justify-between border-t pt-1.5 text-xs">
+                          <span className="text-muted-foreground">Split total</span>
+                          <span className={`font-semibold tabular-nums${
+                            Math.abs(splitGap) > 0.01 ? ' text-destructive' : ''}`}>
+                            ₹{legTotal.toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground">Being collected</span>
+                          <span className="tabular-nums">₹{collectingNow.toLocaleString("en-IN")}</span>
+                        </div>
+                        {/* Named in rupees and in plain words, because "they do
+                            not match" leaves the rep doing the subtraction. */}
+                        {Math.abs(splitGap) > 0.01 && (
+                          <p className="rounded bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive">
+                            {splitGap > 0
+                              ? `₹${splitGap.toLocaleString("en-IN")} too much — the modes add up to more than you are collecting.`
+                              : `₹${Math.abs(splitGap).toLocaleString("en-IN")} still to go — the modes must add up to ₹${collectingNow.toLocaleString("en-IN")}.`}
+                          </p>
+                        )}
+                        {Math.abs(splitGap) <= 0.01 && collectingNow > 0 && (
+                          <p className="text-[11px] font-medium text-success">Balances.</p>
+                        )}
                       </div>
-                      <div className="flex items-center space-x-1.5">
-                        <RadioGroupItem value="cheque" id="cheque" className="h-3.5 w-3.5" />
-                        <Label htmlFor="cheque" className="text-xs">Cheque</Label>
-                      </div>
-                      <div className="flex items-center space-x-1.5">
-                        <RadioGroupItem value="upi" id="upi" className="h-3.5 w-3.5" />
-                        <Label htmlFor="upi" className="text-xs">UPI</Label>
-                      </div>
-                      <div className="flex items-center space-x-1.5">
-                        <RadioGroupItem value="neft" id="neft" className="h-3.5 w-3.5" />
-                        <Label htmlFor="neft" className="text-xs">NEFT</Label>
-                      </div>
-                    </RadioGroup>
+                    )}
 
                     {/* Cheque Bank Details and Photo Capture */}
-                    {paymentMethod === "cheque" && <div className="space-y-1.5">
+                    {paymentMethods.includes("cheque") && <div className="space-y-1.5">
                         <div className="p-2 bg-background rounded-md border">
                           <p className="text-xs font-medium mb-1.5">Bank Details for Cheque</p>
                           <div className="text-xs text-muted-foreground space-y-0.5">
@@ -3042,7 +3442,7 @@ export const Cart = () => {
                       </div>}
 
                     {/* UPI Payment Confirmation */}
-                    {paymentMethod === "upi" && <div className="space-y-1.5">
+                    {paymentMethods.includes("upi") && <div className="space-y-1.5">
                         <div className="p-2 bg-background rounded-md border">
                           <p className="text-xs font-medium mb-1.5 text-center">Scan QR for Payment</p>
                           <div className="flex items-center justify-center bg-white p-2 rounded">
@@ -3082,7 +3482,7 @@ export const Cart = () => {
                       </div>}
 
                     {/* NEFT Bank Details and Photo Capture */}
-                    {paymentMethod === "neft" && <div className="space-y-1.5">
+                    {paymentMethods.includes("neft") && <div className="space-y-1.5">
                         <div className="p-2 bg-background rounded-md border">
                           <p className="text-xs font-medium mb-1.5">Bank Details for NEFT</p>
                           <div className="text-xs text-muted-foreground space-y-0.5">
@@ -3134,7 +3534,7 @@ export const Cart = () => {
                       onClick={handleSubmitOrder}
                       className="w-full h-10 text-sm"
                       variant="default"
-                      disabled={!canSubmitOrder() || !paymentType || isSubmitting}
+                      disabled={!canSubmitOrder() || !paymentType || isSubmitting || !splitBalances}
                     >
                       {isSubmitting ? (
                         <>
@@ -3145,7 +3545,7 @@ export const Cart = () => {
                           Submitting...
                         </>
                       ) : (
-                        <>Complete sale · collect ₹{formatRounded(getFinalTotal())}</>
+                        <>Complete sale · collect {fmtMoney(getFinalTotal())}</>
                       )}
                     </Button>
                   ) : (
@@ -3174,7 +3574,7 @@ export const Cart = () => {
                     onClick={handleSubmitOrder}
                     className="w-full h-9 text-sm"
                     variant="default"
-                    disabled={!canSubmitOrder() || !paymentType || isSubmitting}
+                    disabled={!canSubmitOrder() || !paymentType || isSubmitting || !splitBalances}
                   >
                     {isSubmitting ? (
                       <>
@@ -3213,7 +3613,11 @@ export const Cart = () => {
               <InvoiceTemplateRenderer
                 orderId={validVisitId || "DRAFT"}
                 retailerId={validRetailerId}
-                cartItems={cartItems}
+                cartItems={previewInvoiceItems}
+                schemeDetails={formatSchemeDetailsForInvoice(orderCalculation.appliedSchemes)}
+                paymentMode={paymentMethod || undefined}
+                orderTotal={Math.round(Math.max(0, getFinalTotal()))}
+                orderDate={getEffectiveOrderDate()}
               />
             )}
           </DialogContent>

@@ -90,6 +90,7 @@ export function ProductAvailabilityEditor({ productId }: Props) {
               supabase
                 .from('profiles')
                 .select('id, full_name')
+                .eq('is_active', true)
                 .order('full_name', { ascending: true })
                 .range(from, to)
           ).catch((err) => {

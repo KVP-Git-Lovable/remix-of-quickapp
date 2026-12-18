@@ -172,7 +172,7 @@ const StockHealthDashboard = () => {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="dms-page-header flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Stock Health</h1>
           <p className="text-muted-foreground">Real-time inventory intelligence & alerts</p>

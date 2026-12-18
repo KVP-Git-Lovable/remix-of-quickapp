@@ -487,7 +487,7 @@ Be specific with numbers. Use ₹ for currency. Keep actions practical for a fie
   } catch (error) {
     console.error("beat-health-insights error:", error);
     return new Response(
-      JSON.stringify({ error: error.message || "Internal server error" }),
+      JSON.stringify({ error: error instanceof Error ? error.message || "Internal server error" : "Internal server error" }),
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }

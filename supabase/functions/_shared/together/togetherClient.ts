@@ -1,5 +1,7 @@
-// Thin Together.ai Serverless Inference client. Streaming chat completions only.
-import { MAX_OUTPUT_TOKENS, MODEL, TOGETHER_URL } from "./config.ts";
+// Thin streaming chat-completions client for the Lovable AI gateway
+// (OpenAI-compatible). Originally written for Together.ai; the class and file
+// names are kept so existing imports keep working.
+import { MAX_OUTPUT_TOKENS, MODEL, AI_GATEWAY_URL } from "./config.ts";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -63,7 +65,7 @@ export async function streamChat(params: {
   const reqId = params.reqId ?? "-";
   const startedAt = Date.now();
   const log = (msg: string, extra?: unknown) =>
-    console.log(`[copilot-diag][${reqId}][together] ${msg}`, extra ?? "");
+    console.log(`[copilot-diag][${reqId}][ai-gateway] ${msg}`, extra ?? "");
 
   const diag: StreamDiagnostics = {
     frames: 0,
@@ -103,7 +105,7 @@ export async function streamChat(params: {
 
   const openStream = async (messages: ChatMessage[]) => {
     const openedAt = Date.now();
-    const res = await fetch(TOGETHER_URL, {
+    const res = await fetch(AI_GATEWAY_URL, {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${params.apiKey}`,
@@ -129,10 +131,11 @@ export async function streamChat(params: {
       let detail = "";
       try { detail = (await res.text()).slice(0, 300); } catch { /* ignore */ }
       const code = res.status === 429 ? "rate_limited"
+        : res.status === 402 ? "credits_exhausted"
         : res.status === 401 || res.status === 403 ? "provider_auth"
         : res.status >= 500 ? "provider_upstream"
         : "provider_error";
-      throw new TogetherError(res.status, code, `Together API ${res.status}: ${detail || res.statusText}`);
+      throw new TogetherError(res.status, code, `AI gateway ${res.status}: ${detail || res.statusText}`);
     }
     armWatchdog();
     return res.body.getReader();
@@ -176,7 +179,7 @@ export async function streamChat(params: {
         throw new TogetherError(
           502,
           "provider_error",
-          `Together stream error: ${JSON.stringify(evt.error).slice(0, 200)}`,
+          `AI gateway stream error: ${JSON.stringify(evt.error).slice(0, 200)}`,
         );
       }
       const choice = evt?.choices?.[0];
@@ -261,7 +264,7 @@ export async function streamChat(params: {
 
           if (!sawDone && !finishReason) {
             finish("premature_eof");
-            throw new TogetherError(502, "provider_upstream", "Together stream closed before completion");
+            throw new TogetherError(502, "provider_upstream", "AI gateway stream closed before completion");
           }
 
           finish("completed");

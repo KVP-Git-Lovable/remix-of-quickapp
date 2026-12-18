@@ -6,6 +6,7 @@ import { format } from "date-fns";
 import { History, IndianRupee, TrendingDown, Clock, Receipt } from "lucide-react";
 import { useRetailerCreditHistory } from "@/hooks/useRetailerCreditHistory";
 import { useMemo } from "react";
+import { PaymentProofLink } from "@/components/payments/PaymentProofLink";
 
 interface Props {
   open: boolean;
@@ -207,16 +208,10 @@ export function RetailerCreditHistoryDrawer({ open, onOpenChange, retailerId, re
                                 </div>
                               )}
                             </div>
-                            {c.payment_proof_url && (
-                              <a
-                                href={c.payment_proof_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-xs text-primary underline"
-                              >
-                                Proof
-                              </a>
-                            )}
+                            <PaymentProofLink
+                              path={c.payment_proof_url}
+                              className="text-xs"
+                            />
                           </div>
                           {allocs.length > 0 && (
                             <div className="border-t pt-2 space-y-1">

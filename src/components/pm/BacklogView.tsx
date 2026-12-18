@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Task, Sprint, Milestone, Section, useUpdateTask, useDeleteTask, useCreateTask, useCreateSection, useDeleteSection, useTaskDependencies, useCreateTaskDependency, useDeleteTaskDependency, useTaskAttachments } from "@/hooks/useProjects";
 import { StatusBadge, PriorityBadge } from "./TaskStatusBadge";
 import { Button } from "@/components/ui/button";
@@ -109,7 +110,7 @@ function InlineOwnerPicker({ task }: { task: Task }) {
   useEffect(() => {
     if (!query.trim()) { setResults([]); return; }
     const timeout = setTimeout(async () => {
-      const { data } = await supabase.from("profiles").select("id, full_name").ilike("full_name", `%${query}%`).limit(6);
+      const { data } = await supabase.from("profiles").select("id, full_name").match(ACTIVE_PROFILE).ilike("full_name", `%${query}%`).limit(6);
       setResults(data || []);
     }, 250);
     return () => clearTimeout(timeout);

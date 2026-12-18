@@ -119,6 +119,23 @@ export const PortalUsersTab = ({ searchQuery }: PortalUsersTabProps) => {
   return (
     <Card>
       <CardContent className="p-4 space-y-4">
+        {/* One home for portal logins. This screen stays for approving and
+            activating a distributor's own users; the full cross-portal view,
+            including which staff security profile a login also holds, lives in
+            User Management so it is not managed in two places with two sets of
+            rules. */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+          <span className="text-muted-foreground">
+            Looking for every portal login across all distributors?
+          </span>
+          <a
+            href="/admin"
+            className="font-medium text-primary underline underline-offset-4"
+          >
+            Open Portal Users in User Management
+          </a>
+        </div>
+
         {/* Filters */}
         <div className="flex flex-wrap gap-3">
           <Select value={statusFilter} onValueChange={setStatusFilter}>

@@ -395,6 +395,16 @@ export const PERMISSION_MODULES: PermissionModule[] = [
       { name: 'retailer_analytics', label: 'Retailer Analytics' },
       { name: 'retailer_bulk_import', label: 'Bulk Import' },
       { name: 'retailer_location_map', label: 'Location Map' },
+      {
+        name: 'retailer_duplicate_cleanup',
+        label: 'Duplicate Clean-up',
+        subFeatures: [
+          // Read = may see the duplicate list. Edit = may actually merge.
+          // A holder may only merge shops they own; merging anyone's also needs
+          // module_all_retailers (edit). Both are re-checked on the server.
+          { name: 'action_retailer_merge', label: 'Merge duplicate retailers (read = see the list, edit = may merge)' },
+        ]
+      },
     ]
   },
   {
@@ -519,6 +529,16 @@ export const PERMISSION_MODULES: PermissionModule[] = [
       { name: 'beat_analytics', label: 'Beat Analytics' },
       { name: 'beat_retailer_assignment', label: 'Retailer Assignment' },
       { name: 'beat_travel_allowance', label: 'Travel Allowance' },
+      {
+        name: 'beat_designer',
+        label: 'Beat Designer (AI)',
+        subFeatures: [
+          // Read = may open the designer and generate/see a plan.
+          // Edit = may apply a plan to the live beats, or undo one.
+          // Re-checked on the server by every Beat Designer function.
+          { name: 'action_beat_designer', label: 'Re-cut beats from the map (read = plan and preview, edit = apply to live beats)' },
+        ]
+      },
     ]
   },
   {
@@ -641,6 +661,66 @@ export const PERMISSION_MODULES: PermissionModule[] = [
           { name: 'order_on_behalf', label: 'Place order on behalf' },
           { name: 'order_out_of_beat', label: 'Place out-of-beat orders' },
           { name: 'order_edit', label: 'Edit placed orders' },
+        ]
+      },
+    ]
+  },
+  {
+    name: 'communication_center',
+    label: 'Communication Center',
+    features: [
+      {
+        name: 'comm_whatsapp',
+        label: 'WhatsApp',
+        subFeatures: [
+          { name: 'comm_whatsapp_view', label: 'View WhatsApp Tab' },
+          { name: 'comm_whatsapp_send', label: 'Send Messages' },
+          { name: 'comm_whatsapp_templates', label: 'Manage Templates' },
+          { name: 'comm_whatsapp_config', label: 'Sender / Config Settings' },
+        ]
+      },
+      {
+        name: 'comm_journey_builder',
+        label: 'Journey Builder',
+        subFeatures: [
+          { name: 'comm_journey_view', label: 'View Journeys' },
+          { name: 'comm_journey_create', label: 'Create / Edit Journeys' },
+          { name: 'comm_journey_publish', label: 'Publish / Pause Journeys' },
+          { name: 'comm_journey_delete', label: 'Delete Journeys' },
+        ]
+      },
+      {
+        name: 'comm_meta',
+        label: 'Meta',
+        subFeatures: [
+          { name: 'comm_meta_view', label: 'View Meta Dashboard' },
+          { name: 'comm_meta_campaigns', label: 'Manage Campaigns' },
+          { name: 'comm_meta_organic_posts', label: 'Organic Posting' },
+        ]
+      },
+      {
+        name: 'comm_metaconn',
+        label: 'Meta Connection',
+        subFeatures: [
+          { name: 'comm_metaconn_view', label: 'View Connection Status' },
+          { name: 'comm_metaconn_manage', label: 'Connect / Disconnect Meta Account' },
+        ]
+      },
+      {
+        name: 'comm_gads',
+        label: 'Google Ads',
+        subFeatures: [
+          { name: 'comm_gads_view', label: 'View Google Ads dashboards and reports (read-only)' },
+          { name: 'comm_gads_manage', label: 'Create / publish / pause / enable campaigns (system administrators only, enforced on the server)' },
+        ]
+      },
+      {
+        name: 'comm_agentic_marketing',
+        label: 'Agentic Marketing',
+        subFeatures: [
+          { name: 'comm_agentic_marketing_view', label: 'View Agentic Marketing Tab' },
+          { name: 'comm_agentic_marketing_create', label: 'Plan / Create Draft Journeys' },
+          { name: 'comm_agentic_marketing_settings', label: 'Manage Guardrail Settings' },
         ]
       },
     ]

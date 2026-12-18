@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo, startTransition } from 'react';
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useOutletContext, useSearchParams, useNavigate } from 'react-router-dom';
 import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
@@ -16,7 +17,10 @@ import { toast } from 'sonner';
 import { VoiceSearchButton } from '@/components/VoiceSearchButton';
 import { CustomerPortalUser } from '@/hooks/useCustomerPortalAuth';
 import CustomerPhotoOrder from './CustomerPhotoOrder';
-import { useRetailerPriceBook, usePriceBookEntries } from '@/hooks/useRetailerPriceBook';
+import { useResolvedRetailerPrices } from '@/hooks/useResolvedRetailerPrices';
+import { useOrderCatalogue } from '@/hooks/useOrderCatalogue';
+import { PriceBookNotice } from '@/components/pricebooks/PriceBookNotice';
+import { formatCurrency } from '@/lib/money';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -78,31 +82,35 @@ const isGramUnit = (unit: string) => {
 const getConvertedPrice = (price: number, unit: string) =>
   isGramUnit(unit) ? price / 1000 : price;
 
-const getDisplayPrice = (price: number, unit: string) => {
-  if (isGramUnit(unit)) return `₹${(price / 1000).toFixed(2)} / gram`;
-  return `₹${price.toFixed(2)} / ${unit}`;
+const getDisplayPrice = (price: number, unit: string, fmt: (n: number) => string) => {
+  if (isGramUnit(unit)) return `${fmt(price / 1000)} / gram`;
+  return `${fmt(price)} / ${unit}`;
 };
 
 
 interface ProductPickerProps {
   products: Product[];
   selectedId?: string;
-  priceMap: Record<string, number>;
+  /** DB-resolved price for a product at a given quantity (null => use catalog default). */
+  resolvePriceFor: (productId: string, quantity: number) => { price: number; currency: string } | null;
   getProductScheme: (p: Product) => Scheme | null;
   formatScheme: (s: Scheme) => string;
   onSelect: (productId: string) => void;
 }
 
 const ProductPickerItem = memo(function ProductPickerItem({
-  product, selected, price, scheme, formatScheme, onSelect,
+  product, selected, price, priceCurrency, scheme, formatScheme, onSelect,
 }: {
   product: Product;
   selected: boolean;
   price: number;
+  priceCurrency?: string | null;
   scheme: Scheme | null;
   formatScheme: (s: Scheme) => string;
   onSelect: (id: string) => void;
 }) {
+  const { format: fmtCtx } = useCurrency();
+  const fmtMoney = (n: number) => (priceCurrency ? formatCurrency(n, priceCurrency) : fmtCtx(n));
   return (
     <CommandItem
       value={`${product.name} ${product.sku || ''}`}
@@ -117,7 +125,7 @@ const ProductPickerItem = memo(function ProductPickerItem({
           {scheme && <Gift size={10} className="text-emerald-600 shrink-0" />}
         </div>
         <div className="text-[10px] text-muted-foreground">
-          {product.sku && `SKU: ${product.sku} | `}₹{price.toFixed(2)}
+          {product.sku && `SKU: ${product.sku} | `}{fmtMoney(price)}
         </div>
         {scheme && (
           <div className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
@@ -134,7 +142,7 @@ interface ProductPickerPropsExt extends ProductPickerProps {
 }
 
 const ProductPicker = memo(function ProductPicker({
-  products, selectedId, priceMap, getProductScheme, formatScheme, onSelect, loading,
+  products, selectedId, resolvePriceFor, getProductScheme, formatScheme, onSelect, loading,
 }: ProductPickerPropsExt) {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -199,7 +207,8 @@ const ProductPicker = memo(function ProductPicker({
                     <ProductPickerItem
                       product={p}
                       selected={selectedId === p.id}
-                      price={priceMap[p.id] ?? p.rate}
+                      price={resolvePriceFor(p.id, 1)?.price ?? p.rate}
+                      priceCurrency={resolvePriceFor(p.id, 1)?.currency ?? null}
                       scheme={getProductScheme(p)}
                       formatScheme={formatScheme}
                       onSelect={onSelect}
@@ -216,6 +225,7 @@ const ProductPicker = memo(function ProductPicker({
 });
 
 const CustomerCatalog = () => {
+  const { format: fmtCtx } = useCurrency();
   const { retailer, cartCount } = useOutletContext<ContextType>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -258,7 +268,25 @@ const CustomerCatalog = () => {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: priceBookId } = useRetailerPriceBook(retailer.distributor_id, supabase);
+  // Database-resolved price book prices for this retailer (variant + slab + currency aware).
+  const { resolve: resolveDbPrice, currency: pbCurrency } = useResolvedRetailerPrices(retailer.id, supabase);
+  // The shop's price book decides what is listed here.
+  const orderBook = useOrderCatalogue({ retailerId: retailer.id });
+  const applyOrderBook = orderBook.apply;
+  const resolvePriceFor = useCallback(
+    (productId: string, quantity: number) => {
+      const row = resolveDbPrice(productId, null, quantity);
+      return row ? { price: row.price, currency: row.currency } : null;
+    },
+    [resolveDbPrice],
+  );
+  // Totals follow the resolved price-book currency when the customer has one.
+  const fmtMoney = useCallback(
+    (n: number) => (pbCurrency ? formatCurrency(n, pbCurrency) : fmtCtx(n)),
+    [pbCurrency, fmtCtx],
+  );
+
+
 
   // Fetch the globally enabled sales units from the Unit of Measure Master.
   // The customer portal should only display units that are actually enabled.
@@ -335,12 +363,12 @@ const CustomerCatalog = () => {
       territoriesById,
       retailer.id
     );
-    return filterAvailableProducts(rawProducts as any[], (p: any) => p.id, availabilityByProductId, ctx);
-  }, [rawProducts, retailer, retailerState, territoriesById, availabilityByProductId]);
+    return filterAvailableProducts(applyOrderBook(rawProducts as any[]), (p: any) => p.id, availabilityByProductId, ctx)
+      .filter((p: any) => !p.variants_only);
+  }, [rawProducts, applyOrderBook, retailer, retailerState, territoriesById, availabilityByProductId]);
 
   // Price book entries for all loaded products
   const productIds = useMemo(() => products.map(p => p.id), [products]);
-  const { data: priceMap = {} } = usePriceBookEntries(priceBookId, productIds, supabase);
 
   // Fetch active schemes
   const { data: schemes = [] } = useQuery({
@@ -469,7 +497,7 @@ const CustomerCatalog = () => {
     if (s.scheme_type === 'buy_x_get_y' && s.buy_quantity && s.free_quantity)
       return `Buy ${s.buy_quantity} Get ${s.free_quantity} Free`;
     if (s.discount_percentage) return `${s.discount_percentage}% Off`;
-    if (s.discount_amount) return `₹${s.discount_amount} Off`;
+    if (s.discount_amount) return `${fmtMoney(s.discount_amount)} Off`;
     return s.name;
   }, []);
 
@@ -531,7 +559,7 @@ const CustomerCatalog = () => {
     const applied: { name: string; saving: number }[] = [];
     for (const row of orderRows) {
       if (row.product && row.quantity > 0) {
-        const rawPrice = priceMap[row.product.id] ?? row.product.rate ?? 0;
+        const rawPrice = resolvePriceFor(row.product.id, row.quantity)?.price ?? row.product.rate ?? 0;
         const effectiveUnit = row.unit || row.product.unit || 'pc';
         const unitPrice = getConvertedPrice(rawPrice, effectiveUnit);
         const lineTotal = unitPrice * row.quantity;
@@ -553,7 +581,7 @@ const CustomerCatalog = () => {
       }
     }
     return { subtotal: sub, gstTotal: gst, discountTotal: discount, appliedSchemes: applied };
-  }, [orderRows, priceMap, gstMap, schemes]);
+  }, [orderRows, resolvePriceFor, gstMap, schemes]);
 
   const validRows = orderRows.filter(r => r.product && r.quantity > 0);
 
@@ -596,6 +624,8 @@ const CustomerCatalog = () => {
         />
       )}
 
+      <PriceBookNotice message={orderBook.message} />
+
       {/* Category Filter */}
       <Select value={selectedCategory} onValueChange={setSelectedCategory}>
         <SelectTrigger className="h-11 text-sm bg-card rounded-xl border-border/50 shadow-sm">
@@ -624,7 +654,9 @@ const CustomerCatalog = () => {
         <div className="divide-y divide-border/30">
           {orderRows.map((row, index) => {
             const scheme = row.product ? getProductScheme(row.product) : null;
-            const rawPrice = row.product ? (priceMap[row.product.id] ?? row.product.rate ?? 0) : 0;
+            const pbRow = row.product ? resolvePriceFor(row.product.id, row.quantity) : null;
+            const rawPrice = row.product ? (pbRow?.price ?? row.product.rate ?? 0) : 0;
+            const rowFmt = pbRow ? (n: number) => formatCurrency(n, pbRow.currency) : fmtMoney;
             const effectiveUnit = row.unit || row.product?.unit || 'pc';
             const unitPrice = row.product ? getConvertedPrice(rawPrice, effectiveUnit) : 0;
             const gstPct = row.product ? (gstMap[row.product.id] ?? 0) : 0;
@@ -665,7 +697,7 @@ const CustomerCatalog = () => {
                           <ProductPicker
                             products={products}
                             selectedId={row.product?.id}
-                            priceMap={priceMap}
+                            resolvePriceFor={resolvePriceFor}
                             getProductScheme={getProductScheme}
                             formatScheme={formatScheme}
                             onSelect={(productId) => handleProductSelect(row.id, productId)}
@@ -730,7 +762,7 @@ const CustomerCatalog = () => {
                     scheme && "bg-emerald-50/30 dark:bg-emerald-950/10"
                   )}>
                     <span className="text-[10px] text-muted-foreground">
-                      {getDisplayPrice(rawPrice, effectiveUnit)}
+                      {getDisplayPrice(rawPrice, effectiveUnit, rowFmt)}
                       {gstPct > 0 && <span className="ml-1">+{gstPct}% GST</span>}
                     </span>
                     {scheme && (
@@ -783,7 +815,7 @@ const CustomerCatalog = () => {
       <Card className="p-4 rounded-xl border-border/50 shadow-sm">
         <div className="flex justify-between items-center mb-1">
           <span className="text-sm text-muted-foreground">Subtotal</span>
-          <span className="text-sm font-medium text-foreground">₹{subtotal.toFixed(2)}</span>
+          <span className="text-sm font-medium text-foreground">{fmtMoney(subtotal)}</span>
         </div>
         {appliedSchemes.length > 0 && (
           <>
@@ -793,13 +825,13 @@ const CustomerCatalog = () => {
                   🎁 {s.name}
                 </span>
                 <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                  -₹{s.saving.toFixed(2)}
+                  -{fmtMoney(s.saving)}
                 </span>
               </div>
             ))}
             <div className="flex justify-between items-center mb-1 pt-1 border-t border-emerald-200/40 dark:border-emerald-800/40">
               <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">Total Offer Discount</span>
-              <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">-₹{discountTotal.toFixed(2)}</span>
+              <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">-{fmtMoney(discountTotal)}</span>
             </div>
           </>
         )}
@@ -807,17 +839,17 @@ const CustomerCatalog = () => {
           <>
             <div className="flex justify-between items-center mb-1">
               <span className="text-xs text-muted-foreground">CGST</span>
-              <span className="text-xs text-muted-foreground">₹{(gstTotal / 2).toFixed(2)}</span>
+              <span className="text-xs text-muted-foreground">{fmtMoney(gstTotal / 2)}</span>
             </div>
             <div className="flex justify-between items-center mb-2">
               <span className="text-xs text-muted-foreground">SGST</span>
-              <span className="text-xs text-muted-foreground">₹{(gstTotal / 2).toFixed(2)}</span>
+              <span className="text-xs text-muted-foreground">{fmtMoney(gstTotal / 2)}</span>
             </div>
           </>
         )}
         <div className="flex justify-between items-center pt-2 border-t border-border/40">
           <span className="text-base font-bold text-foreground">Total</span>
-          <span className="text-lg font-bold text-primary">₹{(subtotal - discountTotal + gstTotal).toFixed(2)}</span>
+          <span className="text-lg font-bold text-primary">{fmtMoney(subtotal - discountTotal + gstTotal)}</span>
         </div>
       </Card>
 

@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
 import { useNavigate } from 'react-router-dom';
 import { Trophy, Download, Share2, Copy } from 'lucide-react';
 import html2canvas from 'html2canvas';
@@ -44,6 +46,13 @@ const initials = (name: string | null) => {
   return (
     name.split(/\s+/).filter(Boolean).slice(0, 2).map(s => s[0]?.toUpperCase()).join('') || '?'
   );
+};
+
+/** 1st, 2nd, 3rd, 4th ... including the 11-13 exceptions. */
+const ordinal = (n: number) => {
+  const r100 = n % 100;
+  if (r100 >= 11 && r100 <= 13) return `${n}th`;
+  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 };
 
 const rankBadgeColor = (rank: number) => {
@@ -174,6 +183,17 @@ const PodiumPerson = ({
   );
 };
 
+/** One row of the live board, as leaderboard_standings returns it. */
+interface Standing {
+  rank: number;
+  user_id: string;
+  full_name: string;
+  profile_picture_url: string | null;
+  points: number;
+  is_me: boolean;
+  total_people: number;
+}
+
 export function LeaderboardBanner({ notification, onDismiss, isPreview, previewData, onClosePreview }: Props) {
   const navigate = useNavigate();
   const { company, headerLogo } = useCompanyData();
@@ -192,6 +212,49 @@ export function LeaderboardBanner({ notification, onDismiss, isPreview, previewD
   const periodTypeRaw = isPreview ? previewData?.period_type : (meta as any).period_type;
   const isWeekly = (periodTypeRaw ?? '').toLowerCase() === 'weekly';
   const hasTies = new Set(top3.map(t => t.rank)).size < top3.length;
+
+  /* The list under the podium is live, not the frozen snapshot: the whole
+     point of "where am I" is that it is true now. How many names to show is
+     configured once in gamification settings; 0 means everyone, scrolling. */
+  const { data: settings } = useQuery({
+    queryKey: ['leaderboard-banner-settings'],
+    staleTime: 10 * 60 * 1000,
+    queryFn: async () => {
+      const { data } = await supabase
+        .from('gamification_settings')
+        .select('leaderboard_banner_size, leaderboard_show_my_rank')
+        .limit(1)
+        .maybeSingle();
+      return (data as any) ?? { leaderboard_banner_size: 5, leaderboard_show_my_rank: true };
+    },
+  });
+  const boardSize = Number(settings?.leaderboard_banner_size ?? 5);
+  const showMyRank = settings?.leaderboard_show_my_rank !== false;
+
+  const periodType = (isPreview
+    ? (previewData as any)?.period_type
+    : (meta as any)?.period_type) ?? 'monthly';
+
+  const { data: standings = [] } = useQuery({
+    queryKey: ['leaderboard-standings', periodType, boardSize],
+    staleTime: 60 * 1000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('leaderboard_standings' as any, {
+        p_period_type: periodType, p_limit: boardSize,
+      });
+      if (error) throw error;
+      return ((data as any[]) ?? []) as Standing[];
+    },
+  });
+
+  const me = useMemo(() => standings.find(s => s.is_me) ?? null, [standings]);
+  /* The viewer's row is pinned separately only when it is not already in the
+     visible run -- otherwise it would appear twice. */
+  const listed = useMemo(() => {
+    if (boardSize <= 0) return standings;
+    return standings.slice(0, boardSize);
+  }, [standings, boardSize]);
+  const mePinned = showMyRank && me && !listed.some(s => s.user_id === me.user_id) ? me : null;
   const logoUrl = headerLogo ?? company?.logo_url ?? null;
 
   const captureBlob = async (): Promise<Blob | null> => {
@@ -425,32 +488,91 @@ export function LeaderboardBanner({ notification, onDismiss, isPreview, previewD
 
           {/* Details */}
           <div style={{ padding: '1.25rem 1.5rem' }}>
-            {top3.length === 0 ? (
-              <div style={{ textAlign: 'center', color: '#888', fontSize: 13, padding: '8px 0' }}>
-                No leaderboard data available.
-              </div>
-            ) : (
-              top3.map((t, idx) => (
+            {(() => {
+              /* The live board when it has loaded, otherwise the snapshot the
+                 notification was built with, so an old notification still
+                 renders rather than emptying out. */
+              const rows = standings.length > 0
+                ? listed.map(s => ({
+                    key: s.user_id, rank: s.rank, name: s.full_name,
+                    avatar: s.profile_picture_url, points: s.points, isMe: s.is_me }))
+                : top3.map(t => ({
+                    key: `${t.user_id ?? t.full_name}-${t.rank}`, rank: t.rank,
+                    name: t.full_name, avatar: t.profile_picture_url,
+                    points: t.total_points, isMe: false }));
+
+              if (rows.length === 0) {
+                return (
+                  <div style={{ textAlign: 'center', color: '#888', fontSize: 13, padding: '8px 0' }}>
+                    No leaderboard data available.
+                  </div>
+                );
+              }
+
+              const row = (r: typeof rows[number], last: boolean) => (
                 <div
-                  key={`${t.user_id ?? t.full_name}-${t.rank}`}
+                  key={r.key}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     gap: 12,
-                    padding: '10px 0',
-                    borderBottom: idx < top3.length - 1 ? '1px solid #eee' : 'none',
+                    padding: '10px 8px',
+                    margin: '0 -8px',
+                    borderRadius: r.isMe ? 10 : 0,
+                    // The viewer's own row is the one they are looking for.
+                    background: r.isMe ? '#EEF0FF' : 'transparent',
+                    boxShadow: r.isMe ? 'inset 0 0 0 1.5px #534AB7' : 'none',
+                    borderBottom: last || r.isMe ? 'none' : '1px solid #eee',
                   }}
                 >
-                  <Avatar url={t.profile_picture_url} name={t.full_name} size={36} />
-                  <div style={{ flex: 1, fontSize: 14, fontWeight: 500, color: '#1a0e3a' }}>
-                    {t.full_name ?? 'Unknown'}
+                  <div style={{
+                    width: 22, textAlign: 'right', fontSize: 13, fontWeight: 700,
+                    color: r.isMe ? '#534AB7' : '#9a94b8',
+                  }}>{r.rank}</div>
+                  <Avatar url={r.avatar} name={r.name} size={36} />
+                  <div style={{ flex: 1, fontSize: 14, fontWeight: r.isMe ? 700 : 500, color: '#1a0e3a' }}>
+                    {r.name ?? 'Unknown'}
+                    {r.isMe && (
+                      <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 700, color: '#534AB7' }}>
+                        YOU
+                      </span>
+                    )}
                   </div>
                   <div style={{ color: '#534AB7', fontSize: 14, fontWeight: 600 }}>
-                    {Number(t.total_points).toLocaleString()} pts
+                    {Number(r.points ?? 0).toLocaleString()} pts
                   </div>
                 </div>
-              ))
-            )}
+              );
+
+              return (
+                <>
+                  {/* Scrolls once the list is longer than a few names, so
+                      "everyone" stays usable without stretching the card. */}
+                  <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+                    {rows.map((r, idx) => row(r, idx === rows.length - 1))}
+                  </div>
+
+                  {/* Outside the listed names: their own standing, pinned, so a
+                      board they are not on still tells them where they are. */}
+                  {mePinned && (
+                    <div style={{ borderTop: '1px dashed #d9d5ea', marginTop: 8, paddingTop: 8 }}>
+                      {row({
+                        key: mePinned.user_id, rank: mePinned.rank, name: mePinned.full_name,
+                        avatar: mePinned.profile_picture_url, points: mePinned.points, isMe: true,
+                      }, true)}
+                    </div>
+                  )}
+
+                  {standings.length > 0 && (
+                    <div style={{ marginTop: 8, fontSize: 11.5, color: '#8b85a8', textAlign: 'center' }}>
+                      {me
+                        ? `You are ${ordinal(Number(me.rank))} of ${me.total_people}`
+                        : `${standings[0]?.total_people ?? standings.length} people on the board`}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
 

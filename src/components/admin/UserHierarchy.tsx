@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -19,6 +19,8 @@ interface HierarchyUser {
   role_name?: string;
   is_system_profile?: boolean;
   manager_id?: string;
+  /** False for anyone deactivated or marked inactive; hidden unless shown. */
+  is_active_user?: boolean;
   directReports: HierarchyUser[];
 }
 
@@ -87,9 +89,12 @@ const HierarchyRow = ({ user, level = 0 }: { user: HierarchyUser; level?: number
 
           {/* Name + Role */}
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-medium truncate leading-tight">
-              {user.full_name || user.username}
-            </p>
+            <div className="flex items-center gap-1 min-w-0">
+              <p className="text-xs font-medium truncate leading-tight">
+                {user.full_name || user.username}
+              </p>
+              {user.is_active_user === false && (<span className="shrink-0 text-[9px] px-1 py-px rounded bg-muted text-muted-foreground font-normal">deactivated</span>)}
+            </div>
           </div>
 
           {/* Role Badge */}
@@ -140,7 +145,11 @@ const OrgChartNode = ({ user }: { user: HierarchyUser }) => {
             </AvatarFallback>
           </Avatar>
         </div>
-        <p className="text-[11px] font-medium text-center mt-1 leading-tight truncate w-full">
+        <p
+          className={cn("text-[11px] font-medium text-center mt-1 leading-tight truncate w-full",
+            user.is_active_user === false && "text-muted-foreground italic")}
+          title={user.is_active_user === false ? "Deactivated" : undefined}
+        >
           {user.full_name || user.username}
         </p>
         <p className={cn("text-[9px] text-center truncate w-full", colors.text)}>
@@ -189,7 +198,13 @@ const FlatUserRow = ({ user }: { user: HierarchyUser }) => {
         </AvatarFallback>
       </Avatar>
       <div className="flex-1 min-w-0">
-        <p className="text-xs font-medium truncate leading-tight">{user.full_name || user.username}</p>
+        <p
+          className={cn("text-xs font-medium truncate leading-tight",
+            user.is_active_user === false && "text-muted-foreground italic")}
+          title={user.is_active_user === false ? "Deactivated" : undefined}
+        >
+          {user.full_name || user.username}
+        </p>
       </div>
       <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0 h-5 shrink-0 font-medium border", colors.bg, colors.text, colors.border)}>
         {user.role_name || 'No Role'}
@@ -213,6 +228,10 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'tree' | 'list'>('tree');
 
+  // This screen is where a deactivated person gets found and brought back, so
+  // it is the one list that may show them -- behind a toggle, off by default.
+  const [showInactive, setShowInactive] = useState(false);
+
   useEffect(() => {
     fetchHierarchy();
 
@@ -225,6 +244,13 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
     return () => { supabase.removeChannel(channel); };
   }, []);
 
+  const firstToggleRun = useRef(true);
+  useEffect(() => {
+    if (firstToggleRun.current) { firstToggleRun.current = false; return; }
+    fetchHierarchy();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showInactive]);
+
   const fetchHierarchy = async () => {
     try {
       setLoading(true);
@@ -235,7 +261,7 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
         { data: userProfiles, error: ue },
         { data: securityProfiles, error: se },
       ] = await Promise.all([
-        supabase.from('profiles').select('id, full_name, username, profile_picture_url'),
+        supabase.from('profiles').select('id, full_name, username, profile_picture_url, is_active, user_status'),
         supabase.from('employees').select('user_id, manager_id, secondary_manager_id'),
         supabase.from('user_profiles').select('user_id, profile_id'),
         supabase.from('security_profiles').select('id, name, is_system'),
@@ -246,9 +272,12 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
       const userMap = new Map<string, HierarchyUser>();
       const childToParent = new Map<string, string>();
 
+      const isActive = (p: any) => p?.is_active === true && p?.user_status === 'active';
+
       userProfiles?.forEach(up => {
         const profile = profiles?.find(p => p.id === up.user_id);
         if (!profile) return;
+        if (!showInactive && !isActive(profile)) return;
         const emp = employees?.find(e => e.user_id === up.user_id);
         const secProfile = securityProfiles?.find(sp => sp.id === up.profile_id);
 
@@ -260,6 +289,7 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
           role_name: secProfile?.name,
           is_system_profile: secProfile?.is_system || false,
           manager_id: emp?.manager_id,
+          is_active_user: isActive(profile),
           directReports: [],
         });
 
@@ -269,7 +299,7 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
       employees?.forEach(emp => {
         if (emp.manager_id && !userMap.has(emp.manager_id)) {
           const profile = profiles?.find(p => p.id === emp.manager_id);
-          if (profile) {
+          if (profile && (showInactive || isActive(profile))) {
             const mp = userProfiles?.find(up => up.user_id === emp.manager_id);
             const sp = mp ? securityProfiles?.find(s => s.id === mp.profile_id) : null;
             userMap.set(emp.manager_id, {
@@ -280,6 +310,7 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
               role_name: sp?.name || 'Manager',
               is_system_profile: sp?.is_system || false,
               manager_id: undefined,
+              is_active_user: isActive(profile),
               directReports: [],
             });
           }
@@ -359,6 +390,16 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
           <CardTitle className="flex items-center gap-2 text-base">
             <Users className="h-4 w-4" /> User Hierarchy
           </CardTitle>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-primary"
+                checked={showInactive}
+                onChange={(e) => setShowInactive(e.target.checked)}
+              />
+              Show deactivated
+            </label>
           <ToggleGroup type="single" value={viewMode} onValueChange={(v) => v && setViewMode(v as 'tree' | 'list')} size="sm">
             <ToggleGroupItem value="tree" aria-label="Tree view" className="h-7 w-7 p-0">
               <Network className="h-3.5 w-3.5" />
@@ -367,6 +408,7 @@ const UserHierarchy: React.FC<UserHierarchyProps> = ({ className }) => {
               <List className="h-3.5 w-3.5" />
             </ToggleGroupItem>
           </ToggleGroup>
+          </div>
         </div>
         {/* Role color legend */}
         <div className="flex flex-wrap gap-1.5 mt-2">

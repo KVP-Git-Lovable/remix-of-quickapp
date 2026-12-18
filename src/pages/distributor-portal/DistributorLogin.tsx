@@ -55,7 +55,7 @@ const DistributorLogin = () => {
       // Fetch the distributor user data
       const { data: distributorUser, error } = await supabase
         .from('distributor_users')
-        .select('*, distributors(name)')
+        .select('*, distributors(name, logo_url)')
         .eq('id', distributorUserId)
         .single();
 
@@ -114,7 +114,7 @@ const DistributorLogin = () => {
         // Check if user is a distributor user
         const { data: distributorUser, error: distributorError } = await supabase
           .from('distributor_users')
-          .select('*, distributors(name)')
+          .select('*, distributors(name, logo_url)')
           .eq('email', email)
           .eq('is_active', true)
           .single();

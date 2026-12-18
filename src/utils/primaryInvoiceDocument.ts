@@ -43,33 +43,9 @@ export interface PrimaryDocInput {
 }
 
 // ---------- Helpers ----------
-const INDIAN_STATE_CODES: Record<string, string> = {
-  'jammu and kashmir':'01','himachal pradesh':'02','punjab':'03','chandigarh':'04','uttarakhand':'05','haryana':'06','delhi':'07',
-  'rajasthan':'08','uttar pradesh':'09','bihar':'10','sikkim':'11','arunachal pradesh':'12','nagaland':'13','manipur':'14',
-  'mizoram':'15','tripura':'16','meghalaya':'17','assam':'18','west bengal':'19','jharkhand':'20','odisha':'21','orissa':'21',
-  'chhattisgarh':'22','madhya pradesh':'23','gujarat':'24','daman and diu':'25','dadra and nagar haveli':'26',
-  'maharashtra':'27','karnataka':'29','goa':'30','lakshadweep':'31','kerala':'32','tamil nadu':'33','puducherry':'34',
-  'andaman and nicobar islands':'35','telangana':'36','andhra pradesh':'37','ladakh':'38',
-};
-
-function stateCode(stateOrGstin?: string | null): string | null {
-  if (!stateOrGstin) return null;
-  const s = stateOrGstin.trim();
-  // GSTIN starts with 2-digit state code
-  if (/^\d{2}[A-Z]{5}/i.test(s)) return s.slice(0, 2);
-  const key = s.toLowerCase().replace(/[^a-z ]/g, '').trim();
-  return INDIAN_STATE_CODES[key] || null;
-}
-
-function stateLabel(state?: string | null, gstin?: string | null): string {
-  if (!state && !gstin) return '—';
-  const code = stateCode(gstin || state || '');
-  const name = state || '';
-  if (name && code) return `${name} (${code})`;
-  if (name) return name;
-  if (code) return `(${code})`;
-  return '—';
-}
+// The state table and the code lookup live in @/lib/indianStates now, so the
+// picker on every form and the code printed on the invoice cannot drift apart.
+import { stateCodeOf as stateCode, stateLabel } from '@/lib/indianStates';
 
 function fmtMoney(n: number): string {
   return (n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -184,8 +160,15 @@ export async function buildPrimaryInvoiceBlob(input: PrimaryDocInput): Promise<B
   // -------- Compute tax classification --------
   const sellerStateCode = stateCode(input.company?.gstin || input.company?.state || '') || null;
   const buyerStateCode = stateCode(input.distributor?.gst_number || input.distributor?.state || '') || null;
-  // POS = buyer state. If unknown, fall back to same-state.
-  const isInterState = !!(sellerStateCode && buyerStateCode && sellerStateCode !== buyerStateCode);
+  // The place of supply is what decides CGST+SGST against IGST. A buyer that
+  // carries neither a GSTIN nor a state leaves it unknowable, and defaulting to
+  // same-state quietly charges CGST+SGST on what may well be an interstate sale
+  // -- the right amount of tax under the wrong head. A distributor with no GSTIN
+  // on file still has to be invoiced, so keep issuing the document, but say on
+  // its face that the classification is unconfirmed rather than let a wrong
+  // split pass for a settled one.
+  const posUnconfirmed = !sellerStateCode || !buyerStateCode;
+  const isInterState = !posUnconfirmed && sellerStateCode !== buyerStateCode;
 
   // -------- Per-line computed numbers --------
   const computed = input.lines
@@ -506,11 +489,18 @@ export async function buildPrimaryInvoiceBlob(input: PrimaryDocInput): Promise<B
   ctx.cursorY -= 44;
 
   // -------- Terms & signatory --------
-  ensureSpace(ctx, 70);
+  ensureSpace(ctx, 86);
   drawLine(ctx, ctx.marginX, ctx.cursorY, ctx.width - ctx.marginX, ctx.cursorY, rgb(0.85,0.85,0.9));
   ctx.cursorY -= 14;
   drawText(ctx, 'TERMS & NOTES', ctx.marginX, ctx.cursorY, { size: 7.5, bold: true, color: rgb(0.45,0.45,0.55) });
-  drawText(ctx, input.company?.['terms_conditions' as keyof PrimaryDocCompany] as string || 'Payment due as per agreed terms. Goods once dispatched are subject to the distributor agreement. E. & O.E.', ctx.marginX, ctx.cursorY - 14, { size: 8, color: rgb(0.3,0.3,0.35), maxWidth: (ctx.width - ctx.marginX * 2) * 0.6 });
+  drawText(ctx, input.company?.['terms_conditions' as keyof PrimaryDocCompany] as string || 'Payment due as per agreed terms. Goods once dispatched are subject to the distributor agreement. E. & O.E.', ctx.marginX, ctx.cursorY - (posUnconfirmed ? 26 : 14), { size: 8, color: rgb(0.3,0.3,0.35), maxWidth: (ctx.width - ctx.marginX * 2) * 0.6 });
+
+  // Deliberately short and without maxWidth so it stays one line: the terms
+  // text below wraps, and a wrapping note would run straight into it.
+  if (posUnconfirmed) {
+    drawText(ctx, 'Place of supply unconfirmed - no GSTIN or state on file; taxed as intrastate.',
+      ctx.marginX, ctx.cursorY - 14, { size: 7.5, color: rgb(0.70, 0.25, 0.10) });
+  }
 
   drawRightText(ctx, `For ${input.company?.name || 'Company'}`, ctx.width - ctx.marginX, ctx.cursorY, { size: 9, bold: true });
   drawLine(ctx, ctx.width - ctx.marginX - 160, ctx.cursorY - 36, ctx.width - ctx.marginX, ctx.cursorY - 36, rgb(0.4,0.4,0.45), 0.8);

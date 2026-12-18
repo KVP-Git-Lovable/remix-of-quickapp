@@ -7,6 +7,7 @@ import { useCustomerPortalAuth, CustomerPortalUser } from '@/hooks/useCustomerPo
 import { useVoiceOrderAssistant, SUPPORTED_LANGUAGES, VoiceProduct } from '@/hooks/useVoiceOrderAssistant';
 import { VoiceAssistantBar } from '@/components/customer-portal/VoiceAssistantBar';
 import { VoiceOrderSummary } from '@/components/customer-portal/VoiceOrderSummary';
+import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mic, Camera, ShoppingCart, ChevronRight, Gift } from 'lucide-react';
@@ -48,7 +49,8 @@ const CustomerHome = () => {
           if (data.length < pageSize) break;
           from += pageSize;
         }
-        setProducts(all.map(p => ({
+        const book = await loadOrderCatalogue({ retailerId: retailer.id });
+        setProducts(applyCatalogue(all, book).map(p => ({
           id: p.id,
           name: p.name,
           rate: p.rate || 0,

@@ -56,6 +56,66 @@ const DEFAULT_COMPONENTS: TaxComponent[] = [
   { component_type: 'CESS', percentage: 0, is_enabled: false },
 ];
 
+/**
+ * How each head follows from the bracket's headline GST rate.
+ *
+ *  'half'        the intrastate pair -- CGST and SGST take half the rate each
+ *  'full'        the interstate alternative -- IGST carries the whole rate
+ *  'independent' rides on top of whichever of those applies, and is typed in
+ *
+ * A new head is one line here and one entry in DEFAULT_COMPONENTS: UTGST, for
+ * union territories, would be 'half' and nothing else would have to change.
+ */
+const COMPONENT_DERIVATION: Record<string, 'half' | 'full' | 'independent'> = {
+  CGST: 'half',
+  SGST: 'half',
+  IGST: 'full',
+  CESS: 'independent',
+};
+
+/** Fill every derived head from one headline rate, leaving CESS as typed. */
+function deriveComponents(rate: number, prev: TaxComponent[]): TaxComponent[] {
+  const r = Number.isFinite(rate) && rate > 0 ? rate : 0;
+  return prev.map(c => {
+    const how = COMPONENT_DERIVATION[c.component_type] ?? 'independent';
+    if (how === 'independent') return c;
+    const pct = how === 'half' ? +(r / 2).toFixed(2) : r;
+    // A zero bracket keeps its heads switched off; anything else turns them on,
+    // since CGST+SGST and IGST are both real heads for that rate.
+    return { ...c, percentage: pct, is_enabled: r > 0 };
+  });
+}
+
+/**
+ * What the bracket actually charges on one sale.
+ *
+ * CGST+SGST and IGST are alternatives chosen by the place of supply, never
+ * both, so adding all four heads together double-counts the GST -- which is
+ * why a correctly configured 5% bracket used to read "Total: 10%".
+ */
+function bracketTotal(components: TaxComponent[]): number {
+  let pair = 0, single = 0, extra = 0;
+  for (const c of components) {
+    if (!c.is_enabled) continue;
+    const how = COMPONENT_DERIVATION[c.component_type] ?? 'independent';
+    if (how === 'half') pair += c.percentage;
+    else if (how === 'full') single = Math.max(single, c.percentage);
+    else extra += c.percentage;
+  }
+  return +(Math.max(pair, single) + extra).toFixed(2);
+}
+
+/** The headline rate implied by heads already stored. */
+function headlineRate(components: TaxComponent[]): number {
+  let pair = 0, single = 0;
+  for (const c of components) {
+    const how = COMPONENT_DERIVATION[c.component_type] ?? 'independent';
+    if (how === 'half') pair += c.percentage;
+    else if (how === 'full') single = Math.max(single, c.percentage);
+  }
+  return +Math.max(pair, single).toFixed(2);
+}
+
 const PAGE_SIZE = 50;
 
 // Per-bracket inline product manager (also used for "unassigned")
@@ -100,6 +160,7 @@ const TaxMaster = () => {
   const [formEffectiveFrom, setFormEffectiveFrom] = useState('');
   const [formEffectiveTo, setFormEffectiveTo] = useState('');
   const [formComponents, setFormComponents] = useState<TaxComponent[]>(DEFAULT_COMPONENTS);
+  const [formRate, setFormRate] = useState<number>(0);
 
   useEffect(() => {
     if (!authLoading && hasAdminAccess) loadTaxes();
@@ -244,17 +305,27 @@ const TaxMaster = () => {
       const keys = Array.from(p.selected);
       const productIds = keys.filter(k => k.startsWith('p:')).map(k => k.slice(2));
       const variantIds = keys.filter(k => k.startsWith('v:')).map(k => k.slice(2));
-      const ops: PromiseLike<any>[] = [];
-      if (productIds.length) ops.push(supabase.from('products').update({ tax_master_id: p.targetBracket }).in('id', productIds));
-      if (variantIds.length) ops.push(supabase.from('product_variants').update({ tax_master_id: p.targetBracket }).in('id', variantIds));
-
+      const ops: Promise<any>[] = [];
+      if (productIds.length) ops.push(Promise.resolve(supabase.from('products').update({ tax_master_id: p.targetBracket }).in('id', productIds).select('id')));
+      if (variantIds.length) ops.push(Promise.resolve(supabase.from('product_variants').update({ tax_master_id: p.targetBracket }).in('id', variantIds).select('id')));
       const results = await Promise.all(ops);
       const failed = results.find((r: any) => r.error);
       if (failed) throw (failed as any).error;
-      toast.success(`Moved ${keys.length} item(s) to the selected bracket`);
+      // RLS can silently update 0 rows — verify what actually changed.
+      const movedCount = results.reduce((s: number, r: any) => s + (r.data?.length || 0), 0);
+      if (movedCount === 0) {
+        throw new Error('No records were updated — you may not have permission to change product tax brackets.');
+      }
+      if (movedCount < keys.length) {
+        toast.warning(`Moved ${movedCount} of ${keys.length} item(s); the rest could not be updated.`);
+      } else {
+        toast.success(`Moved ${movedCount} item(s) to the selected bracket`);
+      }
       updatePanel(key, { saving: false, selected: new Set() });
       await Promise.all([
         loadPanelProducts(key, bracketId),
+        // refresh destination panel too, if it's open
+        ...(expanded[p.targetBracket] ? [loadPanelProducts(p.targetBracket, p.targetBracket)] : []),
         loadTaxes(),
       ]);
     } catch (e: any) {
@@ -269,6 +340,7 @@ const TaxMaster = () => {
     setFormActive(true); setFormPrimary(true); setFormSecondary(true);
     setFormEffectiveFrom(''); setFormEffectiveTo('');
     setFormComponents(DEFAULT_COMPONENTS.map(c => ({ ...c })));
+    setFormRate(0);
     setDialogOpen(true);
   };
 
@@ -281,10 +353,12 @@ const TaxMaster = () => {
     setFormSecondary(tax.apply_to_secondary_orders);
     setFormEffectiveFrom(tax.effective_from || '');
     setFormEffectiveTo(tax.effective_to || '');
-    setFormComponents(DEFAULT_COMPONENTS.map(dc => {
+    const loaded = DEFAULT_COMPONENTS.map(dc => {
       const existing = tax.components.find(c => c.component_type === dc.component_type);
       return existing ? { ...existing } : { ...dc };
-    }));
+    });
+    setFormComponents(loaded);
+    setFormRate(headlineRate(loaded));
     setDialogOpen(true);
   };
 
@@ -343,6 +417,12 @@ const TaxMaster = () => {
     if (!formName.trim()) { toast.error('Tax name is required'); return; }
     const enabledComps = formComponents.filter(c => c.is_enabled);
     if (enabledComps.length === 0) { toast.error('Enable at least one tax component'); return; }
+    const pct = (t: string) => formComponents.find(c => c.component_type === t)?.percentage ?? 0;
+    const rateColumns = {
+      cgst_rate: pct('CGST'), sgst_rate: pct('SGST'),
+      igst_rate: pct('IGST'), cess_rate: pct('CESS'),
+      total_rate: bracketTotal(formComponents),
+    };
     setSaving(true);
     try {
       if (editingId) {
@@ -351,6 +431,11 @@ const TaxMaster = () => {
           description: formDescription || null, is_active: formActive,
           apply_to_primary_orders: formPrimary, apply_to_secondary_orders: formSecondary,
           effective_from: formEffectiveFrom || null, effective_to: formEffectiveTo || null,
+          // tax_masters carries its own copy of the rates and nothing used to
+          // write it, so the columns drifted from tax_components -- production
+          // had 2.50/2.50 here against 5.00/5.00 in the components. Written
+          // from the same form state now, so the two cannot disagree.
+          ...rateColumns,
         }).eq('id', editingId);
         if (error) throw error;
         await supabase.from('tax_components').delete().eq('tax_master_id', editingId);
@@ -370,6 +455,11 @@ const TaxMaster = () => {
           description: formDescription || null, is_active: formActive,
           apply_to_primary_orders: formPrimary, apply_to_secondary_orders: formSecondary,
           effective_from: formEffectiveFrom || null, effective_to: formEffectiveTo || null,
+          // tax_masters carries its own copy of the rates and nothing used to
+          // write it, so the columns drifted from tax_components -- production
+          // had 2.50/2.50 here against 5.00/5.00 in the components. Written
+          // from the same form state now, so the two cannot disagree.
+          ...rateColumns,
         }).select().single();
         if (error) throw error;
         const { error: compError } = await supabase.from('tax_components').insert(
@@ -419,7 +509,7 @@ const TaxMaster = () => {
             <SelectTrigger className="w-[220px] h-9"><SelectValue placeholder="Move to bracket…" /></SelectTrigger>
             <SelectContent>
               {taxes.filter(t => t.is_active && t.id !== bracketId).map(t => {
-                const total = t.components.filter(c => c.is_enabled).reduce((s, c) => s + c.percentage, 0);
+                const total = bracketTotal(t.components);
                 return <SelectItem key={t.id} value={t.id}>{t.name} ({total}%)</SelectItem>;
               })}
             </SelectContent>
@@ -588,7 +678,7 @@ const TaxMaster = () => {
               ) : taxes.map(tax => {
                 const compMap: Record<string, number> = {};
                 tax.components.filter(c => c.is_enabled).forEach(c => { compMap[c.component_type] = c.percentage; });
-                const totalPct = Object.values(compMap).reduce((s, v) => s + v, 0);
+                const totalPct = bracketTotal(tax.components);
                 const isOpen = !!expanded[tax.id];
 
                 return (
@@ -687,6 +777,29 @@ const TaxMaster = () => {
             </div>
 
             <div>
+              <Label className="mb-2 block">GST Rate</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  value={formRate}
+                  onChange={e => {
+                    const r = parseFloat(e.target.value) || 0;
+                    setFormRate(r);
+                    setFormComponents(deriveComponents(r, formComponents));
+                  }}
+                  min="0" max="100" step="0.01"
+                  className="w-32"
+                  placeholder="5"
+                />
+                <Percent className="h-4 w-4 text-muted-foreground" />
+                <p className="text-xs text-muted-foreground">
+                  The bracket's headline rate. CGST and SGST take half each, IGST takes
+                  the whole rate for interstate sales. Edit a head below to override.
+                </p>
+              </div>
+            </div>
+
+            <div>
               <Label className="mb-2 block">Tax Components</Label>
               <div className="space-y-3 border rounded-lg p-3">
                 {formComponents.map((comp, idx) => (
@@ -717,6 +830,11 @@ const TaxMaster = () => {
                     </div>
                   </div>
                 ))}
+                <p className="text-xs text-muted-foreground pt-1 border-t">
+                  Charged on a sale: <span className="font-medium">{bracketTotal(formComponents)}%</span>.
+                  CGST + SGST and IGST are alternatives decided by the place of supply,
+                  so only one of them applies to any one invoice.
+                </p>
               </div>
             </div>
 

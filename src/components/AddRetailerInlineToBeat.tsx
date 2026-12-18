@@ -1,7 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { compressImageFile, compressToTargetSize } from "@/utils/imageCompression";
 import { useTranslation } from "react-i18next";
-import { X, Camera, ScanLine, Store, ChevronsUpDown, Check, MapPin, User } from "lucide-react";
+import { X, Camera, ScanLine, Store, ChevronsUpDown, Check, MapPin, User, Loader2 } from "lucide-react";
+import { StateSelect } from "@/components/common/StateSelect";
+import { usePincodeLookup } from "@/hooks/usePincodeLookup";
+import { partsFromNominatim } from "@/lib/geocodeAddress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,12 +19,19 @@ import { toast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
+import { OptionPicker } from "@/components/retailer/OptionPicker";
+import { useRetailerFormConfig } from "@/hooks/useRetailerFormConfig";
+import { CONFIGURABLE_FIELDS, missingRequired, type RequiredKey } from "@/lib/retailerFormConfig";
+
+// This form has no parent type box.
+const FIELDS_ON_FORM = CONFIGURABLE_FIELDS.map((f) => f.key).filter((k) => k !== 'parent_type');
 import { useConnectivity } from "@/hooks/useConnectivity";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { addRetailerToSnapshot, updateBeatPlanInSnapshot } from "@/lib/myVisitsSnapshot";
 import { AddressSearch } from "@/components/common/AddressSearch";
-import { AddressRegionFields } from "@/components/common/AddressRegionFields";
-import { DEFAULT_COUNTRY, regionFromNominatim, type AddressSuggestion } from "@/lib/addressLookup";
+import { DEFAULT_COUNTRY, type AddressSuggestion } from "@/lib/addressLookup";
+import { RetailerCurrencyField } from "@/components/retailer/RetailerCurrencyField";
+import { useRetailerCurrencyConfig, useDistributorCurrency } from "@/hooks/useRetailerCurrency";
 
 interface AddRetailerInlineToBeatProps {
   open: boolean;
@@ -60,6 +71,8 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
 
   const [retailerData, setRetailerData] = useState({
     name: "",
+    contactName: "",
+    contactTitle: "",
     gstNumber: "",
     phone: "",
     address: "",
@@ -75,26 +88,40 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
     competitor2: "",
     competitor3: "",
     latitude: "",
+    pincode: "",
+    city: "",
+    state: "",
+    country: DEFAULT_COUNTRY,
+    district: "",
     longitude: "",
     photo_url: "",
-    manual_credit_score: "",
-    pincode: "",
-    state: "",
-    country: DEFAULT_COUNTRY
+    manual_credit_score: ""
   });
 
-  const categories = ["Category A", "Category B", "Category C"];
+  // Transaction currency: default from distributor, else company base currency.
+  const [currency, setCurrency] = useState<string | null>(null);
+  const [currencyTouched, setCurrencyTouched] = useState(false);
+  const { data: currencyConfig } = useRetailerCurrencyConfig();
+  const { data: distributorCurrency } = useDistributorCurrency(retailerData.selectedDistributors?.[0] || null);
+  useEffect(() => {
+    if (currencyTouched || !currencyConfig?.multiEnabled) return;
+    setCurrency(distributorCurrency || currencyConfig.baseCurrency || null);
+  }, [currencyTouched, currencyConfig, distributorCurrency]);
+
+
+
+  // Lists and mandatory fields come from Retailer Management > Form & Lists.
+  const { config: formConfig } = useRetailerFormConfig();
+  const star = (key: RequiredKey) => (formConfig.required.includes(key) ? ' *' : '');
   const parentTypes = ["Company", "Super Stockist", "Distributor"];
-  const retailTypes = ["Grocery Store", "Supermarket", "Convenience Store", "Provision Store", "General Store", "Milk Parlour", "Hotel", "Other"];
   const potentials = ["High", "Medium", "Low"];
-  const [customRetailType, setCustomRetailType] = useState("");
 
   // Load all users for owner dropdown
   const loadAllUsers = async () => {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name')
+        .select('id, full_name').match(ACTIVE_PROFILE)
         .order('full_name');
       
       if (error) throw error;
@@ -234,6 +261,9 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       pincode: s.pincode,
       state: s.state,
       country: s.country || prev.country,
+      // They belong to the old address; the PIN code lookup fills them again.
+      city: '',
+      district: '',
     }));
     const missing = [!s.pincode && 'PIN code', !s.state && 'state'].filter(Boolean).join(' and ');
     toast({
@@ -242,6 +272,24 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       duration: 3000,
     });
   };
+
+  const { place: pinPlace, loading: pinLoading } = usePincodeLookup(retailerData.pincode);
+
+  /* Fill State / Country / City from the pincode, once per pincode, so a
+     correction on a border pincode is not undone on the next keystroke. */
+  const pinFilledFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pinPlace || pinFilledFor.current === pinPlace.pincode) return;
+    pinFilledFor.current = pinPlace.pincode;
+    setRetailerData((prev: any) => {
+      const next = { ...prev };
+      if (pinPlace.state) next.state = pinPlace.state;
+      if (!String(prev.country || '').trim()) next.country = pinPlace.country;
+      if (!String(prev.city || '').trim() && pinPlace.taluka) next.city = pinPlace.taluka;
+      if (pinPlace.district) next.district = pinPlace.district;
+      return next;
+    });
+  }, [pinPlace]);
 
   const handleDistributorToggle = (distributorId: string) => {
     setRetailerData(prev => {
@@ -471,17 +519,20 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
   };
 
   const handleSave = async () => {
-    if (!retailerData.name || !retailerData.phone || !retailerData.address) {
-      toast({ title: 'Missing Information', description: 'Please fill in all required fields', variant: 'destructive' });
+    const missing: Record<string, string> = {};
+    if (!retailerData.name.trim()) missing.name = 'Retailer name is required';
+    if (!retailerData.address.trim()) missing.address = 'Address is required';
+    if (!beatId && !selectedBeatId) missing.beat = 'Beat is required';
+    Object.assign(missing, missingRequired(
+      formConfig,
+      { ...retailerData, territory: selectedTerritoryId },
+      { offline: isOffline, shown: FIELDS_ON_FORM },
+    ));
+    setLocationError(!!missing.location);
+    if (Object.keys(missing).length > 0) {
+      toast({ title: 'Missing Required Fields', description: Object.values(missing).join(' • '), variant: 'destructive' });
       return;
     }
-
-    if (!retailerData.latitude || !retailerData.longitude) {
-      setLocationError(true);
-      toast({ title: 'Location Required', description: 'Please tap the location button to capture GPS coordinates', variant: 'destructive' });
-      return;
-    }
-    setLocationError(false);
 
     if (!user) {
       toast({ title: 'Not signed in', description: 'Please sign in to continue', variant: 'destructive' });
@@ -500,8 +551,10 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
     const payload: any = {
       user_id: user.id,
       name: retailerData.name,
+      contact_name: retailerData.contactName || null,
+      contact_title: retailerData.contactTitle || null,
       gst_number: retailerData.gstNumber || null,
-      phone: retailerData.phone,
+      phone: retailerData.phone || null,
       address: retailerData.address,
       category: retailerData.category || null,
       beat_id: useBeatId,
@@ -519,11 +572,14 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       latitude: retailerData.latitude ? parseFloat(retailerData.latitude) : null,
       longitude: retailerData.longitude ? parseFloat(retailerData.longitude) : null,
       manual_credit_score: retailerData.manual_credit_score ? parseFloat(retailerData.manual_credit_score) : null,
-      pincode: retailerData.pincode.trim() || null,
-      state: retailerData.state.trim() || null,
-      country: retailerData.country.trim() || null,
+      state: retailerData.state || null,
+      pincode: retailerData.pincode || null,
+      city: retailerData.city || null,
+      country: retailerData.country || null,
+      district: retailerData.district || null,
       owner_id: selectedOwnerId || user.id,
       owner_name: selectedOwnerName || null,
+      ...(currencyConfig?.multiEnabled ? { currency: currency || null } : {}),
     };
 
     // NEW OFFLINE FEATURE: Save offline or online based on connectivity
@@ -644,7 +700,10 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       maybeTriggerWhatsAppVerification(data.id, payload.phone);
       const { sendRetailerWelcomeWhatsApp } = await import('@/utils/retailerWelcomeWhatsAppTrigger');
       sendRetailerWelcomeWhatsApp(data.id, payload.phone);
+      const { awardRetailerCreated } = await import('@/utils/gamificationEventDispatcher');
+      awardRetailerCreated({ id: data.id, latitude: payload.latitude, longitude: payload.longitude, source: 'beat_inline' });
     }
+
 
     toast({ title: 'Retailer Added', description: `${retailerData.name} added to ${beatName}` });
     
@@ -765,6 +824,8 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
   const resetForm = () => {
     setRetailerData({
       name: "",
+      contactName: "",
+      contactTitle: "",
       gstNumber: "",
       phone: "",
       address: "",
@@ -780,12 +841,14 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
       competitor2: "",
       competitor3: "",
       latitude: "",
+      pincode: "",
+      city: "",
+      state: "",
+      country: DEFAULT_COUNTRY,
+      district: "",
       longitude: "",
       photo_url: "",
-      manual_credit_score: "",
-      pincode: "",
-      state: "",
-      country: DEFAULT_COUNTRY
+      manual_credit_score: ""
     });
     setCapturedPhotoPreview(null);
     onClose();
@@ -943,7 +1006,28 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="phone">Phone *</Label>
+                <Label htmlFor="inline-contact-name">Contact Name{star('contact_name')}</Label>
+                <Input
+                  id="inline-contact-name"
+                  placeholder="Enter contact person name"
+                  value={retailerData.contactName}
+                  onChange={(e) => handleInputChange("contactName", e.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Title{star('contact_title')}</Label>
+                <OptionPicker
+                  value={retailerData.contactTitle}
+                  options={formConfig.contactTitles}
+                  onChange={(value) => handleInputChange("contactTitle", value)}
+                  placeholder="Select title"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="phone">Phone{star('phone')}</Label>
                 <Input
                   id="phone"
                   placeholder="Enter phone number"
@@ -952,7 +1036,7 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="gst">GST Number</Label>
+                <Label htmlFor="gst">GST Number{star('gst_number')}</Label>
                 <Input
                   id="gst"
                   placeholder="Enter GST number"
@@ -961,6 +1045,14 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                 />
               </div>
             </div>
+
+            <RetailerCurrencyField
+              className="space-y-1"
+              value={currency}
+              onChange={(v) => { setCurrencyTouched(true); setCurrency(v); }}
+            />
+
+
 
             <div className={cn("space-y-2", locationError && !retailerData.latitude && "ring-2 ring-destructive rounded-md p-2")}>
               <Label htmlFor="address">Address * {locationError && !retailerData.latitude && <span className="text-destructive text-xs ml-1">(GPS location required)</span>}</Label>
@@ -1084,17 +1176,19 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                         if (response.ok) {
                           const data = await response.json();
                           if (data.display_name) {
-                            handleInputChange('address', data.display_name);
-                            {
-                              // The located address also tells PIN code, state and country.
-                              const region = regionFromNominatim(data);
-                              setRetailerData(prev => ({
-                                ...prev,
-                                pincode: region.pincode || prev.pincode,
-                                state: region.state || prev.state,
-                                country: region.country || prev.country,
-                              }));
-                            }
+                            /* Keep the structured fields too, not just the
+                               joined display name -- one GPS tap should fill
+                               Pincode, City, State and Country as well. */
+                            const geo = partsFromNominatim(data.address);
+                            setRetailerData((prev: any) => ({
+                              ...prev,
+                              address: data.display_name,
+                              ...(geo.pincode ? { pincode: geo.pincode } : {}),
+                              ...(geo.city ? { city: geo.city } : {}),
+                              ...(geo.state ? { state: geo.state } : {}),
+                              ...(geo.district ? { district: geo.district } : {}),
+                              ...(geo.country ? { country: geo.country } : {}),
+                            }));
                             toast({ 
                               title: 'Address Found', 
                               description: 'Location address retrieved successfully',
@@ -1123,16 +1217,75 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                   <MapPin className="h-4 w-4" />
                 </Button>
               </div>
-              <AddressRegionFields
-                idPrefix="inline-retailer"
-                value={{ pincode: retailerData.pincode, state: retailerData.state, country: retailerData.country }}
-                onChange={(patch) => setRetailerData(prev => ({ ...prev, ...patch }))}
-              />
               {(retailerData.latitude && retailerData.longitude) && (
                 <p className="text-xs text-muted-foreground">
                   📍 GPS: {retailerData.latitude}, {retailerData.longitude}
                 </p>
               )}
+            </div>
+
+            {/* Pincode -> State / Country, same as the full Add Retailer page.
+                Resolved from the local pincode_master, so a rep standing in a
+                shop with no signal still gets the state filled in. */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="inline-pincode" className="flex items-center gap-1.5">
+                  Pincode{star('pincode')}
+                  {pinLoading && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
+                </Label>
+                <Input
+                  id="inline-pincode"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={retailerData.pincode}
+                  onChange={(e) => handleInputChange("pincode", e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6 digits"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="inline-city">City / Town{star('city')}</Label>
+                <Input
+                  id="inline-city"
+                  value={retailerData.city}
+                  onChange={(e) => handleInputChange("city", e.target.value)}
+                  placeholder="Town"
+                />
+              </div>
+            </div>
+
+            {pinPlace && (
+              <p className="text-xs flex items-start gap-1 text-muted-foreground -mt-1">
+                <MapPin className="h-3 w-3 mt-0.5 shrink-0" />
+                <span>
+                  {[pinPlace.taluka, pinPlace.district].filter(Boolean).join(', ')}
+                  {pinPlace.district || pinPlace.taluka ? ' · ' : ''}
+                  <span className="font-medium text-foreground">{pinPlace.state}</span>
+                  {pinPlace.confidence === 'ambiguous' && pinPlace.otherStates.length > 0 && (
+                    <span className="block text-amber-600 dark:text-amber-500">
+                      This pincode also covers {pinPlace.otherStates.join(', ')} — check the state.
+                    </span>
+                  )}
+                </span>
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="inline-state">State{star('state')}</Label>
+                <StateSelect
+                  value={retailerData.state || ''}
+                  onChange={(next) => handleInputChange("state", next)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="inline-country">Country{star('country')}</Label>
+                <Input
+                  id="inline-country"
+                  value={retailerData.country}
+                  onChange={(e) => handleInputChange("country", e.target.value)}
+                  placeholder="India"
+                />
+              </div>
             </div>
 
             {/* Manual Credit Score - Only show when credit management is enabled and mode is manual */}
@@ -1155,49 +1308,23 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Category</Label>
-                <Select value={retailerData.category} onValueChange={(value) => handleInputChange("category", value)}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select category" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {categories.map((cat) => (
-                      <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label>Category{star('category')}</Label>
+                <OptionPicker
+                  value={retailerData.category}
+                  options={formConfig.categories}
+                  onChange={(value) => handleInputChange("category", value)}
+                  placeholder="Select category"
+                />
               </div>
               <div className="space-y-2">
-                <Label>Retail Type</Label>
-                <Select 
-                  value={retailerData.retailType === "Other" ? "Other" : retailerData.retailType} 
-                  onValueChange={(value) => {
-                    handleInputChange("retailType", value);
-                    if (value !== "Other") {
-                      setCustomRetailType("");
-                    }
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {retailTypes.map((type) => (
-                      <SelectItem key={type} value={type}>{type}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {retailerData.retailType === "Other" && (
-                  <Input
-                    placeholder="Enter custom retail type"
-                    value={customRetailType}
-                    onChange={(e) => {
-                      setCustomRetailType(e.target.value);
-                      handleInputChange("retailType", e.target.value);
-                    }}
-                    className="mt-2"
-                  />
-                )}
+                <Label>Retail Type{star('retail_type')}</Label>
+                <OptionPicker
+                  value={retailerData.retailType}
+                  options={formConfig.retailTypes}
+                  allowCustom={formConfig.allowCustomType}
+                  onChange={(value) => handleInputChange("retailType", value)}
+                  placeholder="Select type"
+                />
               </div>
             </div>
 
@@ -1216,7 +1343,7 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
             </div>
 
             <div className="space-y-2">
-              <Label>Assign to Territory</Label>
+              <Label>Assign to Territory{star('territory')}</Label>
               <Popover open={territoryComboOpen} onOpenChange={setTerritoryComboOpen}>
                 <PopoverTrigger asChild>
                   <Button
@@ -1276,12 +1403,12 @@ export const AddRetailerInlineToBeat = ({ open, onClose, beatName, beatId, onRet
                   </Command>
                 </PopoverContent>
               </Popover>
-              <p className="text-xs text-muted-foreground">Optionally assign this retailer to a sales territory</p>
+              {!star('territory') && <p className="text-xs text-muted-foreground">Optionally assign this retailer to a sales territory</p>}
             </div>
 
             {/* Photo Capture */}
             <div className="space-y-2">
-              <Label>Retailer Photo</Label>
+              <Label>Retailer Photo{star('photo')}</Label>
               <div className="flex items-center gap-2">
                 <Button
                   type="button"

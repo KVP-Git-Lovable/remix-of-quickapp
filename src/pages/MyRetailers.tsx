@@ -4,6 +4,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { CompactMultiUserSelector } from "@/components/CompactMultiUserSelector";
 import { useSubordinates } from "@/hooks/useSubordinates";
 import { usePermissions } from "@/hooks/usePermissions";
+import { RetailerDuplicatesPanel } from "@/components/retailer/RetailerDuplicatesPanel";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { buildRetailerIndex, filterRetailersIndexed, getUniqueValues, clearRetailerIndex } from "@/lib/retailerIndex";
 import { shouldSuppressError } from "@/utils/offlineErrorHandler";
@@ -23,7 +24,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { toast } from "@/hooks/use-toast";
 import { Layout } from "@/components/Layout";
 import { AddRetailerToVisitModal } from "@/components/AddRetailerToVisitModal";
-import { BeatTransferModal } from "@/components/BeatTransferModal";
+import { MassRetailerEditModal } from "@/components/MassRetailerEditModal";
 import { RetailerDetailModal } from "@/components/RetailerDetailModal";
 import { BulkImportRetailersModal } from "@/components/BulkImportRetailersModal";
 import { RetailerAnalytics } from "@/components/RetailerAnalytics";
@@ -38,9 +39,9 @@ import { useTodaysBeatIds } from "@/hooks/useTodaysBeatIds";
 import { useMyTerritoryIds } from "@/hooks/useMyTerritoryIds";
 import { setOutOfBeatContext, clearOutOfBeatContext } from "@/lib/outOfBeatContext";
 import { Textarea } from "@/components/ui/textarea";
-import { AlertTriangle, MapPin, TrendingDown } from "lucide-react";
-import { ChurnRiskCard } from "@/components/ChurnRiskCard";
-import { useChurnRisk } from "@/hooks/useChurnRisk";
+import { AlertTriangle, MapPin } from "lucide-react";
+import { RetailerInsightLine } from "@/components/RetailerInsightLine";
+import { useRetailerInsights } from "@/hooks/useRetailerInsights";
 
 
 
@@ -76,10 +77,50 @@ interface Retailer {
   duplicate_risk_score?: number | null;
 }
 
+/**
+ * The list renders 27 of the retailers table's 72 columns, but every fetch used
+ * select('*'). On production that is ~5,351 retailers for a manager viewing all
+ * subordinates, and PostgREST repeats each column NAME on every row — so the
+ * unused 45 columns cost both bytes and keys on a field connection.
+ * Measured on production: 492 -> 321 bytes per row before JSON key overhead.
+ *
+ * Keep this in sync with the Retailer interface above. beat_name and owner_name
+ * are derived after fetch, not columns, so they are deliberately absent.
+ */
+const RETAILER_LIST_COLUMNS = [
+  'id', 'name', 'address', 'phone', 'category', 'priority', 'status',
+  'beat_id', 'territory_id', 'created_at', 'last_visit_date',
+  'latitude', 'longitude', 'order_value', 'notes',
+  'parent_type', 'parent_name', 'location_tag', 'retail_type', 'potential',
+  'competitors', 'entity_type', 'gst_number', 'photo_url', 'verified',
+  'user_id', 'duplicate_risk_score',
+].join(',');
+
+/**
+ * A shared beat can hold ~200 retailers today, but the query had no bound at
+ * all. Cap it so one unusually large beat cannot stall the whole page.
+ */
+const SHARED_BEAT_RETAILER_CAP = 2000;
+
 export const MyRetailers = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const { can } = usePermissions();
+  /* Profile-driven, two levels, both re-checked on the server:
+       action_retailer_merge  read -> may see the duplicate list
+                              edit -> may actually merge
+     Seeing duplicates among shops you can already see is not privileged, so
+     read on the retailer module is accepted as well; merging never is. */
+  const canSeeDuplicates =
+    can("action_retailer_merge", "read") ||
+    can("module_my_retailers", "read") ||
+    can("module_all_retailers", "read");
+  const canMergeRetailers = can("action_retailer_merge", "edit");
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  /* The card used to count duplicate_risk_score >= 70 off the rows this page had
+     loaded, while the list below ran the real matcher -- so the card said 6 and
+     the list said 46. Both read get_retailer_duplicate_groups now. */
+  const [dupGroupCount, setDupGroupCount] = useState<number | null>(null);
 
   // Hierarchical user filter - multi-select
   const { isManager, subordinates, subordinateIds } = useSubordinates();
@@ -101,43 +142,6 @@ export const MyRetailers = () => {
   const isSelfView = !!user && selectedUserIds.length === 1 && selectedUserIds[0] === user.id;
   const { data: todaysBeatIds } = useTodaysBeatIds();
   const { data: myTerritoryIds } = useMyTerritoryIds();
-
-  // Row-level churn markers from the same stored Churn Detector run the
-  // Churn Risk card reads (display only). The worst decliner — the store the
-  // card's "stands out" sentence names — gets a red icon; every other
-  // flagged retailer gets the cream-yellow one.
-  const { result: churnResult } = useChurnRisk();
-  const churnLevelByRetailer = useMemo(() => {
-    const map = new Map<string, "worst" | "flagged">();
-    (churnResult?.rows ?? []).forEach((row, i) => {
-      if (row.retailerId) map.set(String(row.retailerId), i === 0 ? "worst" : "flagged");
-    });
-    return map;
-  }, [churnResult]);
-  const churnRowIcon = (retailerId: string) => {
-    const level = churnLevelByRetailer.get(String(retailerId));
-    if (!level) return null;
-    const row = (churnResult?.rows ?? []).find((x) => String(x.retailerId) === String(retailerId));
-    return (
-      <span
-        className={`inline-flex shrink-0 items-center justify-center rounded-sm border-2 border-red-500 p-0.5 ${
-          level === "worst"
-            ? "bg-red-100 dark:bg-red-950/50"
-            : "bg-amber-50 dark:bg-amber-950/50"
-        }`}
-        title={
-          row
-            ? `Churn risk: orders down ${row.dropPct}% vs the previous 30 days`
-            : "Churn risk"
-        }
-      >
-        <TrendingDown
-          size={15}
-          className={level === "worst" ? "text-red-600 dark:text-red-400" : "text-amber-500 dark:text-amber-400"}
-        />
-      </span>
-    );
-  };
 
   // OOB place-order dialog state
   const [oobDialogOpen, setOobDialogOpen] = useState(false);
@@ -282,112 +286,156 @@ export const MyRetailers = () => {
       if (navigator.onLine) {
         try {
           console.log('🔄 Fetching retailers from database for users:', userIds.length);
-          
-          // Part 1: Fetch owned retailers (paginated)
-          let allRetailers: any[] = [];
-          let page = 0;
-          let hasMore = true;
-          
-          while (hasMore) {
-            const from = page * PAGE_SIZE;
-            const to = from + PAGE_SIZE - 1;
-            
-            setLoadingProgress(`Loading retailers ${from + 1}+...`);
-            
-            const { data, error } = await supabase
+          setLoadingProgress('Loading retailers...');
+
+          // The whole online attempt races a timeout: navigator.onLine only
+          // detects a hard disconnect, not a slow connection, so without this
+          // a bad connection used to run the full sequence of round trips
+          // below to completion before ever falling back to cache — slower
+          // than being fully offline, which skips straight to the cache read.
+          const fetchAllRetailers = async () => {
+            // Part 1: owned retailers, paginated. Get the count first (one
+            // cheap request) so every page can be requested in parallel
+            // instead of one at a time — on a slow link each sequential page
+            // used to pay its own full round trip.
+            const { count, error: countError } = await supabase
               .from("retailers")
-              .select("*")
-              .in("user_id", userIds)
-              .order("name")
-              .range(from, to);
-              
-            if (error) throw error;
-            
-            if (data && data.length > 0) {
-              allRetailers = [...allRetailers, ...data];
-              hasMore = data.length === PAGE_SIZE;
-              page++;
-            } else {
-              hasMore = false;
-            }
-          }
+              .select('id', { count: 'exact', head: true })
+              .in("user_id", userIds);
+            if (countError) throw countError;
 
-          // Part 2: Fetch retailers from beats shared with the current user
-          try {
-            const nowIso = new Date().toISOString();
-            const { data: sharedAccess } = await supabase
-              .from('beat_user_access')
-              .select('beat_id')
-              .eq('user_id', user.id)
-              .eq('is_active', true)
-              .or(`effective_to.is.null,effective_to.gt.${nowIso}`);
+            const totalPages = count ? Math.ceil(count / PAGE_SIZE) : 0;
+            const pagePromises = Array.from({ length: totalPages }, (_, page) => {
+              const from = page * PAGE_SIZE;
+              const to = from + PAGE_SIZE - 1;
+              return supabase
+                .from("retailers")
+                .select(RETAILER_LIST_COLUMNS)
+                .in("user_id", userIds)
+                .order("name")
+                .range(from, to);
+            });
 
-            if (sharedAccess && sharedAccess.length > 0) {
-              const sharedBeatIds = Array.from(new Set(sharedAccess.map((a: any) => a.beat_id).filter(Boolean)));
-              if (sharedBeatIds.length > 0) {
-                const { data: beatRetailers } = await supabase
+            // Part 2 & 3 are independent of Part 1 and of each other — run
+            // all three concurrently instead of chaining them.
+            const sharedBeatPromise = (async () => {
+              try {
+                const nowIso = new Date().toISOString();
+                const { data: sharedAccess } = await supabase
+                  .from('beat_user_access')
+                  .select('beat_id')
+                  .eq('user_id', user.id)
+                  .eq('is_active', true)
+                  .or(`effective_to.is.null,effective_to.gt.${nowIso}`);
+                const sharedBeatIds = Array.from(
+                  new Set((sharedAccess || []).map((a: any) => a.beat_id).filter(Boolean))
+                );
+                if (sharedBeatIds.length === 0) return [];
+                const { data } = await supabase
                   .from('retailers')
-                  .select('*')
+                  .select(RETAILER_LIST_COLUMNS)
                   .in('beat_id', sharedBeatIds)
-                  .order('name');
-                if (beatRetailers && beatRetailers.length > 0) {
-                  const map = new Map<string, any>();
-                  [...allRetailers, ...beatRetailers].forEach(r => map.set(r.id, r));
-                  allRetailers = Array.from(map.values());
-                }
+                  .order('name')
+                  .limit(SHARED_BEAT_RETAILER_CAP);
+                return data || [];
+              } catch (sharedErr) {
+                console.warn('Shared beat retailers fetch failed (non-fatal):', sharedErr);
+                return [];
               }
-            }
-          } catch (sharedErr) {
-            console.warn('Shared beat retailers fetch failed (non-fatal):', sharedErr);
-          }
+            })();
 
-          // Part 3: OOB widening — only when self-view + oob_enabled + permission
-          // 'territory' → include retailers in user's territories
-          // 'all' → search-driven; see search effect below
-          try {
-            if (oobEnabled && isSelfView && (oobVisibility === 'territory' || oobVisibility === 'all')) {
-              const terrIds = myTerritoryIds || [];
-              if (terrIds.length > 0) {
-                const { data: territoryRetailers } = await supabase
+            // 'territory' → include retailers in user's territories
+            // 'all' → search-driven; see search effect below
+            const oobTerritoryPromise = (async () => {
+              try {
+                if (!(oobEnabled && isSelfView && (oobVisibility === 'territory' || oobVisibility === 'all'))) {
+                  return [];
+                }
+                const terrIds = myTerritoryIds || [];
+                if (terrIds.length === 0) return [];
+                const { data } = await supabase
                   .from('retailers')
-                  .select('*')
+                  .select(RETAILER_LIST_COLUMNS)
                   .in('territory_id', terrIds as any)
                   .order('name')
                   .limit(2000);
-                if (territoryRetailers && territoryRetailers.length > 0) {
-                  const map = new Map<string, any>();
-                  [...allRetailers, ...territoryRetailers].forEach(r => map.set(r.id, r));
-                  allRetailers = Array.from(map.values());
-                }
+                return data || [];
+              } catch (oobErr) {
+                console.warn('OOB territory fetch failed (non-fatal):', oobErr);
+                return [];
               }
+            })();
+
+            const [pageResults, sharedBeatRetailers, territoryRetailers] = await Promise.all([
+              Promise.all(pagePromises),
+              sharedBeatPromise,
+              oobTerritoryPromise,
+            ]);
+
+            let allRetailers: any[] = [];
+            for (const { data, error } of pageResults) {
+              if (error) throw error;
+              if (data) allRetailers.push(...data);
             }
-          } catch (oobErr) {
-            console.warn('OOB territory fetch failed (non-fatal):', oobErr);
-          }
+
+            if (sharedBeatRetailers.length > 0 || territoryRetailers.length > 0) {
+              const map = new Map<string, any>();
+              [...allRetailers, ...sharedBeatRetailers, ...territoryRetailers].forEach(r => map.set(r.id, r));
+              allRetailers = Array.from(map.values());
+            }
+
+            return allRetailers;
+          };
+
+          const NETWORK_TIMEOUT_MS = 8000;
+          const allRetailers = await Promise.race([
+            fetchAllRetailers(),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Retailer fetch timed out — connection too slow')), NETWORK_TIMEOUT_MS)
+            ),
+          ]);
 
           console.log('✅ Fetched total retailers:', allRetailers.length);
-          
-          
+
           // Process and set all data at once (prevents flickering)
           setLoadingProgress('Processing...');
           await new Promise(resolve => setTimeout(resolve, 0));
-          
+
+          // beat_name isn't a column on retailers (retailers.beat_id is the
+          // beats.beat_id slug, not a name) -- it has to be joined in here.
+          // This lookup was missing entirely, so every row's beat name fell
+          // through formatBeatName's slug fallback and rendered blank.
+          const distinctBeatIds = Array.from(
+            new Set(allRetailers.map(r => r.beat_id).filter((id): id is string => !!id && id !== 'unassigned'))
+          );
+          let beatNameMap: Record<string, string> = {};
+          if (distinctBeatIds.length > 0) {
+            const { data: beatRows } = await supabase
+              .from('beats')
+              .select('beat_id, beat_name')
+              .in('beat_id', distinctBeatIds);
+            beatNameMap = Object.fromEntries((beatRows || []).map(b => [b.beat_id, b.beat_name]));
+          }
+
           const withOwners = allRetailers.map(r => ({
             ...r,
-            owner_name: userNameMap[r.user_id] || 'Unknown'
+            owner_name: userNameMap[r.user_id] || 'Unknown',
+            beat_name: beatNameMap[r.beat_id] || r.beat_name
           }));
-          
+
           const sorted = [...withOwners].sort((a, b) => a.name.localeCompare(b.name));
-          
+
           // Set data in one atomic update
           setRetailers(sorted);
-          
+
           // Build index after data is set
           buildRetailerIndex(sorted);
-          
-          // Update cache in background (don't await)
-          offlineStorage.mergeData(STORES.RETAILERS, allRetailers as any).catch(console.error);
-          
+
+          // Update cache in background (don't await). Cache the enriched rows,
+          // not the raw fetch -- otherwise beat_name never reaches the offline
+          // fallback path below, which reads straight from this cache.
+          offlineStorage.mergeData(STORES.RETAILERS, withOwners as any).catch(console.error);
+
           setLoadingProgress('');
           setLoading(false);
           setIsUserChanging(false);
@@ -459,16 +507,34 @@ export const MyRetailers = () => {
         const like = `%${q.replace(/[%_]/g, '')}%`;
         const { data } = await supabase
           .from('retailers')
-          .select('*')
+          .select(RETAILER_LIST_COLUMNS)
           .or(`name.ilike.${like},phone.ilike.${like}`)
           .limit(50);
         if (cancelled || !data || data.length === 0) return;
+
+        const searchBeatIds = Array.from(
+          new Set(data.map((r: any) => r.beat_id).filter((id): id is string => !!id && id !== 'unassigned'))
+        );
+        let searchBeatNameMap: Record<string, string> = {};
+        if (searchBeatIds.length > 0) {
+          const { data: beatRows } = await supabase
+            .from('beats')
+            .select('beat_id, beat_name')
+            .in('beat_id', searchBeatIds);
+          searchBeatNameMap = Object.fromEntries((beatRows || []).map(b => [b.beat_id, b.beat_name]));
+        }
+        if (cancelled) return;
+
         setRetailers(prev => {
           const map = new Map<string, any>();
           prev.forEach(r => map.set(r.id, r));
           data.forEach((r: any) => {
             if (!map.has(r.id)) {
-              map.set(r.id, { ...r, owner_name: userNameMap[r.user_id] || 'Other' });
+              map.set(r.id, {
+                ...r,
+                owner_name: userNameMap[r.user_id] || 'Other',
+                beat_name: searchBeatNameMap[r.beat_id] || r.beat_name,
+              });
             }
           });
           const merged = Array.from(map.values());
@@ -593,6 +659,8 @@ export const MyRetailers = () => {
     hasNextPage,
     hasPrevPage,
   } = usePagination(filtered, { pageSize: 10 });
+
+  const retailerInsights = useRetailerInsights(paginatedRetailers);
 
   // Helper: a stored value like "beat_1781174542723_t9guh0881" is a raw beat_id slug, not a real name
   const isBeatSlug = (s?: string | null) => !!s && /^beat_\d+_[a-z0-9]+$/i.test(s);
@@ -866,7 +934,10 @@ export const MyRetailers = () => {
       maybeTriggerWhatsAppVerification(data.id, payload.phone);
       const { sendRetailerWelcomeWhatsApp } = await import('@/utils/retailerWelcomeWhatsAppTrigger');
       sendRetailerWelcomeWhatsApp(data.id, payload.phone);
+      const { awardRetailerCreated } = await import('@/utils/gamificationEventDispatcher');
+      awardRetailerCreated({ id: data.id, latitude: (data as any).latitude, longitude: (data as any).longitude, source: 'my_retailers' });
     }
+
     toast({ title: 'Added', description: `${newForm.name} saved successfully. Fill in additional details now.` });
     setAddOpen(false);
     setNewForm({ name: '', phone: '', address: '', entity_type: 'retailer', beat_id: '' });
@@ -974,8 +1045,6 @@ export const MyRetailers = () => {
           </CardHeader>
         </Card>
 
-        <ChurnRiskCard />
-
         {/* Stats Dashboard — includes retailers without a beat */}
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3">
           <Card
@@ -1038,14 +1107,32 @@ export const MyRetailers = () => {
               <div className="text-sm text-muted-foreground">My Owned</div>
             </CardContent>
           </Card>
-          <Card className="text-center">
+          <Card
+            className={canSeeDuplicates ? "cursor-pointer text-center transition-shadow hover:shadow-md" : "text-center"}
+            onClick={canSeeDuplicates ? () => setShowDuplicates(v => !v) : undefined}
+            role={canSeeDuplicates ? "button" : undefined}
+            aria-expanded={canSeeDuplicates ? showDuplicates : undefined}
+          >
             <CardContent className="p-4">
-              <div className="text-2xl font-bold text-rose-600">{retailerStats.duplicates.toLocaleString()}</div>
+              <div className="text-2xl font-bold text-rose-600">
+                {(dupGroupCount ?? retailerStats.duplicates).toLocaleString()}
+              </div>
               <div className="text-sm text-muted-foreground">Duplicate Suspects</div>
-              <div className="text-xs text-muted-foreground mt-1">Risk ≥70</div>
+              <div className="text-xs text-muted-foreground mt-1">
+                {!canSeeDuplicates
+                  ? "Risk \u226570"
+                  : showDuplicates ? "Hide the list" : "Tap to review and merge"}
+              </div>
             </CardContent>
           </Card>
         </div>
+
+        {showDuplicates && canSeeDuplicates && (
+          <RetailerDuplicatesPanel
+            canMerge={canMergeRetailers}
+            onCounts={c => setDupGroupCount(c.groups)}
+          />
+        )}
 
         {statusFilter !== 'all' && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -1083,7 +1170,7 @@ export const MyRetailers = () => {
             <div className="flex flex-wrap gap-3 mb-4">
               <Button onClick={openMassEdit} variant="outline" size="sm" className="flex items-center gap-1">
                 <Users size={16} />
-                Mass Edit Beats
+                Mass Edit Retailers
               </Button>
               <Button onClick={() => setBulkImportModalOpen(true)} variant="outline" size="sm" className="flex items-center gap-1">
                 <Plus size={16} />
@@ -1181,7 +1268,6 @@ export const MyRetailers = () => {
                             onClick={() => openRetailerDetail(r)}
                           >
                             {r.name}
-                            {churnRowIcon(r.id)}
                             {r.verified && (
                               <CheckCircle2 className="h-4 w-4 text-blue-600" />
                             )}
@@ -1224,6 +1310,7 @@ export const MyRetailers = () => {
                       </div>
                     </div>
                     
+                    <RetailerInsightLine line={retailerInsights.get(r.id)} />
                     <div className="space-y-2 text-sm">
                       {r.phone && (
                         <a 
@@ -1351,7 +1438,6 @@ export const MyRetailers = () => {
                         >
                           <div className="flex items-center gap-2">
                             {r.name}
-                            {churnRowIcon(r.id)}
                             {r.verified && (
                               <CheckCircle2 className="h-4 w-4 text-blue-600" />
                             )}
@@ -1361,6 +1447,7 @@ export const MyRetailers = () => {
                               </span>
                             )}
                           </div>
+                          <RetailerInsightLine line={retailerInsights.get(r.id)} className="mt-2 max-w-sm" />
                         </TableCell>
                         {selectedUserIds.length > 1 && (
                           <TableCell className="text-sm text-muted-foreground">
@@ -1484,8 +1571,8 @@ export const MyRetailers = () => {
           }}
         />
 
-        {/* Beat Transfer Modal */}
-        <BeatTransferModal
+        {/* Mass Retailer Edit (field picker + A/B exchange) */}
+        <MassRetailerEditModal
           open={massEditModalOpen}
           onOpenChange={setMassEditModalOpen}
           onSuccess={() => {

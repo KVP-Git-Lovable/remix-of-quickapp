@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Calendar } from "@/components/ui/calendar";
 import { FileSpreadsheet, TrendingUp, CalendarIcon } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { AwardExplanationSheet } from "@/components/AwardExplanationSheet";
 import { toast } from "sonner";
 // xlsx loaded dynamically in handler
 import { format } from "date-fns";
@@ -27,7 +28,6 @@ interface PointDetail {
   action_type: string;
   reference_type: string | null;
   reference_id: string | null;
-  visit_id: string | null;
   retailer_id: string | null;
   retailer_name: string | null;
   metadata: any;
@@ -41,6 +41,8 @@ interface PointsDetailsModalProps {
 }
 
 export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: initialTimeFilter }: PointsDetailsModalProps) {
+  // Which award the reader asked "why did I get this?" about.
+  const [explainId, setExplainId] = useState<string | null>(null);
   const [pointDetails, setPointDetails] = useState<PointDetail[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedGame, setSelectedGame] = useState<string>("all");
@@ -127,6 +129,7 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
         points,
         reference_type,
         reference_id,
+        retailer_id,
         metadata,
         gamification_games(name),
         gamification_actions(action_name, action_type, gamification_games(name))
@@ -171,19 +174,24 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
       setSuggestedTimeFilter(null);
     }
 
-    // Collect all retailer IDs from multiple sources
+    // Resolve the retailer id for a points row from every place it can live
+    const resolveRetailerId = (item: any): string | null => {
+      const metadata = (item.metadata || {}) as Record<string, any>;
+      const ctx = (metadata.context || {}) as Record<string, any>;
+      return (
+        item.retailer_id ||
+        ctx.retailer_id ||
+        metadata.retailer_id ||
+        (item.reference_type === "retailer" ? item.reference_id : null) ||
+        null
+      );
+    };
+
+    // Collect all retailer IDs
     const retailerIds = new Set<string>();
-    
-    (data || []).forEach(item => {
-      // Check metadata for retailer_id (most reliable source)
-      const metadata = item.metadata as Record<string, any> | null;
-      if (metadata?.retailer_id) {
-        retailerIds.add(metadata.retailer_id);
-      }
-      // reference_id might be retailer_id directly
-      if (item.reference_id) {
-        retailerIds.add(item.reference_id);
-      }
+    (data || []).forEach((item: any) => {
+      const rid = resolveRetailerId(item);
+      if (rid) retailerIds.add(rid);
     });
 
     // Fetch retailer names for all collected IDs
@@ -203,10 +211,9 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
     }
 
     const formattedData: PointDetail[] = (data || []).map((item: any) => {
-      // Get retailer ID from metadata first (most reliable), then reference_id
-      const metadata = item.metadata as Record<string, any> | null;
-      const retailerId = metadata?.retailer_id || item.reference_id || null;
+      const retailerId = resolveRetailerId(item);
       const retailerName = retailerId ? retailerMap.get(retailerId) || null : null;
+
 
       return {
         id: item.id,
@@ -217,7 +224,6 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
         action_type: item.gamification_actions?.action_type || "",
         reference_type: item.reference_type,
         reference_id: item.reference_id,
-        visit_id: null,
         retailer_id: retailerId,
         retailer_name: retailerName,
         metadata: item.metadata
@@ -247,6 +253,8 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
       const exportData = filteredPoints.map(point => ({
         "Date & Time": format(new Date(point.earned_at), "dd MMM yyyy, HH:mm"),
         "Game Name": point.game_name,
+        "Activity": point.action_name || "-",
+
         "Retailer Name": point.retailer_name || "-",
         "Reference": point.reference_id || "-",
         "Points": point.points
@@ -282,6 +290,7 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
   const totalPoints = filteredPoints.reduce((sum, p) => sum + p.points, 0);
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[95vw] max-w-4xl max-h-[90vh] overflow-y-auto overflow-x-hidden p-2 sm:p-6">
         <DialogHeader className="pb-2">
@@ -441,7 +450,11 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
                   </div>
                 ) : (
                   filteredPoints.map((point) => (
-                    <div key={point.id} className="p-2 bg-muted/30 rounded-lg border">
+                    <div
+                      key={point.id}
+                      onClick={() => setExplainId(point.id)}
+                      className="p-2 bg-muted/30 rounded-lg border cursor-pointer active:bg-muted/60"
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex-1 min-w-0">
                           <div className="text-[10px] text-muted-foreground">
@@ -450,6 +463,12 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
                           <div className="font-medium text-xs truncate">
                             {point.game_name}
                           </div>
+                          {point.action_name && (
+                            <div className="text-[10px] text-muted-foreground truncate">
+                              {point.action_name}
+                            </div>
+                          )}
+
                           {point.retailer_name && (
                             <div className="text-[10px] text-primary truncate">
                               {point.retailer_name}
@@ -474,6 +493,7 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
                         <TableRow>
                           <TableHead className="text-xs">Date & Time</TableHead>
                           <TableHead className="text-xs">Game Name</TableHead>
+                          <TableHead className="text-xs">Activity</TableHead>
                           <TableHead className="text-xs">Retailer Name</TableHead>
                           <TableHead className="text-xs">Reference</TableHead>
                           <TableHead className="text-right text-xs">Points</TableHead>
@@ -482,23 +502,30 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
                       <TableBody>
                         {filteredPoints.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
+                            <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
                               No points earned in this period
                             </TableCell>
                           </TableRow>
                         ) : (
                           filteredPoints.map((point) => (
-                            <TableRow key={point.id}>
+                            <TableRow
+                              key={point.id}
+                              onClick={() => setExplainId(point.id)}
+                              className="cursor-pointer hover:bg-muted/50"
+                            >
                               <TableCell className="font-medium whitespace-nowrap text-xs">
                                 {format(new Date(point.earned_at), "dd MMM yyyy, HH:mm")}
                               </TableCell>
                               <TableCell className="text-xs">{point.game_name}</TableCell>
+                              <TableCell className="text-xs">{point.action_name || "-"}</TableCell>
+
                               <TableCell className="text-xs">
                                 {point.retailer_name && point.retailer_id ? (
                                   <a
                                     href={`/retailer/${point.retailer_id}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
                                     className="text-primary hover:underline font-medium"
                                   >
                                     {point.retailer_name}
@@ -508,16 +535,10 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
                                 )}
                               </TableCell>
                               <TableCell className="text-xs">
-                                {point.visit_id ? (
-                                  <a
-                                    href={`/visit-detail/${point.visit_id}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-primary hover:underline font-mono"
-                                    title={`Visit: ${point.visit_id}`}
-                                  >
-                                    #{point.visit_id.slice(0, 8)}...
-                                  </a>
+                                {point.reference_type ? (
+                                  <span className="text-muted-foreground capitalize">
+                                    {point.reference_type.replace(/_/g, " ")}
+                                  </span>
                                 ) : (
                                   <span className="text-muted-foreground">-</span>
                                 )}
@@ -614,5 +635,13 @@ export function PointsDetailsModal({ open, onOpenChange, userId, timeFilter: ini
         )}
       </DialogContent>
     </Dialog>
+
+    {/* Why did I get these points? Rendered beside the list rather than inside
+        it, so opening an explanation does not unmount the history behind it. */}
+    <AwardExplanationSheet
+      awardId={explainId}
+      onOpenChange={(v) => { if (!v) setExplainId(null); }}
+    />
+    </>
   );
 }

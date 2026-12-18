@@ -10,9 +10,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Button } from '@/components/ui/button';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { Check, ChevronsUpDown, X, Upload, Image as ImageIcon, Info } from 'lucide-react';
+import { Check, ChevronsUpDown, X, Upload, Image as ImageIcon, Info, Lock } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
+import { optimizeImage } from '@/utils/imageOptimizer';
 
 const daysOfWeek = [
   { value: 'monday', label: 'Monday' },
@@ -68,9 +69,11 @@ interface ProductFormData {
   unit: string;
   conversion_factor: number;
   rate: number;
+  mrp?: number | null;
   closing_stock: number;
   barcode: string;
   barcode_image_url?: string;
+  sku_image_url?: string;
   qr_code?: string;
   hsn_code?: string;
   tax_master_id?: string | null;
@@ -99,6 +102,18 @@ interface ProductFormFieldsProps {
   territories: Territory[];
   taxMasters?: TaxMasterOption[];
   onFormChange: (updates: Partial<ProductFormData>) => void;
+  priceLocked?: boolean;
+  /**
+   * Called when the user presses the ✕ on the barcode image preview. The
+   * parent owns the confirmation and the actual clearing, so that removing an
+   * image can be confirmed and the orphaned file cleaned up after the save.
+   * Omit it and the ✕ simply isn't rendered.
+   */
+  onRequestImageRemove?: () => void;
+  /**
+   * Same contract as `onRequestImageRemove`, for the product image.
+   */
+  onRequestProductImageRemove?: () => void;
 }
 
 export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
@@ -106,10 +121,14 @@ export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
   categories,
   territories,
   taxMasters = [],
-  onFormChange
+  onFormChange,
+  priceLocked = false,
+  onRequestImageRemove,
+  onRequestProductImageRemove
 }) => {
   const [territoryComboOpen, setTerritoryComboOpen] = useState(false);
   const [uploadingBarcode, setUploadingBarcode] = useState(false);
+  const [uploadingProductImage, setUploadingProductImage] = useState(false);
   const [recurringType, setRecurringType] = useState<'days' | 'weeks' | 'months'>('days');
   const [uoms, setUoms] = useState<Array<{ id: string; code: string; name: string; category: string | null; is_base: boolean }>>([]);
 
@@ -155,6 +174,44 @@ export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
       console.error('Error uploading barcode:', error);
     } finally {
       setUploadingBarcode(false);
+    }
+  };
+
+  // Writes the same column, bucket and path as the bulk "Images by SKU" upload
+  // (see src/utils/productImageBatchUpload.ts), so both routes are one source
+  // of truth: products/<SKU>.<ext>, overwritten in place, with a ?v= so the
+  // browser picks up a replacement instead of the cached file.
+  const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const sku = (form.sku || '').trim();
+    if (!sku) return;
+
+    setUploadingProductImage(true);
+    try {
+      const optimized = await optimizeImage(file, { maxDim: 1280, quality: 0.8 });
+      const path = `products/${sku}.${optimized.ext}`;
+
+      const { error } = await supabase.storage
+        .from('product-images')
+        .upload(path, optimized.blob, {
+          upsert: true,
+          contentType: optimized.mime,
+          cacheControl: '3600',
+        });
+
+      if (error) throw error;
+
+      const { data: { publicUrl } } = supabase.storage
+        .from('product-images')
+        .getPublicUrl(path);
+
+      onFormChange({ sku_image_url: `${publicUrl}?v=${Date.now()}` });
+    } catch (error) {
+      console.error('Error uploading product image:', error);
+    } finally {
+      setUploadingProductImage(false);
     }
   };
 
@@ -288,10 +345,42 @@ export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
         </div>
       </div>
 
+      {/* MRP — the printed ceiling. Kept next to Rate because the two are only
+          meaningful read against each other, and selling above MRP is a legal
+          problem rather than a rounding one. */}
+      <div className="grid grid-cols-2 gap-4">
+        <div>
+          <Label htmlFor="mrp">MRP (₹)</Label>
+          <Input
+            id="mrp"
+            type="number"
+            step="0.01"
+            min="0"
+            value={form.mrp ?? ''}
+            onChange={(e) =>
+              onFormChange({ mrp: e.target.value === '' ? null : parseFloat(e.target.value) })
+            }
+            placeholder="Printed on the pack"
+          />
+          {form.mrp != null && Number(form.rate) > Number(form.mrp) && (
+            <p className="text-xs text-destructive mt-1">
+              Rate is above MRP. An invoice cannot bill more than the printed price.
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground mt-1">
+            Leave blank if pack sizes differ — set it per variant instead.
+          </p>
+        </div>
+        <div />
+      </div>
+
       {/* Rate and Stock */}
       <div className="grid grid-cols-2 gap-4">
         <div>
-          <Label htmlFor="rate">Rate (₹) *</Label>
+          <Label htmlFor="rate" className="flex items-center gap-1.5">
+            Rate (₹) *
+            {priceLocked && <Lock className="h-3 w-3 text-muted-foreground" />}
+          </Label>
           <Input
             id="rate"
             type="number"
@@ -300,7 +389,14 @@ export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
             onChange={(e) => onFormChange({ rate: parseFloat(e.target.value) || 0 })}
             placeholder="0.00"
             required
+            disabled={priceLocked}
+            className={priceLocked ? 'bg-muted text-muted-foreground cursor-not-allowed' : ''}
           />
+          {priceLocked && (
+            <p className="text-xs text-muted-foreground mt-1">
+              Locked — click "Edit Price" above and confirm your password to change.
+            </p>
+          )}
         </div>
         <div>
           <Label htmlFor="closing_stock">Closing Stock</Label>
@@ -362,12 +458,72 @@ export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
       </div>
 
 
+      {/* Product Image Upload — writes sku_image_url, the same column the bulk
+          "Images by SKU" upload fills. */}
+      <div>
+        <Label htmlFor="product_image_upload">Product Image</Label>
+        <div className="flex items-center gap-2">
+          <Input
+            id="product_image_upload"
+            // Remount on change so the native "no file chosen" label resets
+            // after the image is cleared, instead of showing a stale filename.
+            key={form.sku_image_url || 'empty'}
+            type="file"
+            accept="image/*"
+            onChange={handleProductImageUpload}
+            disabled={uploadingProductImage || !(form.sku || '').trim()}
+            className="flex-1"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            disabled={uploadingProductImage || !(form.sku || '').trim()}
+            onClick={() => document.getElementById('product_image_upload')?.click()}
+          >
+            {uploadingProductImage ? (
+              <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            ) : (
+              <Upload className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
+        {!(form.sku || '').trim() && (
+          <p className="text-xs text-muted-foreground mt-1">
+            Enter the SKU first — the image is saved under the product's SKU.
+          </p>
+        )}
+        {form.sku_image_url && (
+          <div className="mt-2">
+            <div className="relative inline-block">
+              <img src={form.sku_image_url} alt="Product" className="h-20 object-contain border rounded" />
+              {onRequestProductImageRemove && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="icon"
+                  aria-label="Remove product image"
+                  title="Remove product image"
+                  className="absolute -top-2 -right-2 h-6 w-6 rounded-full shadow"
+                  onClick={onRequestProductImageRemove}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Barcode Upload */}
       <div>
         <Label htmlFor="barcode_upload">Barcode Image</Label>
         <div className="flex items-center gap-2">
           <Input
             id="barcode_upload"
+            // Remount on change so the native "no file chosen" label resets
+            // after the image is cleared, instead of showing a stale filename.
+            key={form.barcode_image_url || 'empty'}
             type="file"
             accept="image/*"
             onChange={handleBarcodeUpload}
@@ -389,7 +545,22 @@ export const ProductFormFields: React.FC<ProductFormFieldsProps> = ({
         </div>
         {form.barcode_image_url && (
           <div className="mt-2">
-            <img src={form.barcode_image_url} alt="Barcode" className="h-20 object-contain border rounded" />
+            <div className="relative inline-block">
+              <img src={form.barcode_image_url} alt="Barcode" className="h-20 object-contain border rounded" />
+              {onRequestImageRemove && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="icon"
+                  aria-label="Remove image"
+                  title="Remove image"
+                  className="absolute -top-2 -right-2 h-6 w-6 rounded-full shadow"
+                  onClick={onRequestImageRemove}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </div>

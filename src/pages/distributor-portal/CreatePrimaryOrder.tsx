@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { useNavigate, useParams } from 'react-router-dom';
 import { format } from 'date-fns';
 import { supabase } from '@/integrations/supabase/client';
@@ -17,6 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { toast } from 'sonner';
 import { PaymentDetailsCard } from '@/components/distributor-portal/PaymentDetailsCard';
 import ShippingAddressPicker from '@/components/distributor-portal/ShippingAddressPicker';
+import BillingAddressPicker, { distributorBillingAddress, distributorDeliveryAddress } from '@/components/distributor-portal/BillingAddressPicker';
 import { formatAddress, hasMinimumAddress } from '@/lib/addressFormat';
 import { useSavedAddresses } from '@/hooks/useSavedAddresses';
 import { useWarehouses } from '@/hooks/useWarehouses';
@@ -28,22 +30,45 @@ import { ChevronsUpDown } from 'lucide-react';
 import { resolveProduct } from '@/utils/resolveProduct';
 import { usePortalAvailability } from '@/hooks/usePortalAvailability';
 import { buildDistributorContext, filterAvailableProducts } from '@/utils/productAvailability';
+import { priceInUnit } from '@/lib/unitPrice';
+import { inCatalogue, loadOrderCatalogue, OPEN_CATALOGUE, type OrderCatalogue } from '@/lib/orderCatalogue';
+import { PriceBookNotice } from '@/components/pricebooks/PriceBookNotice';
 
 interface Category { id: string; name: string; }
-interface PriceBookEntry { product_id: string; variant_id: string | null; final_price: number; list_price: number; }
+interface PriceBookEntry {
+  product_id: string; variant_id: string | null; final_price: number; list_price: number;
+  price_book_id?: string | null; matched_on?: string | null;
+  /** The pack this price is for. null = any unit. */
+  uom_id?: string | null; uom_code?: string | null; conversion_to_base?: number | null;
+}
 interface Product {
-  id: string; name: string; category_id?: string; category_name?: string;
+  /** Unique per PICKER ROW: the product id for a base row, `<pid>__<vid>` for
+   *  a variant row. Not the id written to the order -- see base_product_id. */
+  id: string;
+  /** What actually goes on the order line. */
+  base_product_id?: string; variant_id?: string; variant_name?: string;
+  name: string; category_id?: string; category_name?: string;
   unit?: string; price?: number; priceBookPrice?: number;
+  priceBookId?: string | null; priceBookMatchedOn?: string | null;
+  /** The unit `price` / `priceBookPrice` are quoted in. Usually KG, not the base unit. */
+  priceBasisUnit?: string | null;
+  /** The product's own GST rate, when it sets one. */
+  gstPercent?: number | null;
   hsn_code?: string; sku?: string; image_url?: string; variants?: any[];
 }
-interface UomOption { code: string; name: string; }
+interface UomOption { code: string; name: string; conversionToBase?: number | null; }
 interface OrderItem {
   product_id: string; variant_id?: string; product_name: string; variant_name?: string;
   quantity: number; unit: string; unit_price: number; discount_percent: number;
   gst_percent: number; hsn_code?: string; sku?: string; image_url?: string;
   price_book_applied?: boolean; line_total: number; category_id?: string;
+  /** Which picker row filled this line, so the row can be found again when a
+   *  product and one of its variants are both on the list. */
+  row_key?: string;
   applied_scheme_id?: string | null;
   scheme_manually_set?: boolean;
+  price_book_id?: string | null;
+  price_matched_on?: string | null;
 }
 interface SchemeRow {
   id: string; name: string; scheme_type: string;
@@ -57,7 +82,13 @@ interface SchemeRow {
 
 const DEFAULT_GST = 18;
 
+/** 3 -> "3", 3.6 -> "3.6", 3.600 -> "3.6". Trailing zeros on a weight read
+ *  as noise, and 3.0000000001 is float drift, not a quantity. */
+const fmtQty = (q: number) =>
+  Number.isInteger(q) ? String(q) : String(Math.round(q * 1000) / 1000);
+
 const CreatePrimaryOrder = () => {
+  const { format: fmtMoney } = useCurrency();
   const navigate = useNavigate();
   const { id: editOrderId } = useParams();
   const isEditMode = Boolean(editOrderId);
@@ -74,7 +105,7 @@ const CreatePrimaryOrder = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [expectedDeliveryDate, setExpectedDeliveryDate] = useState('');
   const [shipping, setShipping] = useState<import('@/components/distributor-portal/ShippingAddressPicker').ShippingSelection>({
-    source: 'warehouse', warehouseId: null, savedAddressId: null,
+    source: 'onfile', warehouseId: null, savedAddressId: null,
     custom: { address_line1: '', address_line2: '', city: '', state: '', pincode: '', country: 'India', landmark: '', contact_person: '', contact_phone: '' },
     customLatitude: null, customLongitude: null, saveCustom: false, customLabel: '',
   });
@@ -82,6 +113,9 @@ const CreatePrimaryOrder = () => {
   const [loading, setLoading] = useState(false);
   const [productsLoading, setProductsLoading] = useState(true);
   const [priceBookName, setPriceBookName] = useState<string>('');
+  /** True when a winning book limits this distributor to its own products. */
+  const [catalogueRestricted, setCatalogueRestricted] = useState(false);
+  const [orderBook, setOrderBook] = useState<OrderCatalogue>(OPEN_CATALOGUE);
   const [creditLimit, setCreditLimit] = useState<number>(0);
   const [outstanding, setOutstanding] = useState<number>(0);
   const [existingOrder, setExistingOrder] = useState<any>(null);
@@ -99,6 +133,11 @@ const CreatePrimaryOrder = () => {
   const distributorId = localStorage.getItem('distributor_id');
   // Phase 7-3: distributor portal needs availability maps for its own ctx.
   const { availabilityByProductId, territoriesById } = usePortalAvailability();
+
+  const [billing, setBilling] = useState<import('@/components/distributor-portal/BillingAddressPicker').BillingSelection>({
+    source: 'distributor', savedAddressId: null,
+    custom: { address_line1: '', address_line2: '', city: '', state: '', pincode: '', country: 'India', landmark: '', contact_person: '', contact_phone: '' },
+  });
 
   const { warehouses: allWarehouses } = useWarehouses(distributorId);
   const { addresses: savedAddresses, create: createSavedAddress } = useSavedAddresses(distributorId);
@@ -152,8 +191,28 @@ const CreatePrimaryOrder = () => {
       setExistingOrder(data);
       setExpectedDeliveryDate(data.expected_delivery_date || '');
       setNotes(data.notes || '');
-      const src = (data as any).shipping_address_source as 'warehouse' | 'saved' | 'custom' | null;
-      if (src === 'warehouse' && (data as any).shipping_warehouse_id) {
+      // Reopening an order must show the billing identity it was placed
+      // with, not today's default.
+      const bsrc = (data as any).billing_address_source as 'distributor' | 'saved' | 'custom' | null;
+      if (bsrc === 'saved' && (data as any).billing_saved_address_id) {
+        setBilling(b => ({ ...b, source: 'saved', savedAddressId: (data as any).billing_saved_address_id }));
+      } else if (bsrc === 'custom' && (data as any).billing_address) {
+        setBilling(b => ({
+          ...b, source: 'custom',
+          custom: {
+            ...b.custom!,
+            address_line1: (data as any).billing_address,
+            state: (data as any).billing_state || '',
+            contact_person: (data as any).billing_contact_person || '',
+            contact_phone: (data as any).billing_contact_phone || '',
+          },
+        }));
+      }
+
+      const src = (data as any).shipping_address_source as 'onfile' | 'warehouse' | 'saved' | 'custom' | null;
+      if (src === 'onfile') {
+        setShipping(s => ({ ...s, source: 'onfile' }));
+      } else if (src === 'warehouse' && (data as any).shipping_warehouse_id) {
         setShipping(s => ({ ...s, source: 'warehouse', warehouseId: (data as any).shipping_warehouse_id }));
       } else if (src === 'saved' && (data as any).shipping_saved_address_id) {
         setShipping(s => ({ ...s, source: 'saved', savedAddressId: (data as any).shipping_saved_address_id }));
@@ -213,8 +272,11 @@ const CreatePrimaryOrder = () => {
       const today = new Date().toISOString().slice(0, 10);
       const { data, error } = await supabase
         .from('product_schemes')
-        .select('id, name, scheme_type, product_id, free_product_id, discount_percentage, discount_amount, buy_quantity, free_quantity, condition_quantity, min_order_value, start_date, end_date, is_active, applicability_type')
+        .select('id, name, scheme_type, product_id, free_product_id, discount_percentage, discount_amount, buy_quantity, free_quantity, condition_quantity, min_order_value, start_date, end_date, is_active, applicability_type, applies_to')
         .eq('is_active', true)
+        // A scheme meant for the counter is not a discount on what the
+        // distributor buys from the company.
+        .in('applies_to', ['primary', 'both'])
         .or(`start_date.is.null,start_date.lte.${today}`)
         .or(`end_date.is.null,end_date.gte.${today}`);
       if (error) throw error;
@@ -250,22 +312,51 @@ const CreatePrimaryOrder = () => {
         .from('product_categories').select('id, name').order('name');
       setCategories(categoriesData || []);
 
-      const { data: priceBookData } = await supabase
-        .from('distributor_price_books')
-        .select('price_book_id, price_books(id, name)')
-        .eq('distributor_id', distributorId).eq('is_active', true).maybeSingle();
-
+      // Resolved via the same scored resolver the retailer-side order entry
+      // uses (territory/category/is_standard fallback, explicit assignment
+      // still wins) instead of a single hardcoded distributor_price_books
+      // row -- so zone/state/city and other targeted books actually apply
+      // here too. Each product can now resolve from a different winning
+      // book, so there's no single "the" price book name to show anymore.
       let priceEntries: PriceBookEntry[] = [];
-      if (priceBookData?.price_book_id) {
-        const pb = priceBookData.price_books as any;
-        setPriceBookName(pb?.name || '');
-        const { data: entriesData } = await supabase
-          .from('price_book_entries')
-          .select('product_id, variant_id, final_price, list_price')
-          .eq('price_book_id', priceBookData.price_book_id).eq('is_active', true);
-        priceEntries = entriesData || [];
-        setPriceBookEntries(priceEntries);
+      const [resolvedRows, book] = await Promise.all([
+        fetchAllPaginated<any>((from, to) =>
+          (supabase as any).rpc('resolve_prices_for_distributor', {
+            p_distributor_id: distributorId,
+          }).range(from, to)),
+        loadOrderCatalogue({ distributorId }),
+      ]);
+      setOrderBook(book);
+      priceEntries = resolvedRows.map((row) => ({
+        product_id: row.product_id,
+        variant_id: row.variant_id ?? null,
+        final_price: Number(row.price) || 0,
+        list_price: Number(row.price) || 0,
+        price_book_id: row.price_book_id ?? null,
+        matched_on: row.matched_on ?? null,
+        uom_id: row.uom_id ?? null,
+        uom_code: row.uom_code ?? null,
+        conversion_to_base: row.conversion_to_base != null ? Number(row.conversion_to_base) : null,
+      }));
+      setPriceBookEntries(priceEntries);
+
+      // Does a book that won for this distributor limit what they may order?
+      // `restricts_catalogue` is the "only let these customers order the
+      // products in this book" switch on the price book page. Nothing read it
+      // until now, so a distributor was offered the whole catalogue however
+      // the switch was set.
+      let restrictingBookIds: string[] = [];
+      const winningBookIds = Array.from(new Set(
+        priceEntries.map((e) => e.price_book_id).filter(Boolean) as string[]));
+      if (winningBookIds.length > 0) {
+        const { data: restricting } = await supabase
+          .from('price_books')
+          .select('id')
+          .in('id', winningBookIds)
+          .eq('restricts_catalogue', true);
+        restrictingBookIds = ((restricting as any[]) || []).map((b) => b.id);
       }
+      const restrictToPriced = restrictingBookIds.length > 0;
 
       const productsData = await fetchAllPaginated<any>((from, to) =>
         supabase
@@ -276,41 +367,100 @@ const CreatePrimaryOrder = () => {
           .range(from, to)
       );
 
+      // Which unit each product's rate is quoted in. `price_basis_uom_id` is
+      // the answer and is NOT the base unit -- a product based in GRAM is
+      // normally priced per KG -- so a rate cannot be shown against a chosen
+      // unit until this is known.
+      const { data: uomCodeRows } = await supabase.from('uom_master').select('id, code, name');
+      const uomCodeById: Record<string, string> = {};
+      const uomNameById: Record<string, string> = {};
+      (uomCodeRows || []).forEach((u: any) => {
+        uomCodeById[u.id] = u.code;
+        uomNameById[u.id] = u.name;
+      });
+
       // Build product rows. Base products are routed through resolveProduct so any
       // variant with NULL overrides will inherit base fields identically (when this
       // surface starts expanding variants as picker rows). For now we list base only;
       // when a variant exists with own price/sku, resolveProduct(base, variant) yields
       // the merged display row consistent with order entry.
+      // One picker row per thing that can actually be ordered. A price book
+      // naming 44 products may hold 13 base rows and 31 variant rows, so
+      // listing base products alone showed 13 of the 44 and looked like the
+      // book had been cut down.
       const enriched = (productsData || []).flatMap((p: any) => {
-        const pe = priceEntries.find((e) => e.product_id === p.id && e.variant_id === null);
-        const baseResolved = resolveProduct(p, null);
-        const baseRow = {
-          ...p,
-          category_id: p.product_categories?.id ?? baseResolved.category_id,
-          category_name: p.product_categories?.name,
-          name: baseResolved.display_name,
-          sku: baseResolved.sku,
-          hsn_code: baseResolved.hsn_code,
-          image_url: baseResolved.image_url,
-          price: baseResolved.rate,
-          unit: baseResolved.base_unit || p.unit || 'pieces',
-          priceBookPrice: pe?.final_price,
+        const rowFor = (variant: any | null) => {
+          const r = resolveProduct(p, variant);
+          const pe = priceEntries.find(
+            (e) => e.product_id === p.id && (e.variant_id ?? null) === (variant?.id ?? null));
+          const basisUomId = variant?.price_basis_uom_id ?? p.price_basis_uom_id;
+          return {
+            ...p,
+            id: variant ? `${p.id}__${variant.id}` : p.id,
+            base_product_id: p.id,
+            variant_id: variant?.id,
+            variant_name: variant ? (variant.variant_name ?? null) : undefined,
+            category_id: p.product_categories?.id ?? r.category_id,
+            category_name: p.product_categories?.name,
+            name: r.display_name,
+            sku: r.sku,
+            hsn_code: r.hsn_code,
+            image_url: r.image_url,
+            price: r.rate,
+            unit: r.base_unit || p.unit || 'pieces',
+            priceBasisUnit: (basisUomId && uomCodeById[basisUomId])
+              || r.base_unit || p.unit || null,
+            gstPercent: r.gst_percentage != null ? Number(r.gst_percentage) : null,
+            priceBookPrice: pe?.final_price,
+            priceBookId: pe?.price_book_id ?? null,
+            priceBookMatchedOn: pe?.matched_on ?? null,
+          };
         };
-        return [baseRow];
+        const variants = Array.isArray(p.product_variants) ? p.product_variants : [];
+        return [rowFor(null), ...variants.map((v: any) => rowFor(v))];
       });
-      setProducts(enriched);
+      // With the switch on, the RESTRICTING book is the catalogue: only what
+      // it prices is offered. Not merely "anything with a price" -- a standard
+      // fallback book usually wins a few products as well, and those are not
+      // what the switch says. The book page promises "they see these N
+      // products and nothing else", so N has to be that book's own count.
+      const restrictingSet = new Set(restrictingBookIds);
+      const orderable = book.strict
+        ? enriched.filter((row: any) => inCatalogue(book, row.base_product_id, row.variant_id))
+        : restrictToPriced
+        ? enriched.filter((row: any) => row.priceBookId && restrictingSet.has(row.priceBookId))
+        : enriched;
+      setCatalogueRestricted(book.strict || restrictToPriced);
+      setProducts(orderable);
 
-      const productIds = enriched.map((p: any) => p.id);
+      // Real product ids. A variant row's `id` is `<product>__<variant>`, which
+      // is not a uuid -- passing those to `.in('product_id', ...)` fails the
+      // whole query, and the three below ask for the unit mappings, this
+      // distributor's stock and the supplier's. All three were coming back
+      // empty since picker rows started carrying composite ids, which is why
+      // every line offered one unit and every stock chip read "0 left".
+      const productIds = [...new Set(
+        (enriched as any[]).map((p: any) => p.base_product_id ?? p.id))];
       if (productIds.length > 0) {
-        const { data: uomRows } = await supabase
+        /* uom_id is read straight off the mapping and looked up in the
+           codes fetched above. product_uom_mapping has no foreign key to
+           uom_master, so the embed `uom_master(code, name)` could never
+           resolve -- PostgREST returned PGRST200 and the discarded error
+           left every line with a single unit. */
+        const { data: uomRows, error: uomErr } = await supabase
           .from('product_uom_mapping')
-          .select('product_id, is_default_sales, is_base, uom_master(code, name)')
+          .select('product_id, uom_id, is_default_sales, is_base, conversion_to_base')
           .in('product_id', productIds).eq('is_active', true);
+        if (uomErr) console.error('Could not load the unit ladder', uomErr);
         const uomMap: Record<string, UomOption[]> = {};
         (uomRows || []).forEach((r: any) => {
-          const u = r.uom_master; if (!u) return;
+          const code = uomCodeById[r.uom_id]; if (!code) return;
           if (!uomMap[r.product_id]) uomMap[r.product_id] = [];
-          const entry = { code: u.code, name: u.name };
+          const entry = {
+            code,
+            name: uomNameById[r.uom_id] ?? code,
+            conversionToBase: r.conversion_to_base != null ? Number(r.conversion_to_base) : null,
+          };
           if (r.is_default_sales) uomMap[r.product_id].unshift(entry);
           else uomMap[r.product_id].push(entry);
         });
@@ -369,6 +519,64 @@ const CreatePrimaryOrder = () => {
   const getProductPrice = (product: Product): number =>
     product.priceBookPrice ?? product.price ?? 0;
 
+  /**
+   * The price for this product in the pack being ordered.
+   *
+   * Three levels, in order. A book row naming the pack answers first and is
+   * used as it stands -- a tray of 24 priced at 400 is not two trays of 12 at
+   * 200, so once the book names the pack that price IS the answer. Otherwise
+   * the any-unit row stands, and failing that the product's own rate; both of
+   * those are quoted per the product's price basis and have to be restated in
+   * the chosen unit before they mean anything.
+   *
+   * That last step did not exist here. The book quotes ADRAK 40G at Rs 319.05
+   * per KG, so a line ordered in GRAM was quoted Rs 319.05 per gram -- a
+   * thousandfold overcharge that reached the cart total and the saved order.
+   * The secondary order form has converted since the same bug was found there;
+   * both now share `priceInUnit` so they cannot drift apart again.
+   *
+   * Which price book wins is not decided here and is untouched by any of this:
+   * `resolve_prices_for_distributor` has already scored the books for this
+   * distributor. This only restates the number it returned.
+   */
+  const priceForUnit = (product: Product, unitCode?: string | null) => {
+    const rows = priceBookEntries.filter(
+      (e) => e.product_id === (product.base_product_id ?? product.id)
+          && (e.variant_id ?? null) === (product.variant_id ?? null),
+    );
+    const exact = unitCode
+      ? rows.find((e) => e.uom_code && e.uom_code.toUpperCase() === unitCode.toUpperCase())
+      : undefined;
+    const anyUnit = rows.find((e) => !e.uom_id);
+    const row = exact ?? anyUnit;
+    const resolved = row ? Number(row.final_price) || 0 : (product.price ?? 0);
+
+    const units = productUoms[product.base_product_id ?? product.id] || [];
+    const unitFactor = (code?: string | null) =>
+      code
+        ? units.find((u) => u.code.toUpperCase() === code.toUpperCase())?.conversionToBase ?? null
+        : null;
+
+    const price = exact
+      ? resolved
+      : priceInUnit({
+          baseRate: resolved,
+          priceBasisUnit: product.priceBasisUnit,
+          targetUnit: unitCode,
+          conversionToBase: unitFactor(unitCode),
+          priceBasisConversionToBase: unitFactor(product.priceBasisUnit),
+        });
+
+    return {
+      price,
+      bookId: row?.price_book_id ?? null,
+      matchedOn: row?.matched_on ?? null,
+      applied: !!row,
+      /** True when the book priced this exact pack rather than the base unit. */
+      packPriced: !!exact,
+    };
+  };
+
   const updateItem = (index: number, patch: Partial<OrderItem>) => {
     const updated = [...orderItems];
     updated[index] = { ...updated[index], ...patch };
@@ -403,7 +611,7 @@ const CreatePrimaryOrder = () => {
       return `${s.name} · Buy ${s.buy_quantity} Get ${s.free_quantity}`;
     }
     if (s.discount_percentage) return `${s.name} · ${s.discount_percentage}% off`;
-    if (s.discount_amount)     return `${s.name} · ₹${s.discount_amount} off`;
+    if (s.discount_amount)     return `${s.name} · ${fmtMoney(s.discount_amount)} off`;
     return s.name;
   };
 
@@ -452,6 +660,11 @@ const CreatePrimaryOrder = () => {
   const saveOrder = async (submit = false) => {
     const validItems = orderItems.filter((it) => it.product_id);
     if (validItems.length === 0) { toast.error('Please add at least one item'); return; }
+    const notSold = validItems.filter((it) => !inCatalogue(orderBook, it.product_id, it.variant_id));
+    if (notSold.length > 0) {
+      toast.error(`${notSold.map((it) => it.product_name).join(', ')} ${notSold.length === 1 ? 'is' : 'are'} not in this distributor's price book. Remove ${notSold.length === 1 ? 'it' : 'them'} to continue.`, { duration: 8000 });
+      return;
+    }
     if (submit) {
       const cfg = paymentConfig;
       const isImmediate = payment.paymentTerm === 'immediate';
@@ -460,7 +673,7 @@ const CreatePrimaryOrder = () => {
         const overLimit = newOutstanding > creditLimit;
         const allowBeyond = cfg?.allow_orders_beyond_limit;
         if (overLimit && !allowBeyond) {
-          toast.error(`Credit limit exceeded! Limit: ₹${creditLimit.toLocaleString('en-IN')}, Outstanding + this order (net of advance): ₹${newOutstanding.toLocaleString('en-IN')}.`, { duration: 6000 });
+          toast.error(`Credit limit exceeded! Limit: ${fmtMoney(creditLimit)}, Outstanding + this order (net of advance): ${fmtMoney(newOutstanding)}.`, { duration: 6000 });
           return;
         }
         if (overLimit && cfg?.approval_required_beyond_limit) {
@@ -473,7 +686,7 @@ const CreatePrimaryOrder = () => {
       const minAdvance = cfg?.require_advance_payment && cfg?.advance_payment_pct > 0
         ? Math.round((totals.grandTotal * Number(cfg.advance_payment_pct)) / 100) : 0;
       if (minAdvance > 0 && (payment.advanceAmount || 0) < minAdvance) {
-        toast.error(`Minimum advance payment of ₹${minAdvance.toLocaleString('en-IN')} (${cfg.advance_payment_pct}%) required`); return;
+        toast.error(`Minimum advance payment of ${fmtMoney(minAdvance)} (${cfg.advance_payment_pct}%) required`); return;
       }
       const proofRequired = cfg?.require_payment_proof || payment.paymentTerm === 'advance';
       if (proofRequired && !payment.paymentProofUrl) {
@@ -489,7 +702,19 @@ const CreatePrimaryOrder = () => {
     };
 
     try {
-      if (shipping.source === 'warehouse' && shipping.warehouseId) {
+      if (shipping.source === 'onfile') {
+        const addr = distributorDeliveryAddress(distributor);
+        if (addr) {
+          shippingSnapshot = {
+            shipping_address: addr,
+            shipping_address_source: 'onfile',
+            shipping_warehouse_id: null, shipping_saved_address_id: null,
+            shipping_latitude: null, shipping_longitude: null,
+            shipping_contact_person: distributor?.delivery_contact_person || null,
+            shipping_contact_phone: distributor?.delivery_contact_phone || null,
+          };
+        }
+      } else if (shipping.source === 'warehouse' && shipping.warehouseId) {
         const w = allWarehouses.find(x => x.id === shipping.warehouseId);
         if (w && w.address_line1) {
           shippingSnapshot = {
@@ -544,6 +769,63 @@ const CreatePrimaryOrder = () => {
       }
     } catch (err: any) { toast.error(err.message || 'Failed to save shipping address'); return; }
 
+    // Who the invoice names. A snapshot, not a live join: editing the address
+    // book later must never rewrite what an issued invoice said.
+    let billingSnapshot: any = {
+      billing_address: distributorBillingAddress(distributor) || null,
+      billing_address_source: 'distributor',
+      billing_saved_address_id: null,
+      billing_gstin: distributor?.gst_number || null,
+      billing_state: distributor?.billing_state || distributor?.state || null,
+      billing_contact_person: null, billing_contact_phone: null,
+    };
+
+    try {
+      if (billing.source === 'saved' && billing.savedAddressId) {
+        const a = savedAddresses.find(x => x.id === billing.savedAddressId);
+        if (a) {
+          billingSnapshot = {
+            billing_address: a.formatted_address || formatAddress(a),
+            billing_address_source: 'saved',
+            billing_saved_address_id: a.id,
+            billing_gstin: distributor?.gst_number || null,
+            billing_state: a.state || distributor?.billing_state || distributor?.state || null,
+            billing_contact_person: a.contact_person, billing_contact_phone: a.contact_phone,
+          };
+        }
+      } else if (billing.source === 'custom' && billing.custom && hasMinimumAddress(billing.custom)) {
+        let savedId: string | null = null;
+        if (billing.saveCustom) {
+          if (!billing.customLabel?.trim()) { toast.error('Enter a label for the billing address you want to save'); return; }
+          const created = await createSavedAddress({
+            label: billing.customLabel.trim(),
+            address_line1: billing.custom.address_line1!.trim(),
+            address_line2: billing.custom.address_line2 || null,
+            city: billing.custom.city!.trim(),
+            state: billing.custom.state || null,
+            pincode: billing.custom.pincode!.trim(),
+            country: billing.custom.country || 'India',
+            landmark: billing.custom.landmark || null,
+            contact_person: billing.custom.contact_person || null,
+            contact_phone: billing.custom.contact_phone || null,
+            latitude: null, longitude: null,
+            is_default: false,
+            address_type: 'billing',
+          });
+          savedId = created.id;
+        }
+        billingSnapshot = {
+          billing_address: formatAddress(billing.custom),
+          billing_address_source: 'custom',
+          billing_saved_address_id: savedId,
+          billing_gstin: distributor?.gst_number || null,
+          billing_state: billing.custom.state || distributor?.billing_state || distributor?.state || null,
+          billing_contact_person: billing.custom.contact_person || null,
+          billing_contact_phone: billing.custom.contact_phone || null,
+        };
+      }
+    } catch (err: any) { toast.error(err.message || 'Failed to save billing address'); return; }
+
     setLoading(true);
     try {
       let orderId = editOrderId as string | undefined;
@@ -553,8 +835,25 @@ const CreatePrimaryOrder = () => {
         utilization_pct: creditLimit > 0 ? Math.round((outstanding / creditLimit) * 100) : 0,
         captured_at: new Date().toISOString(),
       };
+      // Who the order is addressed to: the distributor directly above this
+      // one. A USS orders from its super stockist, a DD or SS from the
+      // company.
+      //
+      // Left unset, as it was on all 41 orders before this, the packing screen
+      // falls back to "any OEM picks it up". That happened to be right while
+      // every distributor sat directly under a company -- DD and SS both
+      // report to OEM -- but a USS reports to an SS, so its order skipped the
+      // super stockist and surfaced two levels up instead.
+      const { data: parentRow, error: parentErr } = await supabase
+        .from('distributors')
+        .select('parent_id')
+        .eq('id', distributorId)
+        .single();
+      if (parentErr) throw parentErr;
+
       const headerPayload: any = {
         distributor_id: distributorId, source_distributor_id: distributorId,
+        target_distributor_id: parentRow?.parent_id ?? null,
         expected_delivery_date: expectedDeliveryDate || null, notes,
         status: submit ? 'submitted' : 'draft',
         subtotal: totals.subtotal, discount_amount: totals.totalDiscount,
@@ -564,13 +863,17 @@ const CreatePrimaryOrder = () => {
         payment_proof_url: payment.paymentProofUrl,
         credit_snapshot: submit ? creditSnapshot : null,
         ...shippingSnapshot,
+        ...billingSnapshot,
       };
 
+      let replacedItemIds: string[] = [];
       if (isEditMode && orderId) {
         const { error: updErr } = await supabase.from('primary_orders').update(headerPayload).eq('id', orderId);
         if (updErr) throw updErr;
-        const { error: delErr } = await supabase.from('primary_order_items').delete().eq('order_id', orderId);
-        if (delErr) throw delErr;
+        const { data: oldRows, error: oldErr } = await supabase
+          .from('primary_order_items').select('id').eq('order_id', orderId);
+        if (oldErr) throw oldErr;
+        replacedItemIds = (oldRows || []).map((r: any) => r.id);
       } else {
         const orderNumber = `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
         const { data: created, error: orderError } = await supabase
@@ -590,6 +893,8 @@ const CreatePrimaryOrder = () => {
           quantity: it.quantity, unit: it.unit, unit_price: it.unit_price,
           discount_percent: it.discount_percent, tax_percent: it.gst_percent,
           line_total: Math.round((taxable + tax) * 100) / 100,
+          price_book_id: it.price_book_id ?? null,
+          price_matched_on: it.price_matched_on ?? null,
         };
       });
 
@@ -598,6 +903,13 @@ const CreatePrimaryOrder = () => {
         if (!isEditMode && orderId) await supabase.from('primary_orders').delete().eq('id', orderId);
         console.error('primary_order_items insert failed:', itemsError);
         throw itemsError;
+      }
+
+      // The old lines go only once the new ones are in, so a refused line (a
+      // price that has changed, a product taken off sale) never empties the order.
+      if (replacedItemIds.length > 0) {
+        const { error: delErr } = await supabase.from('primary_order_items').delete().in('id', replacedItemIds);
+        if (delErr) throw delErr;
       }
 
       toast.success(
@@ -613,7 +925,8 @@ const CreatePrimaryOrder = () => {
   };
 
   // ===== derived =====
-  const totalUnits = orderItems.reduce((s, it) => s + it.quantity, 0);
+  const totalUnits = Math.round(
+    orderItems.reduce((s, it) => s + Number(it.quantity || 0), 0) * 1000) / 1000;
   const thisOrderAmount = totals.grandTotal;
   const projectedOutstanding = outstanding + thisOrderAmount;
   const utilizationPct = creditLimit > 0
@@ -650,10 +963,10 @@ const CreatePrimaryOrder = () => {
 
   // ===== render =====
   return (
-    <div className="min-h-screen bg-gradient-to-b from-muted/40 via-muted/20 to-background pb-28 standalone-page">
-      <main className="max-w-6xl mx-auto px-4 lg:px-6 py-6 space-y-4">
+    <div className="bg-gradient-to-b from-muted/40 via-muted/20 to-background pb-28">
+      <main className="w-full px-4 lg:px-6 py-6 space-y-4">
         {/* Header */}
-        <div className="flex items-center gap-3">
+        <div className="dms-page-header flex items-center gap-3">
           <Button
             variant="ghost" size="icon" className="shrink-0 hover:bg-primary/10"
             onClick={() => navigate(isEditMode && editOrderId
@@ -724,6 +1037,8 @@ const CreatePrimaryOrder = () => {
           </CardContent>
         </Card>
 
+        <PriceBookNotice message={orderBook.message} />
+
         {/* Live credit strip */}
         {creditLimit > 0 && (
           <CreditStrip
@@ -740,6 +1055,8 @@ const CreatePrimaryOrder = () => {
         {/* Active stage */}
         {currentStep === 1 && (
           <CartStage
+            catalogueRestricted={catalogueRestricted}
+            priceForUnit={priceForUnit}
             categories={categories}
             selectedCategory={selectedCategory}
             setSelectedCategory={setSelectedCategory}
@@ -774,6 +1091,8 @@ const CreatePrimaryOrder = () => {
             distributorId={distributorId}
             shipping={shipping}
             setShipping={setShipping}
+            billing={billing}
+            setBilling={setBilling}
             expectedDeliveryDate={expectedDeliveryDate}
             setExpectedDeliveryDate={setExpectedDeliveryDate}
             notes={notes}
@@ -814,6 +1133,7 @@ const CreditStrip = ({
   creditLimit: number; availableCredit: number; thisOrder: number;
   utilizationPct: number; isExceeded: boolean; showRoomLeft: boolean; roomLeft: number;
 }) => {
+  const { format: fmtMoney } = useCurrency();
   const tone = isExceeded
     ? { wrap: "bg-amber-50 border-amber-200", bar: "bg-amber-500", pill: "bg-amber-100 text-amber-700 border-amber-300", label: "Over limit" }
     : { wrap: "bg-emerald-50 border-emerald-200", bar: "bg-emerald-500", pill: "bg-white text-emerald-700 border-emerald-300", label: "Within limit ✓" };
@@ -827,10 +1147,10 @@ const CreditStrip = ({
         <div className={cn("h-full transition-all", tone.bar)} style={{ width: `${utilizationPct}%` }} />
       </div>
       <div className="flex-1 text-xs text-foreground/80 truncate">
-        ₹{availableCredit.toLocaleString('en-IN')} available
-        <span className="text-muted-foreground"> · this order ₹{thisOrder.toLocaleString('en-IN')} · {utilizationPct}% used</span>
+        {fmtMoney(availableCredit)} available
+        <span className="text-muted-foreground"> · this order {fmtMoney(thisOrder)} · {utilizationPct}% used</span>
         {showRoomLeft && (
-          <span className="text-muted-foreground"> · ₹{roomLeft.toLocaleString('en-IN')} room left</span>
+          <span className="text-muted-foreground"> · {fmtMoney(roomLeft)} room left</span>
         )}
       </div>
       <Badge variant="outline" className={cn("text-[11px] px-2.5 py-0.5 rounded-full shrink-0", tone.pill)}>
@@ -847,13 +1167,52 @@ const CartStage = ({
   categories, selectedCategory, setSelectedCategory,
   products, productsLoading, productUoms, productStock, supplierStock,
   orderItems, updateItem, removeItem, addEmptyRow, getProductPrice, totals,
-  getApplicableSchemes, describeScheme,
+  getApplicableSchemes, describeScheme, catalogueRestricted, priceForUnit,
 }: any) => {
+  const { format: fmtMoney } = useCurrency();
+  /** What is being typed in each Qty box, by row index. Held as text so a
+   *  half-typed "3." is not reformatted to "3" under the cursor; cleared on
+   *  blur, when the committed number takes over. */
+  const [qtyDraft, setQtyDraft] = useState<Record<number, string>>({});
   const filtered = selectedCategory === 'all'
     ? products
     : selectedCategory === 'uncategorized'
       ? products.filter((p: Product) => !p.category_id)
       : products.filter((p: Product) => p.category_id === selectedCategory);
+
+  /**
+   * Categories of the products this distributor can actually order, with how
+   * many each holds.
+   *
+   * The filter used to list every row of product_categories, so it offered
+   * categories with nothing orderable behind them -- and once a price book
+   * limits the catalogue, most of them have nothing. Picking one then showed
+   * an empty list, which reads as the restriction being broken rather than
+   * the filter being wrong.
+   */
+  const categoryOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    (products as Product[]).forEach((p) => {
+      counts.set(p.category_id || 'uncategorized', (counts.get(p.category_id || 'uncategorized') ?? 0) + 1);
+    });
+    const nameOf = (id: string) =>
+      id === 'uncategorized'
+        ? 'Uncategorized'
+        : (categories as Category[]).find((c) => c.id === id)?.name
+          || (products as Product[]).find((p) => p.category_id === id)?.category_name
+          || 'Uncategorized';
+    return Array.from(counts.entries())
+      .map(([id, count]) => ({ id, name: nameOf(id), count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [products, categories]);
+
+  // A category that no longer has anything behind it would otherwise leave
+  // the picker showing an empty list under a filter that cannot match.
+  useEffect(() => {
+    if (selectedCategory !== 'all' && !categoryOptions.some((c) => c.id === selectedCategory)) {
+      setSelectedCategory('all');
+    }
+  }, [categoryOptions, selectedCategory, setSelectedCategory]);
 
   const showSupplier = supplierStock !== null;
   const [offersOpen, setOffersOpen] = useState(false);
@@ -881,6 +1240,13 @@ const CartStage = ({
             </span>
             Add Products
           </CardTitle>
+          {catalogueRestricted && (
+            /* A short list is otherwise indistinguishable from a broken one. */
+            <p className="text-xs text-muted-foreground">
+              {products.length} product{products.length === 1 ? '' : 's'} available — this
+              distributor's price book sets what can be ordered.
+            </p>
+          )}
           <div className="flex items-center gap-2">
             <Label className="text-xs text-muted-foreground">Category:</Label>
             <Select value={selectedCategory} onValueChange={setSelectedCategory}>
@@ -888,10 +1254,9 @@ const CartStage = ({
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All</SelectItem>
-                <SelectItem value="uncategorized">Uncategorized</SelectItem>
-                {categories.map((c: Category) => (
-                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                <SelectItem value="all">All ({products.length})</SelectItem>
+                {categoryOptions.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>{c.name} ({c.count})</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -918,7 +1283,7 @@ const CartStage = ({
         <div className="divide-y">
           {orderItems.map((item: OrderItem, index: number) => {
             const uomOptions = productUoms[item.product_id] || [];
-            const fallbackUnit = products.find((p: Product) => p.id === item.product_id)?.unit || item.unit || 'pieces';
+            const fallbackUnit = products.find((p: Product) => p.id === (item.row_key || item.product_id))?.unit || item.unit || 'pieces';
             const unitChoices: UomOption[] = uomOptions.length > 0
               ? uomOptions : [{ code: fallbackUnit, name: fallbackUnit }];
 
@@ -927,7 +1292,7 @@ const CartStage = ({
             const myLow = myStock <= 0;
             const myAmber = myStock > 0 && myStock < item.quantity;
 
-            const productLookup = products.find((p: Product) => p.id === item.product_id);
+            const productLookup = products.find((p: Product) => p.id === (item.row_key || item.product_id));
             const listPrice = productLookup?.price ?? item.unit_price;
             const hasDiscount = productLookup?.priceBookPrice !== undefined && listPrice > (productLookup?.priceBookPrice ?? 0);
             const savings = item.unit_price > 0 && hasDiscount
@@ -953,7 +1318,7 @@ const CartStage = ({
                       >
                         <span className="truncate">
                           {item.product_id
-                            ? (products.find((pr: Product) => pr.id === item.product_id)?.name ?? 'Choose product…')
+                            ? (products.find((pr: Product) => pr.id === (item.row_key || item.product_id))?.name ?? 'Choose product…')
                             : 'Choose product…'}
                         </span>
                         <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
@@ -982,13 +1347,24 @@ const CartStage = ({
                                     onSelect={(v) => {
                                       const prod = products.find((pr: Product) => pr.id === v);
                                       if (!prod) return;
-                                      const price = getProductPrice(prod);
-                                      const defaultUom = (productUoms[v] && productUoms[v][0]?.code) || prod.unit || 'pieces';
+                                      const basePid = prod.base_product_id ?? prod.id;
+                                      const defaultUom = (productUoms[basePid] && productUoms[basePid][0]?.code) || prod.unit || 'pieces';
+                                      const resolved = priceForUnit(prod, defaultUom);
+                                      const price = resolved.price;
                                       updateItem(index, {
-                                        product_id: prod.id, product_name: prod.name, unit: defaultUom,
+                                        product_id: basePid,
+                                        variant_id: prod.variant_id,
+                                        variant_name: prod.variant_name ?? undefined,
+                                        row_key: prod.id,
+                                        product_name: prod.name, unit: defaultUom,
                                         unit_price: price, hsn_code: prod.hsn_code,
+                                        // The product's own rate, not the 18% placeholder a blank
+                                        // row carries. ADRAK 40G is 5%, and was being taxed at 18.
+                                        gst_percent: prod.gstPercent ?? DEFAULT_GST,
                                         sku: (prod as any).sku, image_url: (prod as any).image_url,
-                                        price_book_applied: prod.priceBookPrice !== undefined,
+                                        price_book_applied: resolved.applied,
+                                        price_book_id: resolved.bookId,
+                                        price_matched_on: resolved.matchedOn,
                                         category_id: prod.category_id,
                                         line_total: item.quantity * price,
                                       });
@@ -1012,7 +1388,25 @@ const CartStage = ({
 
 
                   {/* Unit */}
-                  <Select value={item.unit} onValueChange={(v) => updateItem(index, { unit: v })} disabled={!item.product_id}>
+                  {/* Changing the unit re-prices the line. It used to change the
+                      label only, so a rate quoted per KG stayed on a line now
+                      ordered in grams. */}
+                  <Select
+                    value={item.unit}
+                    onValueChange={(v) => {
+                      const prod = products.find((p: Product) => p.id === (item.row_key || item.product_id));
+                      const patch: Partial<OrderItem> = { unit: v };
+                      if (prod) {
+                        const resolved = priceForUnit(prod, v);
+                        patch.unit_price = resolved.price;
+                        patch.price_book_applied = resolved.applied;
+                        patch.price_book_id = resolved.bookId;
+                        patch.price_matched_on = resolved.matchedOn;
+                      }
+                      updateItem(index, patch);
+                    }}
+                    disabled={!item.product_id}
+                  >
                     <SelectTrigger className="h-10 truncate"><SelectValue placeholder="Unit" /></SelectTrigger>
                     <SelectContent>
                       {unitChoices.map((u, i) => (
@@ -1023,18 +1417,33 @@ const CartStage = ({
                     </SelectContent>
                   </Select>
 
-                  {/* Qty */}
+                  {/* Qty.
+                      Decimal, because these are weights: 3.6 KG is a real
+                      order and the old input stripped the point, turning it
+                      into 36. The column is numeric(12,3), so three decimals
+                      survive the round trip; anything finer is rounded here
+                      rather than silently by the database. */}
                   <Input
-                    type="text" inputMode="numeric" pattern="[0-9]*"
-                    value={item.quantity === 0 ? '' : item.quantity}
+                    type="text" inputMode="decimal"
+                    value={qtyDraft[index] ?? (item.quantity === 0 ? '' : String(item.quantity))}
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => {
-                      const raw = e.target.value.replace(/[^0-9]/g, '');
-                      updateItem(index, { quantity: raw === '' ? 0 : parseInt(raw, 10) });
+                      // Kept as text while typing so "3." and "3.60" survive
+                      // the keystroke that would otherwise reformat them.
+                      const raw = e.target.value.replace(/[^0-9.]/g, '')
+                        .replace(/(\..*)\./g, '$1');   // at most one point
+                      setQtyDraft((d) => ({ ...d, [index]: raw }));
+                      const n = parseFloat(raw);
+                      updateItem(index, {
+                        quantity: Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0,
+                      });
                     }}
-                    onBlur={(e) => {
-                      const n = parseInt(e.target.value, 10);
-                      if (!n || n < 1) updateItem(index, { quantity: 1 });
+                    onBlur={() => {
+                      setQtyDraft((d) => {
+                        const next = { ...d }; delete next[index]; return next;
+                      });
+                      const n = Number(item.quantity);
+                      if (!Number.isFinite(n) || n <= 0) updateItem(index, { quantity: 1 });
                     }}
                     className="h-10 text-center"
                     disabled={!item.product_id}
@@ -1082,17 +1491,17 @@ const CartStage = ({
                     <div className="text-xs">
                       {hasDiscount && (
                         <span className="line-through text-muted-foreground mr-1.5">
-                          ₹{listPrice.toFixed(2)}
+                          {fmtMoney(listPrice)}
                         </span>
                       )}
                       <span className="font-semibold text-foreground">
-                        ₹{item.unit_price.toFixed(2)}/{item.unit?.toUpperCase()}
+                        {fmtMoney(item.unit_price)}/{item.unit?.toUpperCase()}
                       </span>
                     </div>
                     {savings > 0 && (
                       <div className="text-xs text-emerald-600 flex items-center gap-1">
                         <Gift className="w-3 h-3" />
-                        Volume Offer ({offerPct}% off) · ₹{savings.toFixed(2)} saved
+                        Volume Offer ({offerPct}% off) · {fmtMoney(savings)} saved
                       </div>
                     )}
                   </div>
@@ -1138,22 +1547,25 @@ const CartStage = ({
           <div className="rounded-lg border bg-muted/20 p-4 space-y-1.5 text-sm">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Subtotal</span>
-              <span className="font-medium">₹{totals.subtotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+              <span className="font-medium">{fmtMoney(totals.subtotal)}</span>
             </div>
             {totals.totalDiscount > 0 && (
               <div className="flex justify-between">
                 <span className="text-emerald-700 inline-flex items-center gap-1"><Gift className="w-3 h-3" /> Discount</span>
-                <span className="font-medium text-emerald-700">− ₹{totals.totalDiscount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                <span className="font-medium text-emerald-700">− {fmtMoney(totals.totalDiscount)}</span>
               </div>
             )}
+            {/* The headline is what gets paid. It used to show the pre-tax
+                figure with the tax-inclusive one in small print beneath, so the
+                caption read larger than the total above it. */}
             <div className="flex justify-between pt-2 border-t mt-1.5">
               <span className="font-semibold">Total</span>
               <span className="text-xl font-extrabold tracking-tight">
-                ₹{(totals.taxable).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                {fmtMoney(totals.grandTotal)}
               </span>
             </div>
             <div className="text-[11px] text-muted-foreground text-right">
-              incl. GST ₹{(totals.taxable + totals.taxAmount).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+              taxable {fmtMoney(totals.taxable)} · incl. GST {fmtMoney(totals.taxAmount)}
             </div>
           </div>
         </div>
@@ -1178,7 +1590,7 @@ const CartStage = ({
                   <div className="text-sm font-semibold mb-2">
                     {g.product_name}
                     <span className="ml-2 text-xs font-normal text-muted-foreground">
-                      Qty {g.quantity}
+                      Qty {fmtQty(Number(g.quantity))}
                     </span>
                   </div>
                   <ul className="space-y-1.5">
@@ -1218,6 +1630,7 @@ const SupplierChip = ({ available, requested }: { available: number; requested: 
 // Stage 2 — Review
 // ============================================================
 const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
+  const { format: fmtMoney } = useCurrency();
   const valid = orderItems.filter((it: OrderItem) => it.product_id);
   return (
     <Card className="rounded-xl shadow-sm">
@@ -1244,28 +1657,30 @@ const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
                 <div className="min-w-0">
                   <p className="font-semibold text-foreground">{item.product_name}</p>
                   <p className="text-xs mt-0.5">
-                    <span className="font-semibold">₹{item.unit_price.toFixed(2)}/{item.unit?.toUpperCase()}</span>
+                    <span className="font-semibold">{fmtMoney(item.unit_price)}/{item.unit?.toUpperCase()}</span>
                   </p>
                   {disc > 0 && (
                     <p className="text-xs text-emerald-600 flex items-center gap-1 mt-0.5">
-                      <Gift className="w-3 h-3" /> Volume Offer ({item.discount_percent}% off) · ₹{disc.toFixed(2)} saved
+                      <Gift className="w-3 h-3" /> Volume Offer ({item.discount_percent}% off) · {fmtMoney(disc)} saved
                     </p>
                   )}
                 </div>
                 <div className="flex items-center gap-1 md:justify-self-end">
                   <Button variant="outline" size="icon" className="h-8 w-8"
-                    onClick={() => updateItem(idxInAll, { quantity: Math.max(1, item.quantity - 1) })}>
+                    onClick={() => updateItem(idxInAll, {
+                      quantity: Math.round(Math.max(0.001, item.quantity - 1) * 1000) / 1000 })}>
                     <Minus className="w-3 h-3" />
                   </Button>
-                  <div className="w-12 text-center text-sm font-semibold">{item.quantity}</div>
+                  <div className="w-12 text-center text-sm font-semibold">{fmtQty(item.quantity)}</div>
                   <Button variant="outline" size="icon" className="h-8 w-8"
-                    onClick={() => updateItem(idxInAll, { quantity: item.quantity + 1 })}>
+                    onClick={() => updateItem(idxInAll, {
+                      quantity: Math.round((item.quantity + 1) * 1000) / 1000 })}>
                     <Plus className="w-3 h-3" />
                   </Button>
                 </div>
                 <div className="text-right">
-                  <p className="font-semibold">₹{lineTotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>
-                  {disc > 0 && <p className="text-xs text-emerald-600">−₹{disc.toFixed(2)}</p>}
+                  <p className="font-semibold">{fmtMoney(lineTotal)}</p>
+                  {disc > 0 && <p className="text-xs text-emerald-600">−{fmtMoney(disc)}</p>}
                   <p className="text-[10px] text-muted-foreground mt-0.5">{item.unit?.toUpperCase()}</p>
                   <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive mt-1"
                     onClick={() => removeItem(idxInAll)}>
@@ -1281,7 +1696,7 @@ const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
         <div className="mt-5 rounded-xl border bg-muted/10 p-4 space-y-3">
           <div className="flex justify-between text-sm">
             <span className="text-muted-foreground">Subtotal</span>
-            <span className="font-medium">₹{totals.subtotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+            <span className="font-medium">{fmtMoney(totals.subtotal)}</span>
           </div>
           {totals.totalDiscount > 0 && (
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3">
@@ -1291,7 +1706,7 @@ const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
               </div>
               <div className="flex justify-between text-sm mt-1.5">
                 <span className="text-emerald-800">Discount</span>
-                <span className="font-medium text-emerald-800">− ₹{totals.totalDiscount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                <span className="font-medium text-emerald-800">− {fmtMoney(totals.totalDiscount)}</span>
               </div>
             </div>
           )}
@@ -1312,11 +1727,11 @@ const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
               rows.push(
                 <div key={`cgst-${rate}`} className="flex justify-between text-sm">
                   <span className="text-muted-foreground">CGST ({half}%)</span>
-                  <span>₹{v.cgst.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                  <span>{fmtMoney(v.cgst)}</span>
                 </div>,
                 <div key={`sgst-${rate}`} className="flex justify-between text-sm">
                   <span className="text-muted-foreground">SGST ({half}%)</span>
-                  <span>₹{v.sgst.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                  <span>{fmtMoney(v.sgst)}</span>
                 </div>
               );
             });
@@ -1326,11 +1741,11 @@ const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
             <div>
               <p className="text-base font-bold">Total</p>
               <p className="text-[11px] text-muted-foreground">
-                taxable ₹{totals.taxable.toLocaleString('en-IN', { maximumFractionDigits: 2 })} · incl. GST
+                taxable {fmtMoney(totals.taxable)} · incl. GST
               </p>
             </div>
             <p className="text-2xl font-extrabold tracking-tight">
-              ₹{totals.grandTotal.toLocaleString('en-IN')}
+              {fmtMoney(totals.grandTotal)}
             </p>
           </div>
         </div>
@@ -1343,10 +1758,11 @@ const ReviewStage = ({ orderItems, updateItem, removeItem, totals }: any) => {
 // Stage 3 — Confirm & Submit
 // ============================================================
 const ConfirmStage = ({
-  distributor, distributorId, shipping, setShipping,
+  distributor, distributorId, shipping, setShipping, billing, setBilling,
   expectedDeliveryDate, setExpectedDeliveryDate, notes, setNotes,
   payment, setPayment, paymentConfig, totals, totalUnits, validItemsCount,
 }: any) => {
+  const { format: fmtMoney } = useCurrency();
   const savings = totals.totalDiscount;
   return (
     <div className="space-y-4">
@@ -1356,7 +1772,7 @@ const ConfirmStage = ({
           <span className="text-sm font-semibold text-amber-900 inline-flex items-center gap-2">
             <Gift className="w-4 h-4" /> You're saving on this order
           </span>
-          <span className="text-base font-bold text-amber-900">₹{savings.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+          <span className="text-base font-bold text-amber-900">{fmtMoney(savings)}</span>
         </div>
       )}
 
@@ -1375,11 +1791,14 @@ const ConfirmStage = ({
             </div>
           </CardHeader>
           <CardContent className="p-4 pt-2">
-            <p className="font-semibold">{distributor?.name || '—'}</p>
-            <p className="text-xs text-muted-foreground mt-1">
-              {distributor?.gstin ? `GSTIN ${distributor.gstin}` : 'GSTIN —'}
-              {distributor?.state ? ` · ${distributor.state}` : ''}
-            </p>
+            {distributorId && (
+              <BillingAddressPicker
+                distributorId={distributorId}
+                distributor={distributor}
+                value={billing}
+                onChange={setBilling}
+              />
+            )}
             <p className="text-[11px] text-muted-foreground mt-3">
               The distributor placing the order — the receivable lands here.
             </p>
@@ -1402,6 +1821,7 @@ const ConfirmStage = ({
             {distributorId && (
               <ShippingAddressPicker
                 distributorId={distributorId}
+                distributor={distributor}
                 value={shipping}
                 onChange={setShipping}
               />
@@ -1450,11 +1870,11 @@ const ConfirmStage = ({
       <div className="rounded-xl border bg-card p-4 flex items-center justify-between">
         <p className="text-sm text-muted-foreground">
           <span className="font-semibold text-foreground">{validItemsCount}</span> products ·{' '}
-          <span className="font-semibold text-foreground">{totalUnits}</span> units
+          <span className="font-semibold text-foreground">{fmtQty(totalUnits)}</span> units
         </p>
         <div className="text-right">
           <p className="text-[11px] text-muted-foreground">Grand Total (incl. GST)</p>
-          <p className="text-xl font-extrabold tracking-tight">₹{totals.grandTotal.toLocaleString('en-IN')}</p>
+          <p className="text-xl font-extrabold tracking-tight">{fmtMoney(totals.grandTotal)}</p>
         </div>
       </div>
     </div>
@@ -1472,15 +1892,18 @@ const WizardFooter = ({
   canNext: boolean; canSubmit: boolean; isEditMode: boolean; grandTotal: number;
   onBack: () => void; onNext: () => void; onSaveDraft: () => void; onSubmit: () => void;
 }) => {
+  const { format: fmtMoney } = useCurrency();
   const showGrandTotal = currentStep > 1;
   return (
-    <div className="fixed bottom-0 left-0 right-0 bg-card border-t shadow-[0_-4px_12px_rgba(0,0,0,0.04)] z-40">
-      <div className="max-w-6xl mx-auto px-4 lg:px-6 py-3 flex items-center justify-between gap-3">
+    // left offset = the sidebar's own width, so the bar starts where the
+    // content does instead of sliding under the rail.
+    <div className="fixed bottom-0 right-0 left-0 lg:left-[var(--dms-sidebar-w,0px)] transition-[left] duration-200 bg-card border-t shadow-[0_-4px_12px_rgba(0,0,0,0.04)] z-40">
+      <div className="w-full px-4 lg:px-6 py-3 flex items-center justify-between gap-3">
         <div className="text-sm">
           {showGrandTotal && (
             <span className="text-muted-foreground">
               Grand Total <span className="ml-2 text-foreground font-extrabold text-base">
-                ₹{grandTotal.toLocaleString('en-IN')}
+                {fmtMoney(grandTotal)}
               </span>
             </span>
           )}

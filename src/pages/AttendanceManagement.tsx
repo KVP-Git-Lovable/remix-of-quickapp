@@ -104,6 +104,8 @@ const AttendanceManagement = () => {
       const { data, error } = await supabase
         .from('profiles')
         .select('id, full_name')
+        .eq('is_active', true)
+        .eq('user_status', 'active')
         .order('full_name');
 
       if (error) throw error;

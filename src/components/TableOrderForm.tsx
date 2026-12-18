@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef, forwardRef, useImperativeHandle } from "react";
+import React, { useMemo, useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Trash2, Plus, Gift, Package, Search, Check, ChevronsUpDown, Star, Sparkles, Tag, RefreshCw } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -15,17 +16,29 @@ import { supabase } from "@/integrations/supabase/client";
 import { isFocusedProductActive } from "@/utils/focusedProductChecker";
 import { ApplyOfferSection } from "@/components/ApplyOfferSection";
 import { OrderEntrySchemesModal } from "@/components/OrderEntrySchemesModal";
+import { SchemeConflictChoiceDialog } from "@/components/SchemeConflictChoiceDialog";
 import { useOfflineSchemes, ProductScheme } from "@/hooks/useOfflineSchemes";
 import { useAppliedSchemes } from "@/hooks/useAppliedSchemes";
 import { useSchemePolicies } from "@/hooks/useSchemePolicies";
+import { useEligibleOrderSchemes } from "@/hooks/useEligibleOrderSchemes";
+import { useSchemeFreeRates } from "@/hooks/useSchemeFreeRates";
+import { selectHighestBenefitSchemes, retainManualSchemes, monetarySchemeBenefit, nearMissScheme } from "@/utils/pitchSchemeSelection";
+import type { PitchSchemeContext } from "@/utils/pitchSchemeSelection";
 import { calculateOrderWithSchemes, calculateSchemeDiscountForComparison, SchemeItem, isSchemeActive, isSchemeConditionMet, schemeHasConditions } from "@/utils/schemeEngine";
 import LineItemUomSelect, { type LineItemUomSelection } from "@/components/uom/LineItemUomSelect";
 import { resolveProduct, type ResolvedProduct } from "@/utils/resolveProduct";
 import { useOrderEditPolicy } from "@/hooks/useOrderEditPolicy";
+import { useOrderCurrency } from "@/hooks/useOrderCurrency";
+import { computeLineTax } from "@/utils/taxCalc";
+import { usePriceBookPrices } from "@/hooks/usePriceBookPrices";
+import { OrderScribeCard } from "@/components/OrderScribeCard";
+import { RetailerMeetSummaryCard } from "@/components/RetailerMeetSummaryCard";
+import { useAmbientOrderScribe } from "@/hooks/useAmbientOrderScribe";
 interface Product {
   id: string;
   sku: string;
   name: string;
+  category_id?: string | null;
   category: { name: string } | null;
   rate: number;
   unit: string;
@@ -89,10 +102,15 @@ interface TableOrderFormProps {
   products: Product[];
   loading: boolean;
   onReloadProducts?: () => void;
+  onSchemeContext?: (context: PitchSchemeContext) => void;
   onStockUpdate?: (productId: string, stockQuantity: number, productName: string) => void;
 }
 
 const normalizeUnitForOrder = (u?: string) => (u || "").toLowerCase().replace(/\./g, "").trim();
+
+// Write-boundary guard: never persist a non-UUID uom_id (synthetic client-side ids break DB sync).
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const safeUomId = (v: unknown): string | null => (v && UUID_RE.test(String(v)) ? String(v) : null);
 
 const isLegacyWeightDefault = (u?: string) => {
   const unit = normalizeUnitForOrder(u);
@@ -115,6 +133,8 @@ const shouldReplaceWeightDefault = (unit?: string, product?: Product) => {
 // Expose this handle type for refs
 export interface TableOrderFormHandle {
   applyVoiceAutoFill: (results: VoiceAutoFillResult[]) => void;
+  applyPitchAutoFill: (results: VoiceAutoFillResult[]) => void;
+  removeProduct: (productId: string, variantId?: string | null) => void;
 }
 
 export interface VoiceAutoFillResult {
@@ -126,9 +146,15 @@ export interface VoiceAutoFillResult {
   unit: string;
   confidence: 'high' | 'medium' | 'low';
   searchTerm: string;
+  /** Pitch-selected offer to apply with this line (validated by the scheme engine). */
+  schemeId?: string;
+  /** Set when the catalog match came only from a looser, catalog-wide guess
+   * (e.g. "Atra" heard, resolved to ADRAK as the only plausible product) —
+   * the caller should flag this so the rep can glance and double-check it. */
+  heardAs?: string;
 }
 
-export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormProps>(({ onCartUpdate, products, loading, onReloadProducts, onStockUpdate }, ref) => {
+export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormProps>(({ onCartUpdate, products, loading, onReloadProducts, onStockUpdate, onSchemeContext }, ref) => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const visitId = searchParams.get("visitId") || '';
@@ -142,6 +168,21 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
   // that would change the per-unit rate (product, variant, UOM) — only qty is editable.
   // Admin edit context always bypasses the price lock (admin is the override authority).
   const priceLocked = isEditMode && editPolicy.edit_lock_price && !isAdminEdit;
+  // Admins can always edit price. A rep can too, but only while editing an
+  // existing order (not on first entry) and only when the admin hasn't locked
+  // pricing for this company via Operations Config (edit_lock_price).
+  const canEditPrice = isAdminEdit || (isEditMode && !priceLocked);
+  // Separate opt-in: lets a rep edit a line's price (incl. GST) on a fresh,
+  // not-yet-submitted order — gated by its own Operations Config toggle since
+  // this is a distinct decision from editing an already-placed order above.
+  const canEditEntryPrice = !isEditMode && editPolicy.entry_price_edit_enabled;
+  const canEditAnyPrice = canEditPrice || canEditEntryPrice;
+  // Operations Config: the entry price field can be GST-inclusive (default) or GST-exclusive.
+  const entryPriceExclGst = canEditEntryPrice && editPolicy.entry_price_edit_basis === 'excl_gst';
+  // Phase 3: price-book pricing (feature-flagged, offline-safe, DB-resolved).
+  const { resolveLinePrice, resolvePackPrice, rows: priceBookRows } = usePriceBookPrices(retailerId);
+  // Order amounts are always shown in the retailer's TRANSACTION currency (never converted).
+  const { currency: txnCurrency, format: fmtMoney } = useOrderCurrency(retailerId);
 
   // PERF: disable noisy logs in hot paths
   const DEV_LOG = false;
@@ -206,21 +247,110 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
   // Per-row raw text for admin price inputs so partial values ("", "18.", "0.") are allowed.
   // Key = row.id, value = { rate?: rawUnitPriceText, total?: rawLineTotalText }.
   // Only the field currently being typed holds its own text; the other stays derived.
-  const [priceEditText, setPriceEditText] = useState<Record<string, { rate?: string; total?: string }>>({});
-  
+  const [priceEditText, setPriceEditText] = useState<Record<string, { rate?: string; total?: string; rate_incl_gst?: string }>>({});
+  // Stock entry is occasional, so the column shows Price (incl. GST) by default and
+  // switches every row to the Stock input together via this top-level "Add Stock" toggle.
+  const [stockModeEnabled, setStockModeEnabled] = useState(false);
+
   // Load schemes with offline support
   const { schemes, loading: schemesLoading, isOnline } = useOfflineSchemes();
-  
+
+  // Other Free Products list, needed to resolve names when a buy_x_get_y_free
+  // scheme's free_target_other_product_ids pool is offered to the buyer to choose from.
+  const [otherFreeProducts, setOtherFreeProducts] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from('scheme_free_products')
+      .select('id, name')
+      .eq('is_active', true)
+      .order('name')
+      .then(({ data, error }) => {
+        if (cancelled || error) return;
+        setOtherFreeProducts(data || []);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const { schemes: eligibleSchemes, loading: eligibilityLoading } = useEligibleOrderSchemes(retailerId, editOrderId);
+  const resolveSchemeFreeRate = useSchemeFreeRates(eligibleSchemes);
+
   // Load scheme policies for enforcement
   const { policies: schemePolicies, loading: policiesLoading } = useSchemePolicies();
   
   // Applied schemes persistence
-  const { appliedSchemeIds, manualSelections, applyScheme, removeScheme, clearSchemes, setOnlyScheme, setManualSelection } = useAppliedSchemes(visitId, retailerId);
+  // Sanitized ids (not the raw searchParams values) — Cart.tsx reads applied
+  // schemes back with the same sanitized pair. Passing the raw ones here meant
+  // an unsanitized retailerId placeholder (e.g. ".") produced a different
+  // storage key than Cart.tsx would look up, so a scheme applied here could
+  // silently vanish (and its free item along with it) once on the Cart screen.
+  const { appliedSchemeIds, manualSelections, applyScheme, removeScheme, clearSchemes, setOnlyScheme, setManualSelection, replaceSchemes } = useAppliedSchemes(validVisitId || '', validRetailerId || '');
   
   // Track auto-applied schemes to prevent infinite loops
   const autoAppliedSchemesRef = useRef<Set<string>>(new Set());
   // Track schemes the user explicitly removed so they don't instantly auto-apply again
   const suppressedSchemesRef = useRef<Set<string>>(new Set());
+
+  // Current retailer's scope, needed to rank scheme specificity for the
+  // "Most Specific First" conflict-resolution policy.
+  const [retailerScope, setRetailerScope] = useState<{ beat_id: string | null; territory_id: string | null; distributor_id: string | null } | null>(null);
+  useEffect(() => {
+    if (!validRetailerId) { setRetailerScope(null); return; }
+    let cancelled = false;
+    supabase
+      .from('retailers')
+      .select('beat_id, territory_id, distributor_id')
+      .eq('id', validRetailerId)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled || error) return;
+        setRetailerScope(data || null);
+      });
+    return () => { cancelled = true; };
+  }, [validRetailerId]);
+
+  // scheme_applicability rows for every non-global scheme, needed for the same policy.
+  const [schemeApplicabilityRows, setSchemeApplicabilityRows] = useState<{ scheme_id: string; applicability_level: string; entity_id: string | null }[]>([]);
+  useEffect(() => {
+    const nonGlobalSchemeIds = schemes.filter(s => s.applicability_type && s.applicability_type !== 'global').map(s => s.id);
+    if (nonGlobalSchemeIds.length === 0) { setSchemeApplicabilityRows([]); return; }
+    let cancelled = false;
+    supabase
+      .from('scheme_applicability')
+      .select('scheme_id, applicability_level, entity_id')
+      .in('scheme_id', nonGlobalSchemeIds)
+      .then(({ data, error }) => {
+        if (cancelled || error) return;
+        setSchemeApplicabilityRows(data || []);
+      });
+    return () => { cancelled = true; };
+  }, [schemes]);
+
+  // Highest specificity level of a scheme's applicability rules that actually match the
+  // current retailer (retailer > beat > territory > salesperson/distributor), else 0 (global).
+  const specificityRank = useMemo(() => {
+    const RANK: Record<string, number> = { retailer: 4, beat: 3, territory: 2, salesperson: 1, distributor: 1 };
+    return (scheme: ProductScheme): number => {
+      if (!scheme.applicability_type || scheme.applicability_type === 'global') return 0;
+      const rows = schemeApplicabilityRows.filter(r => r.scheme_id === scheme.id);
+      let best = 0;
+      for (const row of rows) {
+        const matches =
+          (row.applicability_level === 'retailer' && row.entity_id === validRetailerId) ||
+          (row.applicability_level === 'beat' && row.entity_id === retailerScope?.beat_id) ||
+          (row.applicability_level === 'territory' && row.entity_id === retailerScope?.territory_id) ||
+          (row.applicability_level === 'distributor' && row.entity_id === retailerScope?.distributor_id) ||
+          (row.applicability_level === 'salesperson');
+        if (matches) best = Math.max(best, RANK[row.applicability_level] || 0);
+      }
+      return best;
+    };
+  }, [schemeApplicabilityRows, validRetailerId, retailerScope]);
+
+  // Which conflicting scheme set the "User's Choice" dialog last prompted for, so
+  // unrelated cart edits don't keep re-opening it.
+  const lastConflictPromptRef = useRef<string>('');
+  const [schemeConflict, setSchemeConflict] = useState<{ schemes: ProductScheme[] } | null>(null);
 
   const removeAppliedSchemeById = (schemeId: string) => {
     // Suppress to keep user intent (don’t instantly auto-reapply while conditions remain met)
@@ -300,6 +430,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         selectedUnit,
         row.conversionToBase,
         row.priceBasisConversionToBase,
+        row.quantity,
       );
 
       // Admin-edited price overrides the catalog rate on the way to the cart.
@@ -310,6 +441,9 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         && Math.abs(Number(row.editedRate) - catalogRate) > 0.005;
       const qty = Number(row.quantity) || 0;
       const lineTotal = hasEditedPrice ? +(effectiveRate * qty).toFixed(2) : (Number(row.total) || 0);
+      // Lock in which price book (if any) actually priced this line -- lost if
+      // the admin then hand-edits the rate, since that's no longer the book's price.
+      const pbRow = hasEditedPrice ? null : getPriceBookRow(row.product, row.variant, qty, safeUomId(row.uomId));
 
       return {
         id: itemId,
@@ -317,11 +451,14 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         variant_id: row.variant ? row.variant.id : null,
         name: displayName || 'Unknown Product',
         category: row.product!.category?.name || 'Uncategorized',
+        category_id: row.product!.category_id ?? null,
         rate: effectiveRate,
         original_rate: catalogRate,
         is_price_edited: isPriceEdited,
+        price_book_id: pbRow?.price_book_id ?? null,
+        price_matched_on: pbRow?.matched_on ?? null,
         unit: selectedUnit,
-        uom_id: row.uomId || null,
+        uom_id: safeUomId(row.uomId),
         uom_code: row.uomCode || selectedUnit,
         conversion_to_base: row.conversionToBase ?? null,
         base_unit: selectedUnit,
@@ -365,17 +502,58 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
   };
 
 
-  // Expose applyVoiceAutoFill to parent via ref
-  useImperativeHandle(ref, () => ({
-    applyVoiceAutoFill: (results: VoiceAutoFillResult[]) => {
+  // Shared auto-fill path: used by the ref handle (Voice Order / Smart
+  // Basket / Take Action) AND by the Order Scribe card's Accept — one
+  // implementation, identical semantics.
+  // ONE shared ambient capture session for both consumer cards below —
+  // Order Scribe (order extraction) and Retailer Meet Summary (MOM notes)
+  // read the same transcript; their downstream processing is independent.
+  const ambientScribe = useAmbientOrderScribe(products as any);
+  const scribeRetailerName = searchParams.get("retailer") || undefined;
+
+  const applyAutoFillResults = useCallback((results: VoiceAutoFillResult[], source: "voice" | "pitch" = "voice") => {
       if (results.length === 0) return;
-      
+
       console.log('[TableOrderForm] applyVoiceAutoFill called with:', results);
-      
+
+      // Voice/AI parsing is inherently fuzzy — a misheard number or a defaulted
+      // unit can turn a normal order into one that's 100x-1000x too large, and
+      // applyVoiceAutoFill used to add whatever it got straight to the cart with
+      // no review step. Anything implausible for a single order line now needs
+      // an explicit confirmation instead of being silently applied.
+      const VOICE_CONFIRM_KG_THRESHOLD = 50; // no genuine single-line KG order seen in practice exceeds ~30kg
+      const VOICE_CONFIRM_VALUE_THRESHOLD = 20000; // ₹ — well above a normal line, well below the phantom orders this is guarding against
+
+      const confirmedResults = results.filter(result => {
+        const product = products.find(p => p.id === result.productId);
+        if (!product) return true; // caught and skipped below as "not found"
+        const variant = result.variantId && product.variants
+          ? product.variants.find(v => v.id === result.variantId)
+          : undefined;
+        const unit = getDefaultOrderUnit(product, result.unit);
+        const rate = getPricePerUnit(product, variant, unit);
+        const lineTotal = rate * result.quantity;
+        const implausible =
+          (unit.toLowerCase().startsWith('kg') && result.quantity > VOICE_CONFIRM_KG_THRESHOLD) ||
+          lineTotal > VOICE_CONFIRM_VALUE_THRESHOLD;
+        if (!implausible) return true;
+        const label = variant?.variant_name || product.name;
+        return window.confirm(
+          `Voice heard "${result.quantity} ${unit}" for ${label} — that's ₹${lineTotal.toFixed(2)}, unusually large for one line. Add it anyway?`
+        );
+      });
+
+      if (confirmedResults.length === 0) return;
+
+      // Snapshot so a wrongly-added item (voice/AI parsing is inherently
+      // fuzzy) can be undone with one tap from the toast below, instead of
+      // the rep having to hunt for and manually remove it from the cart.
+      const rowsBeforeApply = orderRowsRef.current;
+
       setOrderRows(prev => {
         let updatedRows = [...prev];
-        
-        for (const result of results) {
+
+        for (const result of confirmedResults) {
           // Find the product in our products list
           const product = products.find(p => p.id === result.productId);
           if (!product) {
@@ -388,6 +566,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
           if (result.variantId && product.variants) {
             variant = product.variants.find(v => v.id === result.variantId);
           }
+          if (result.variantId && !variant) continue;
           
           // Determine the row key (product ID or product_variant_ID combo)
           const rowKey = variant ? `${product.id}_variant_${variant.id}` : product.id;
@@ -404,13 +583,13 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
           const unit = getDefaultOrderUnit(product, result.unit);
           
           // Calculate total price
-          const rate = getPricePerUnit(product, variant, unit);
+          const rate = getPricePerUnit(product, variant, unit, null, null, result.quantity);
           const total = rate * result.quantity;
           
           if (existingRowIndex >= 0) {
             // Update existing row - add to quantity
             const existingRow = updatedRows[existingRowIndex];
-            const newQuantity = existingRow.quantity + result.quantity;
+            const newQuantity = source === "pitch" ? result.quantity : existingRow.quantity + result.quantity;
             updatedRows[existingRowIndex] = {
               ...existingRow,
               quantity: newQuantity,
@@ -422,7 +601,13 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
             const emptyRowIndex = updatedRows.findIndex(row => !row.product && row.quantity === 0);
             
             const newRow: OrderRow = {
-              id: emptyRowIndex >= 0 ? updatedRows[emptyRowIndex].id : `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              // Unique per row: Date.now() alone collides when several rows
+              // are auto-filled in the same millisecond (Take Action / voice
+              // multi-fill), and updateRow matches by id — duplicate ids made
+              // one row's quantity edit propagate to all auto-filled rows.
+              id: emptyRowIndex >= 0
+                ? updatedRows[emptyRowIndex].id
+                : `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
               productCode: variant?.sku || product.sku,
               product: product,
               variant: variant,
@@ -447,14 +632,62 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         return updatedRows;
       });
       
-      // Show success toast
-      const displayNames = results.map(r => r.variantName || r.productName);
-      toast({
-        title: `✓ Added ${results.length} item${results.length > 1 ? 's' : ''} via voice`,
-        description: displayNames.join(', '),
+      if (source === "pitch") {
+        // Apply the offer the pitch card chose for this quantity, even when the
+        // company's background auto-apply is off; caps and conflicts still hold.
+        const pitchIds = [...new Set(confirmedResults.map(r => r.schemeId).filter((id): id is string => Boolean(id) && eligibleSchemes.some(s => s.id === id)))];
+        if (pitchIds.length) {
+          pitchIds.forEach(id => suppressedSchemesRef.current.delete(id));
+          replaceSchemes(retainManualSchemes(pitchIds, appliedSchemeIds, eligibleSchemes, schemePolicies));
+        }
+        return;
+      }
+      // Show success toast, with a one-tap Undo back to the pre-Accept state.
+      // Anything caught by the looser catalog-wide guess (heardAs set) gets
+      // its "heard as X" note right here so the rep can glance and catch a
+      // wrong auto-resolve without it ever blocking them.
+      const displayNames = confirmedResults.map(r => {
+        const label = r.variantName || r.productName;
+        return r.heardAs ? `${label} (heard as "${r.heardAs}")` : label;
       });
-    }
-  }), [products]);
+      toast({
+        title: `✓ Added ${confirmedResults.length} item${confirmedResults.length > 1 ? 's' : ''} via voice`,
+        description: displayNames.join(', '),
+        action: (
+          <ToastAction
+            altText="Undo"
+            onClick={() => {
+              setOrderRows(rowsBeforeApply);
+              syncRowsToCart(rowsBeforeApply);
+            }}
+          >
+            Undo
+          </ToastAction>
+        ),
+      });
+  }, [products, eligibleSchemes, appliedSchemeIds, schemePolicies, replaceSchemes]);
+
+  // Remove an exact product/variant line and re-sync the cart (pitch card
+  // Add→Added toggle removal path).
+  const removeProduct = useCallback((productId: string, variantId?: string | null) => {
+    const current = orderRowsRef.current;
+    const updatedRows = current.filter(row => {
+      if (row.product?.id !== productId) return true;
+      if (variantId) return row.variant?.id !== variantId;
+      return Boolean(row.variant);
+    });
+    if (updatedRows.length === current.length) return;
+    orderRowsRef.current = updatedRows;
+    setOrderRows(updatedRows);
+    syncRowsToCart(updatedRows);
+  }, [syncRowsToCart]);
+
+  // Expose applyVoiceAutoFill to parent via ref
+  useImperativeHandle(ref, () => ({
+    applyVoiceAutoFill: applyAutoFillResults,
+    applyPitchAutoFill: results => applyAutoFillResults(results, "pitch"),
+    removeProduct,
+  }), [applyAutoFillResults, removeProduct]);
 
 
   useEffect(() => {
@@ -645,140 +878,36 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
     }
   }, [orderRows, tableFormStorageKey, hasInitialized]);
 
-  // Auto-apply schemes when conditions are met (respects policy settings)
+  // Re-evaluate all eligible offers on the actual priced order, atomically.
   useEffect(() => {
-    if (!hasInitialized || orderRows.length === 0 || schemes.length === 0 || policiesLoading) return;
-    
-    // If auto-apply is disabled, don't auto-apply anything
-    if (!schemePolicies.autoApplyBestScheme) return;
-    
-    // Build items for scheme calculation - use variant ID if available for unique identification
-    const items: SchemeItem[] = orderRows
-      .filter(row => row.product && row.quantity > 0)
-      .map(row => {
-        const itemId = row.variant?.id || row.product!.id;
-        const catalog = getPricePerUnit(row.product!, row.variant, row.uomCode || row.unit, row.conversionToBase, row.priceBasisConversionToBase);
-        const eff = (row.editedRate != null && Number.isFinite(row.editedRate)) ? Number(row.editedRate) : catalog;
-        return {
-          id: itemId,
-          product_id: itemId,
-          variant_id: row.variant?.id,
-          quantity: row.quantity,
-          rate: eff,
-          name: row.variant?.variant_name || row.product!.name
-        };
-      });
-    
-    if (items.length === 0) return;
-    
-    const subtotal = items.reduce((sum, item) => sum + (item.rate * item.quantity), 0);
-    const activeSchemes = schemes.filter(s => isSchemeActive(s));
-    
-    // Get qualifying schemes (meet conditions and not suppressed)
-    const qualifyingSchemes = activeSchemes
-      .filter(scheme => {
-        // Skip pure percentage offers with no conditions - these require manual apply
-        if (scheme.scheme_type === 'percentage_discount' && !schemeHasConditions(scheme)) {
-          return false;
-        }
-        // Skip suppressed schemes
-        if (suppressedSchemesRef.current.has(scheme.id)) {
-          return false;
-        }
-        return isSchemeConditionMet(scheme, items, subtotal);
-      })
-      .map(scheme => ({
-        scheme,
-        discount: calculateSchemeDiscountForComparison(scheme, items, subtotal)
-      }))
-      .filter(s => s.discount > 0);
-    
-    // Handle auto-removal of schemes that no longer qualify
-    activeSchemes.forEach(scheme => {
-      const conditionMet = isSchemeConditionMet(scheme, items, subtotal);
-      const isApplied = appliedSchemeIds.includes(scheme.id);
-      const wasAutoApplied = autoAppliedSchemesRef.current.has(scheme.id);
-      
-      // If the user no longer qualifies, clear suppression
-      if (!conditionMet) {
-        suppressedSchemesRef.current.delete(scheme.id);
-      }
-      
-      // Auto-remove only if it was auto-applied and condition no longer met
-      if (!conditionMet && isApplied && wasAutoApplied) {
-        autoAppliedSchemesRef.current.delete(scheme.id);
-        removeScheme(scheme.id);
-        toast({
-          title: "Offer Removed",
-          description: `${scheme.name} - condition no longer met`,
-          duration: 2000,
-        });
-      }
+    if (!hasInitialized || policiesLoading || eligibilityLoading || !schemePolicies.autoApplyBestScheme) return;
+    const items: SchemeItem[] = orderRows.flatMap(row => {
+      const product = row.product;
+      if (!product || row.quantity <= 0) return [];
+      const unit = row.uomCode || row.unit;
+      const catalog = getPricePerUnit(product, row.variant, unit, row.conversionToBase, row.priceBasisConversionToBase, row.quantity);
+      return [{ id: row.variant ? `${product.id}_variant_${row.variant.id}` : product.id, product_id: product.id, variant_id: row.variant?.id, quantity: row.quantity, rate: row.editedRate != null ? row.editedRate : catalog, name: row.variant?.variant_name || product.name, category_id: product.category_id, unit }];
     });
-    
-    // If stacking not allowed OR max is 1, only apply the BEST scheme
-    if (!schemePolicies.allowSchemeStacking || schemePolicies.maxSchemesPerOrder === 1) {
-      if (qualifyingSchemes.length === 0) return;
-      
-      // Sort by discount and get the best one based on priority resolution
-      let bestScheme;
-      if (schemePolicies.priorityResolution === 'highest_discount') {
-        bestScheme = qualifyingSchemes.sort((a, b) => b.discount - a.discount)[0];
-      } else if (schemePolicies.priorityResolution === 'priority') {
-        // Use created_at or name as fallback since priority field may not exist
-        bestScheme = qualifyingSchemes.sort((a, b) => 
-          ((a.scheme as any).priority || 999) - ((b.scheme as any).priority || 999)
-        )[0];
-      } else {
-        bestScheme = qualifyingSchemes[0];
-      }
-      
-      const bestSchemeId = bestScheme.scheme.id;
-      const currentAutoApplied = Array.from(autoAppliedSchemesRef.current);
-      
-      // If the best scheme is already applied, we're good
-      if (appliedSchemeIds.includes(bestSchemeId) && appliedSchemeIds.length === 1) {
-        return;
-      }
-      
-      // Remove any other auto-applied schemes and set only the best one
-      currentAutoApplied.forEach(id => {
-        if (id !== bestSchemeId) {
-          autoAppliedSchemesRef.current.delete(id);
-        }
-      });
-      
-      // Set only the best scheme
-      if (!appliedSchemeIds.includes(bestSchemeId) || appliedSchemeIds.length > 1) {
-        autoAppliedSchemesRef.current.add(bestSchemeId);
-        setOnlyScheme(bestSchemeId);
-        console.log('[TableOrderForm] Policy: Applied best scheme only:', bestScheme.scheme.name, 'Discount:', bestScheme.discount);
-      }
-      
-      return;
-    }
-    
-    // Normal multi-scheme behavior with maxSchemesPerOrder limit
-    qualifyingSchemes.forEach(({ scheme }) => {
-      const isApplied = appliedSchemeIds.includes(scheme.id);
-      
-      if (!isApplied && appliedSchemeIds.length < schemePolicies.maxSchemesPerOrder) {
-        // Check same-type stacking rule
-        if (!schemePolicies.sameTypeStacking) {
-          const appliedTypes = appliedSchemeIds.map(id => 
-            schemes.find(s => s.id === id)?.scheme_type
-          ).filter(Boolean);
-          
-          if (appliedTypes.includes(scheme.scheme_type)) {
-            return; // Skip - same type already applied
-          }
-        }
-        
-        autoAppliedSchemesRef.current.add(scheme.id);
-        applyScheme(scheme.id, scheme, schemePolicies, schemes);
-      }
+    const subtotal = items.reduce((sum, i) => sum + i.quantity * i.rate, 0);
+    for (const scheme of eligibleSchemes) if (!isSchemeConditionMet(scheme, items, subtotal)) suppressedSchemesRef.current.delete(scheme.id);
+    const resolveRate = (productId: string, variantId: string | undefined, unit: string | undefined) => {
+      const product = products.find(p => p.id === productId);
+      if (!product) return undefined;
+      const variant = variantId ? product.variants?.find(v => v.id === variantId) : undefined;
+      if (variantId && !variant) return undefined;
+      return getPricePerUnit(product, variant, unit);
+    };
+    const candidates = eligibleSchemes.filter(s => !suppressedSchemesRef.current.has(s.id));
+    const ids = selectHighestBenefitSchemes(items, candidates, schemePolicies, resolveSchemeFreeRate, manualSelections);
+    // Offers requiring an unresolved buyer choice/rate remain manual, never guessed.
+    const manualIds = appliedSchemeIds.filter(id => {
+      const scheme = candidates.find(s => s.id === id);
+      return scheme && isSchemeConditionMet(scheme, items, subtotal) && (scheme.scheme_type === "manual_per_unit_discount" || monetarySchemeBenefit(scheme, items, resolveSchemeFreeRate, manualSelections[id]) == null);
     });
-  }, [orderRows, schemes, hasInitialized, appliedSchemeIds, schemePolicies, policiesLoading, applyScheme, removeScheme, setOnlyScheme]);
+    const allIds = retainManualSchemes(ids, manualIds, candidates, schemePolicies);
+    autoAppliedSchemesRef.current = new Set(ids);
+    replaceSchemes(allIds);
+  }, [orderRows, eligibleSchemes, products, hasInitialized, eligibilityLoading, policiesLoading, schemePolicies, appliedSchemeIds, manualSelections, replaceSchemes, priceBookRows, resolveSchemeFreeRate]);
 
   const findProductByCode = (code: string): { product: Product; variant?: any } | undefined => {
     // First check base products
@@ -827,10 +956,11 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
 
     activeProducts.forEach(product => {
       // Always add base product as a selectable option (even if it has variants)
+      // -- unless the customer's price book sells it only through its variants.
       const baseResolved = resolveProduct(product);
-      options.push({
+      if (!(product as any).variants_only) options.push({
         value: product.id,
-        label: `${baseResolved.display_name} | ₹${baseResolved.rate}`,
+        label: `${baseResolved.display_name} | ${fmtMoney(baseResolved.rate)}`,
         product,
         sku: baseResolved.sku || product.sku,
         price: baseResolved.rate,
@@ -847,7 +977,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
             const r = resolveProduct(product, variant);
             options.push({
               value: `${product.id}_variant_${variant.id}`,
-              label: `${r.display_name} | ₹${r.rate}`,
+              label: `${r.display_name} | ${fmtMoney(r.rate)}`,
               product,
               variant,
               sku: r.sku || '',
@@ -878,35 +1008,99 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
     return u || "";
   };
 
+  /** Price-book row for a line, or null when the product default applies. */
+  /** `uomId` is the pack the line is being ordered in, so a book that prices
+   *  BOX separately from PIECE answers for the pack actually chosen. */
+  const getPriceBookRow = (prod?: Product, variant?: any, qty?: number, uomId?: string | null) => {
+    if (!prod) return null;
+    return resolveLinePrice(prod.id, variant?.id ?? null, Number(qty) || 0, uomId ?? null);
+  };
+
   const getPricePerUnit = (
     prod: Product,
     variant?: any,
     unit?: string,
     conversionToBase?: number | null,
     priceBasisConversionToBase?: number | null,
+    qty?: number,
   ) => {
-    const baseRate = Number(variant ? variant.price : prod.rate) || 0;
-    if (conversionToBase && priceBasisConversionToBase) {
-      return baseRate * (Number(conversionToBase) / Number(priceBasisConversionToBase));
-    }
+    // A pack the book names has its own price, used as it stands.
+    const packRow = resolvePackPrice(prod.id, variant?.id ?? null, Number(qty) || 0, conversionToBase);
+    if (packRow) return Number(packRow.price) || 0;
+
+    // Price book wins when a slab matches; otherwise fall back to the default price.
+    const pbRow = getPriceBookRow(prod, variant, qty);
+    const baseRate = pbRow ? Number(pbRow.price) || 0 : (Number(variant ? variant.price : prod.rate) || 0);
 
     const baseUnit = normalizeUnit(prod.base_unit || prod.unit);
     const targetUnit = normalizeUnit(unit || prod.unit);
 
+    // Guard against an incomplete/stale UOM load: if the loaded unit set
+    // claims a gram-family target shares the SAME conversion factor as a
+    // KG-based product's price basis (ratio 1:1), that's never legitimate —
+    // 1 gram cannot cost the same as 1 KG. This exact shape (price basis
+    // silently resolving to the base GRAM row instead of KG when the KG
+    // sibling failed to load) shipped ~700 order lines at 1000x the correct
+    // price over 10 months before being caught. Fall through to the known-
+    // safe string-based conversion instead of trusting the ratio.
+    const isSuspiciousUnityRatio =
+      !!conversionToBase && !!priceBasisConversionToBase &&
+      Number(conversionToBase) === Number(priceBasisConversionToBase) &&
+      (
+        (baseUnit === "kg" && ["gram", "grams", "g", "gm"].includes(targetUnit)) ||
+        (["g", "gm", "gram", "grams"].includes(baseUnit) && targetUnit === "kg") ||
+        (["litre", "liter", "l"].includes(baseUnit) && ["ml", "milliliter", "milliliters"].includes(targetUnit)) ||
+        (["ml", "milliliter", "milliliters"].includes(baseUnit) && ["litre", "liter", "l"].includes(targetUnit))
+      );
+
+    if (conversionToBase && priceBasisConversionToBase && !isSuspiciousUnityRatio) {
+      return baseRate * (Number(conversionToBase) / Number(priceBasisConversionToBase));
+    }
+
     if (!baseUnit) return baseRate;
 
-    // KG ↔ Gram conversions
-    if (baseUnit === "kg" || baseUnit === "kilogram" || baseUnit === "kilograms") {
-      if (["gram", "grams", "g", "gm"].includes(targetUnit)) return baseRate / 1000;
-      if (targetUnit === "kg") return baseRate;
-    } else if (["g", "gm", "gram", "grams"].includes(baseUnit)) {
-      if (targetUnit === "kg") return baseRate * 1000;
-      if (["g", "gm", "gram", "grams"].includes(targetUnit)) return baseRate;
+    // KG <-> Gram conversions. `baseRate` (product.rate / variant.price) is
+    // always priced per the product's price_basis_unit, which for every
+    // weight-category product in this catalog is KG -- regardless of what
+    // base_unit says. base_unit is the UOM system's physics base (e.g. GRAM
+    // under the two-tier UOM rule), not necessarily the unit the price is
+    // quoted in, so this must NOT branch on baseUnit. It used to: products
+    // with base_unit=GRAM (paired with price_basis_unit=KG) hit the old
+    // "baseUnit === gram" branch and had their already-per-KG rate
+    // multiplied by 1000 a second time (₹319.05 -> ₹3,19,050/KG). Every
+    // product until this catalog happened to have base_unit=KG too, so the
+    // bug was latent until the first GRAM-based import.
+    const kgWords = ["kg", "kilogram", "kilograms"];
+    const gramWords = ["gram", "grams", "g", "gm"];
+    if (kgWords.includes(baseUnit) || gramWords.includes(baseUnit)) {
+      if (gramWords.includes(targetUnit)) return baseRate / 1000;
+      if (kgWords.includes(targetUnit)) return baseRate;
     }
 
     // Piece-based or other units: keep as-is (optional conversion_factor can be added later)
     return baseRate;
   };
+
+  useEffect(() => {
+    if (!onSchemeContext) return;
+    const resolveRate = (productId: string, variantId: string | undefined, unit: string | undefined, quantity = 0) => {
+      const product = products.find(p => p.id === productId);
+      if (!product) return undefined;
+      const variant = variantId ? product.variants?.find(v => v.id === variantId) : undefined;
+      if (variantId && !variant) return undefined;
+      return getPricePerUnit(product, variant, unit, null, null, quantity);
+    };
+    const contextItems: SchemeItem[] = orderRows.flatMap(row => {
+      if (!row.product || row.quantity <= 0) return [];
+      const product = row.product;
+      return [{ id: row.variant ? `${product.id}_variant_${row.variant.id}` : product.id, product_id: product.id, variant_id: row.variant?.id, quantity: row.quantity, rate: row.editedRate ?? getPricePerUnit(product, row.variant, row.uomCode || row.unit, row.conversionToBase, row.priceBasisConversionToBase, row.quantity), category_id: product.category_id, unit: row.uomCode || row.unit }];
+    });
+    onSchemeContext({
+      schemes: eligibleSchemes, policies: schemePolicies, resolveRate, resolveFreeRate: resolveSchemeFreeRate, categoryId: id => products.find(p => p.id === id)?.category_id,
+      items: contextItems,
+      calculation: calculateOrderWithSchemes(contextItems, eligibleSchemes, appliedSchemeIds, manualSelections),
+    });
+  }, [orderRows, eligibleSchemes, schemePolicies, products, priceBookRows, onSchemeContext, resolveSchemeFreeRate, appliedSchemeIds, manualSelections]);
 
   const handleProductSelect = (rowId: string, value: string) => {
     const option = productOptions.find(opt => opt.value === value);
@@ -920,7 +1114,15 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
               productCode: option.sku,
               product: option.product,
               variant: option.variant,
-              unit: '',
+              // A freshly-picked row must start with a real unit, not '' —
+              // the unit-switch handler below only rescales the quantity when
+              // it has a previous unit to convert FROM. If a quantity gets
+              // typed while unit is still blank and the user then picks
+              // "Grams", there's no oldUnit to convert against, so the
+              // quantity is left un-rescaled while the rate correctly divides
+              // by 1000 — producing a near-zero total under a GRAM label
+              // instead of the intended KG amount.
+              unit: defaultUnit,
               uomId: null,
               uomCode: null,
               conversionToBase: null,
@@ -1009,7 +1211,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
       if (!prod || !qty) return 0;
 
       // Price per selected unit using shared helper
-      let price = getPricePerUnit(prod, variant, selectedUnit, conversionToBase, priceBasisConversionToBase);
+      let price = getPricePerUnit(prod, variant, selectedUnit, conversionToBase, priceBasisConversionToBase, qty);
 
       // Apply variant discount if applicable
       if (variant) {
@@ -1098,12 +1300,15 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
   };
 
   /**
-   * Admin-only: set an overridden per-unit price on a row. Pass mode='rate' with the new
-   * unit price, or mode='total' with the new line total (rate is back-computed from quantity).
-   * Passing an empty/invalid value clears the override so the catalog price returns.
+   * Set an overridden per-unit price on a row. Pass mode='rate' with the new ex-GST unit
+   * price, mode='total' with the new line total (rate is back-computed from quantity), or
+   * mode='rate_incl_gst' with a GST-inclusive unit price (rate is back-computed via the
+   * row's GST%). Passing an empty/invalid value clears the override so the catalog price
+   * returns. Reused by both the edit-mode admin price fields (canEditPrice) and the
+   * fresh-entry price field (canEditEntryPrice) — see canEditAnyPrice.
    */
-  const applyAdminPrice = (rowId: string, mode: 'rate' | 'total', rawValue: string) => {
-    if (!isAdminEdit) return;
+  const applyAdminPrice = (rowId: string, mode: 'rate' | 'total' | 'rate_incl_gst', rawValue: string) => {
+    if (!canEditAnyPrice) return;
     setOrderRows(prev => {
       const updated = prev.map(row => {
         if (row.id !== rowId || !row.product) return row;
@@ -1115,7 +1320,9 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
           selectedUnit,
           row.conversionToBase,
           row.priceBasisConversionToBase,
+          qty,
         );
+        const gstPct = Number((row.product as any)?.gst_percentage) || 0;
 
         // Empty input clears the override.
         const parsed = Number(rawValue);
@@ -1127,6 +1334,16 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         let nextRate: number;
         if (mode === 'rate') {
           nextRate = +parsed.toFixed(2);
+          // Same "raise only" rule when the entry field is on the GST-exclusive basis.
+          if (canEditEntryPrice && editPolicy.entry_price_edit_direction === 'higher_only' && nextRate < catalogRate) {
+            nextRate = catalogRate;
+          }
+        } else if (mode === 'rate_incl_gst') {
+          nextRate = +(parsed / (1 + gstPct / 100)).toFixed(2);
+          // Entry-price editing can be restricted to "raise only" via Operations Config.
+          if (canEditEntryPrice && editPolicy.entry_price_edit_direction === 'higher_only' && nextRate < catalogRate) {
+            nextRate = catalogRate;
+          }
         } else {
           // total mode: rate = total / qty. Guard qty=0.
           if (qty <= 0) return row;
@@ -1149,13 +1366,13 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
 
 
   /**
-   * Live typing handler for admin price fields. Updates the raw text buffer so
+   * Live typing handler for price fields. Updates the raw text buffer so
    * empty / partial values ("", "18.", "0.") are preserved in the input, and
    * pushes a parseable number into editedRate WITHOUT clearing the override on
    * empty/invalid input. Clearing happens on blur only (see onBlurAdminPrice).
    */
-  const onChangeAdminPrice = (rowId: string, mode: 'rate' | 'total', rawValue: string) => {
-    if (!isAdminEdit) return;
+  const onChangeAdminPrice = (rowId: string, mode: 'rate' | 'total' | 'rate_incl_gst', rawValue: string) => {
+    if (!canEditAnyPrice) return;
     // Keep only the field being typed in state; the other should recompute.
     setPriceEditText(prev => ({ ...prev, [rowId]: { [mode]: rawValue } }));
     const parsed = Number(rawValue);
@@ -1164,9 +1381,22 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
       const updated = prev.map(row => {
         if (row.id !== rowId || !row.product) return row;
         const qty = Number(row.quantity) || 0;
+        const gstPct = Number((row.product as any)?.gst_percentage) || 0;
         let nextRate: number;
         if (mode === 'rate') {
           nextRate = +parsed.toFixed(2);
+          if (canEditEntryPrice && editPolicy.entry_price_edit_direction === 'higher_only') {
+            const selectedUnit = row.uomCode || row.unit || row.product.unit || 'PC';
+            const catalogRate = getPricePerUnit(row.product, row.variant, selectedUnit, row.conversionToBase, row.priceBasisConversionToBase, qty);
+            if (nextRate < catalogRate) nextRate = catalogRate;
+          }
+        } else if (mode === 'rate_incl_gst') {
+          nextRate = +(parsed / (1 + gstPct / 100)).toFixed(2);
+          if (canEditEntryPrice && editPolicy.entry_price_edit_direction === 'higher_only') {
+            const selectedUnit = row.uomCode || row.unit || row.product.unit || 'PC';
+            const catalogRate = getPricePerUnit(row.product, row.variant, selectedUnit, row.conversionToBase, row.priceBasisConversionToBase, qty);
+            if (nextRate < catalogRate) nextRate = catalogRate;
+          }
         } else {
           if (qty <= 0) return row;
           nextRate = +(parsed / qty).toFixed(2);
@@ -1180,8 +1410,26 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
   };
 
   /** On blur: if the field was left empty, clear the override back to catalog. Always drop the raw text buffer. */
-  const onBlurAdminPrice = (rowId: string, mode: 'rate' | 'total', rawValue: string) => {
-    if (!isAdminEdit) return;
+  const onBlurAdminPrice = (rowId: string, mode: 'rate' | 'total' | 'rate_incl_gst', rawValue: string) => {
+    if (!canEditAnyPrice) return;
+    if ((mode === 'rate_incl_gst' || mode === 'rate') && canEditEntryPrice && editPolicy.entry_price_edit_direction === 'higher_only' && rawValue.trim() !== '') {
+      const parsed = Number(rawValue);
+      const row = orderRows.find(r => r.id === rowId);
+      if (row?.product && Number.isFinite(parsed)) {
+        const qty = Number(row.quantity) || 0;
+        const gstPct = Number((row.product as any)?.gst_percentage) || 0;
+        const selectedUnit = row.uomCode || row.unit || row.product.unit || 'PC';
+        const catalogRate = getPricePerUnit(row.product, row.variant, selectedUnit, row.conversionToBase, row.priceBasisConversionToBase, qty);
+        // Compare on the same basis the rep typed in.
+        const catalogFloor = mode === 'rate' ? catalogRate : catalogRate * (1 + gstPct / 100);
+        if (parsed < catalogFloor - 0.005) {
+          toast({
+            title: 'Price can only be raised',
+            description: `This policy only allows increasing the price — it's been kept at the catalog price of ${fmtMoney(catalogFloor)}.`,
+          });
+        }
+      }
+    }
     if (rawValue.trim() === '') {
       applyAdminPrice(rowId, mode, '');
     }
@@ -1249,21 +1497,23 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
       .filter(row => row.product && row.quantity > 0)
       .map(row => {
         // Use variant ID if available for unique identification - each variant is a separate product
-        const itemId = row.variant?.id || row.product!.id;
-        const catalog = getPricePerUnit(row.product!, row.variant, row.uomCode || row.unit, row.conversionToBase, row.priceBasisConversionToBase);
+        const itemId = row.variant ? `${row.product?.id}_variant_${row.variant.id}` : row.product?.id || row.id;
+        const catalog = getPricePerUnit(row.product!, row.variant, row.uomCode || row.unit, row.conversionToBase, row.priceBasisConversionToBase, row.quantity);
         const eff = (row.editedRate != null && Number.isFinite(row.editedRate)) ? Number(row.editedRate) : catalog;
         return {
           id: itemId,
-          product_id: itemId,
+          product_id: row.product?.id,
           variant_id: row.variant?.id,
           quantity: row.quantity,
           rate: eff,
-          name: row.variant?.variant_name || row.product!.name
+          name: row.variant?.variant_name || row.product!.name,
+          category_id: row.product!.category_id ?? null,
+          unit: row.uomCode || row.unit
         };
       });
     
-    return calculateOrderWithSchemes(schemeItems, schemes, appliedSchemeIds, manualSelections);
-  }, [orderRows, schemes, appliedSchemeIds, manualSelections]);
+    return calculateOrderWithSchemes(schemeItems, eligibleSchemes, appliedSchemeIds, manualSelections);
+  }, [orderRows, eligibleSchemes, appliedSchemeIds, manualSelections, priceBookRows]);
 
   const getTotalValue = () => {
     return parseFloat(orderCalculation.subtotal.toFixed(2));
@@ -1278,20 +1528,25 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
   };
 
   const getGstAmount = () => {
+    // Tax is computed and rounded per line via computeLineTax — the same
+    // function Cart.tsx uses when an order is actually saved (CGST and SGST
+    // each rounded to the nearest paisa, then summed). Rounding the combined
+    // tax once at the end instead would make this live preview a paisa or two
+    // higher than what actually gets persisted/invoiced, per line.
     const taxable = orderRows.filter(r => r.product && r.quantity > 0);
     const subtotal = taxable.reduce((s, r) => {
-      const catalog = getPricePerUnit(r.product!, r.variant, r.uomCode || r.unit, r.conversionToBase, r.priceBasisConversionToBase);
+      const catalog = getPricePerUnit(r.product!, r.variant, r.uomCode || r.unit, r.conversionToBase, r.priceBasisConversionToBase, r.quantity);
       const eff = (r.editedRate != null && Number.isFinite(r.editedRate)) ? Number(r.editedRate) : catalog;
       return s + eff * r.quantity;
     }, 0);
     if (subtotal <= 0) return 0;
     const discountFactor = getFinalTotal() / subtotal;
     return taxable.reduce((tax, r) => {
-      const catalog = getPricePerUnit(r.product!, r.variant, r.uomCode || r.unit, r.conversionToBase, r.priceBasisConversionToBase);
+      const catalog = getPricePerUnit(r.product!, r.variant, r.uomCode || r.unit, r.conversionToBase, r.priceBasisConversionToBase, r.quantity);
       const eff = (r.editedRate != null && Number.isFinite(r.editedRate)) ? Number(r.editedRate) : catalog;
       const lineTaxable = eff * r.quantity * discountFactor;
       const gstPct = Number((r.product as any)?.gst_percentage) || 0;
-      return tax + lineTaxable * gstPct / 100;
+      return tax + computeLineTax({ taxableAmount: lineTaxable, gstPercentage: gstPct }).totalTax;
     }, 0);
   };
 
@@ -1355,9 +1610,9 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
             {onReloadProducts && (
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                className="h-9 md:h-10 text-xs md:text-sm ml-auto"
+                variant="ghost"
+                size="icon"
+                className="h-9 w-9 md:h-10 md:w-10 shrink-0"
                 disabled={refreshingProducts}
                 onClick={async () => {
                   try {
@@ -1373,10 +1628,20 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                 }}
                 title="Reload products from server"
               >
-                <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', refreshingProducts && 'animate-spin')} />
-                {refreshingProducts ? 'Refreshing…' : 'Refresh products'}
+                <RefreshCw className={cn('h-3.5 w-3.5', refreshingProducts && 'animate-spin')} />
               </Button>
             )}
+            <Button
+              type="button"
+              variant={stockModeEnabled ? "default" : "outline"}
+              size="sm"
+              className="h-9 md:h-10 text-xs md:text-sm ml-auto"
+              onClick={() => setStockModeEnabled(v => !v)}
+            >
+              <Package className="h-3.5 w-3.5 md:mr-1.5" />
+              <span className="hidden md:inline">{stockModeEnabled ? 'Done Adding Stock' : 'Add Stock'}</span>
+              <span className="md:hidden ml-1.5">{stockModeEnabled ? 'Done' : 'Stock'}</span>
+            </Button>
           </div>
 
           
@@ -1386,7 +1651,14 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
               <div className="font-semibold text-xs md:text-sm">Product</div>
               <div className="font-semibold text-xs md:text-sm">Unit</div>
               <div className="font-semibold text-xs md:text-sm text-center">Qty</div>
-              <div className="font-semibold text-xs md:text-sm text-center">Stock</div>
+              <div className="font-semibold text-xs md:text-sm text-center">
+                {stockModeEnabled ? 'Stock' : (
+                  <>
+                    <span className="md:hidden">Price</span>
+                    <span className="hidden md:inline">{entryPriceExclGst ? 'Price (excl. GST)' : 'Price (incl. GST)'}</span>
+                  </>
+                )}
+              </div>
               <div className="w-8"></div>
             </div>
               
@@ -1396,7 +1668,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                   <div className="px-4 py-6 text-sm text-muted-foreground">Loading order…</div>
                 ) : orderRows.map((row, index) => {
                   // Get the item ID for matching free items (variant ID or product ID)
-                  const rowItemId = row.variant?.id || row.product?.id;
+                  const rowItemId = row.variant ? `${row.product?.id}_variant_${row.variant.id}` : row.product?.id;
                   
                   // Get free items that belong to this product row
                   const freeItemsForRow = rowItemId ? orderCalculation.appliedSchemes
@@ -1438,12 +1710,10 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                 )}
                                 <span className="truncate text-left flex-1 font-medium text-foreground">
                                   {row.variant ? (() => {
-                                    let variantDisplayName = row.variant.variant_name;
-                                    if (variantDisplayName.toLowerCase().startsWith(row.product.name.toLowerCase())) {
-                                      variantDisplayName = variantDisplayName.substring(row.product.name.length).trim();
-                                      variantDisplayName = variantDisplayName.replace(/^[-\s]+/, '');
-                                    }
-                                    return variantDisplayName || row.variant.variant_name;
+                                    // Show the FULL variant name as stored in Product Master.
+                                    // Previously the parent product name was stripped off,
+                                    // which turned "A1 Chat Masala 100g" into just "100g".
+                                    return row.variant.variant_name || row.product.name;
                                   })() : row.product.name}
                                 </span>
                               </div>
@@ -1499,7 +1769,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                           <div className="flex-1">
                                             <div className="font-medium">{option.label}</div>
                                             <div className="text-[10px] md:text-xs text-muted-foreground">
-                                              SKU: {option.sku} | ₹{option.variant ? option.variant.price : option.product.rate}
+                                              SKU: {option.sku} | {fmtMoney(option.variant ? option.variant.price : option.product.rate)}
                                             </div>
                                           </div>
                                         </div>
@@ -1519,8 +1789,9 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
 
                        {row.product && (() => {
                          const displayUnit = row.uomCode || row.unit;
-                         const catalogRate = getPricePerUnit(row.product, row.variant, displayUnit, row.conversionToBase, row.priceBasisConversionToBase);
-                         const itemId = row.variant?.id || row.product.id;
+                         const catalogRate = getPricePerUnit(row.product, row.variant, displayUnit, row.conversionToBase, row.priceBasisConversionToBase, row.quantity);
+                         const pbRow = getPriceBookRow(row.product, row.variant, row.quantity, safeUomId(row.uomId));
+                         const itemId = row.variant ? `${row.product.id}_variant_${row.variant.id}` : row.product.id;
                          const itemSchemes = orderCalculation.itemSchemeDetails?.[itemId] || [];
                          const totalDiscount = itemSchemes.reduce((s, x) => s + (x.discountAmount || 0), 0);
                          const hasDiscount = totalDiscount > 0 && row.quantity > 0;
@@ -1530,7 +1801,17 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                          const effectiveRate = Math.max(0, shownRate - perUnitDiscount);
                          return (
                            <>
-                              {isAdminEdit ? (() => {
+                              {pbRow && (
+                                <Badge
+                                  variant="secondary"
+                                  className="mt-1 text-[9px] px-1 py-0 bg-sky-500/10 text-sky-700 border-sky-500/30"
+                                  title={`Priced from price book: ${pbRow.price_book_name}`}
+                                >
+                                  <Tag size={9} className="mr-0.5" />
+                                  {pbRow.price_book_name}
+                                </Badge>
+                              )}
+                              {canEditPrice ? (() => {
                                 const buf = priceEditText[row.id] || {};
                                 const qtyNum = Number(row.quantity) || 0;
                                 const rateDisplay = buf.rate !== undefined
@@ -1541,7 +1822,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                   : (shownRate * qtyNum).toFixed(2);
                                 return (
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                  <label className="text-[9px] text-muted-foreground">Unit ₹</label>
+                                  <label className="text-[9px] text-muted-foreground">Unit ({txnCurrency})</label>
                                   <Input
                                     type="text"
                                     inputMode="decimal"
@@ -1550,7 +1831,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                     onBlur={(e) => onBlurAdminPrice(row.id, 'rate', e.target.value)}
                                     className="h-6 w-20 text-[10px] px-1.5"
                                   />
-                                  <label className="text-[9px] text-muted-foreground">Line ₹</label>
+                                  <label className="text-[9px] text-muted-foreground">Line ({txnCurrency})</label>
                                   <Input
                                     type="text"
                                     inputMode="decimal"
@@ -1567,7 +1848,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                        edited
                                      </Badge>
                                      <span className="text-[9px] text-muted-foreground">
-                                       list ₹{catalogRate.toFixed(2)}
+                                       list {fmtMoney(catalogRate)}
                                      </span>
                                    </>
                                  )}
@@ -1576,15 +1857,15 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                               })() : hasDiscount ? (
                                <span className="text-[9px] mt-0.5 flex items-center gap-1 flex-wrap">
                                  <span className="line-through text-muted-foreground">
-                                   ₹{catalogRate.toFixed(2)}
+                                   {fmtMoney(catalogRate)}
                                  </span>
                                  <span className="text-green-600 font-medium">
-                                    ₹{effectiveRate.toFixed(2)} per {displayUnit}
+                                    {fmtMoney(effectiveRate)} per {displayUnit}
                                  </span>
                                </span>
                              ) : (
                                <span className="text-[9px] text-muted-foreground mt-0.5">
-                                  ₹{catalogRate.toFixed(2)} per {displayUnit}
+                                  {fmtMoney(catalogRate)} per {displayUnit}
                                </span>
                              )}
                              {itemSchemes.length > 0 && row.quantity > 0 && (
@@ -1602,7 +1883,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                         <>
                                           {scheme.schemeName}
                                           {scheme.discountPercentage && ` (${scheme.discountPercentage}% off)`}
-                                          {scheme.discountAmount > 0 && ` - ₹${scheme.discountAmount.toFixed(2)} saved`}
+                                          {scheme.discountAmount > 0 && ` - ${fmtMoney(scheme.discountAmount)} saved`}
                                         </>
                                       )}
                                     </span>
@@ -1610,6 +1891,17 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                                 ))}
                               </div>
                              )}
+                             {!hasDiscount && row.quantity > 0 && (() => {
+                               const near = nearMissScheme({ id: itemId, product_id: row.product!.id, variant_id: row.variant?.id, quantity: row.quantity, rate: effectiveRate, unit: displayUnit, category_id: row.product!.category_id ?? undefined }, schemes);
+                               if (!near) return null;
+                               const nearScheme = schemes.find(s => s.id === near.schemeId);
+                               return (
+                                 <div className="mt-0.5 flex items-center gap-1 text-[9px] md:text-[10px] text-amber-600">
+                                   <Gift size={10} className="flex-shrink-0" />
+                                   <span className="truncate">Add {near.qtyNeeded}{near.unit ? ` ${near.unit}` : ''} more to unlock {nearScheme?.name || 'a scheme'}</span>
+                                 </div>
+                               );
+                             })()}
                            </>
                          );
                        })()}
@@ -1651,24 +1943,56 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                       )}
                     </div>
                     
-                    {/* Stock Column */}
+                    {/* Stock / Price (incl. GST) Column — Stock is occasional, so it stays
+                        behind the top "Add Stock" toggle and this column shows
+                        Price (incl. GST) by default. */}
                     <div>
-                      <Input
-                        type="number"
-                        placeholder="0"
-                        value={row.closingStock === 0 ? "" : row.closingStock}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          updateRow(row.id, "closingStock", value === "" ? 0 : parseInt(value) || 0);
-                        }}
-                        className={cn(
-                          "h-9 md:h-11 text-xs md:text-sm text-center bg-background px-1",
-                          row.closingStock === 0 && "text-muted-foreground"
-                        )}
-                        disabled={!row.product}
-                      />
+                      {stockModeEnabled ? (
+                        <Input
+                          type="number"
+                          placeholder="0"
+                          value={row.closingStock === 0 ? "" : row.closingStock}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            updateRow(row.id, "closingStock", value === "" ? 0 : parseInt(value) || 0);
+                          }}
+                          className={cn(
+                            "h-9 md:h-11 text-xs md:text-sm text-center bg-background px-1",
+                            row.closingStock === 0 && "text-muted-foreground"
+                          )}
+                          disabled={!row.product}
+                        />
+                      ) : row.product ? (() => {
+                        const displayUnit = row.uomCode || row.unit;
+                        const catalogRate = getPricePerUnit(row.product, row.variant, displayUnit, row.conversionToBase, row.priceBasisConversionToBase, row.quantity);
+                        const hasEdited = row.editedRate != null && Number.isFinite(row.editedRate);
+                        const shownRate = hasEdited ? Number(row.editedRate) : catalogRate;
+                        const gstPct = Number((row.product as any)?.gst_percentage) || 0;
+                        const inclGstRate = shownRate * (1 + gstPct / 100);
+                        // Entry field basis comes from Operations Config: GST-inclusive
+                        // (default) or GST-exclusive. Either way the stored rate is ex-GST.
+                        const entryMode = entryPriceExclGst ? 'rate' : 'rate_incl_gst';
+                        const entryShown = entryPriceExclGst ? shownRate : inclGstRate;
+                        const buf = priceEditText[row.id]?.[entryMode];
+                        return canEditEntryPrice ? (
+                          <Input
+                            type="text"
+                            inputMode="decimal"
+                            value={buf !== undefined ? buf : entryShown.toFixed(2)}
+                            onChange={(e) => onChangeAdminPrice(row.id, entryMode, e.target.value)}
+                            onBlur={(e) => onBlurAdminPrice(row.id, entryMode, e.target.value)}
+                            className="h-9 md:h-11 text-xs md:text-sm text-center bg-background px-1"
+                          />
+                        ) : (
+                          <div className="h-9 md:h-11 flex items-center justify-center text-xs md:text-sm">
+                            {fmtMoney(inclGstRate)}
+                          </div>
+                        );
+                      })() : (
+                        <div className="h-9 md:h-11 flex items-center justify-center text-xs text-muted-foreground">—</div>
+                      )}
                     </div>
-                    
+
                     {/* Delete Button */}
                     <div className="flex justify-center">
                       <Button
@@ -1697,7 +2021,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                       <div className="text-xs text-green-600">{formatQtyUnit(freeItem.unit) || 'pcs'}</div>
                       <div className="text-center text-xs font-medium text-green-700">{freeItem.quantity}</div>
                       <div className="text-center text-xs text-muted-foreground">-</div>
-                      <div className="text-right text-xs font-bold text-green-600 pr-2">₹0.00</div>
+                      <div className="text-right text-xs font-bold text-green-600 pr-2">{fmtMoney(0)}</div>
                     </div>
                   ))}
                   </React.Fragment>
@@ -1719,9 +2043,11 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         </Button>
         
         <div className="text-right space-y-1">
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Currency: {txnCurrency}</p>
           <div className="flex justify-end items-center gap-2">
+
             <p className="text-sm text-muted-foreground">Subtotal:</p>
-            <p className="text-sm font-medium">₹{getTotalValue().toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>
+            <p className="text-sm font-medium">{fmtMoney(getTotalValue())}</p>
           </div>
           
           {getDiscountValue() > 0 && (
@@ -1730,7 +2056,7 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
                 <Tag size={12} />
                 <p className="text-sm">Discount:</p>
               </div>
-              <p className="text-sm font-medium text-green-600">-₹{getDiscountValue().toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>
+              <p className="text-sm font-medium text-green-600">-{fmtMoney(getDiscountValue())}</p>
               <button
                 className="p-0.5 text-muted-foreground hover:text-destructive transition-colors"
                 onClick={() => {
@@ -1748,10 +2074,10 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
           
           <div className="flex justify-end items-center gap-2 pt-1 border-t border-border">
             <p className="text-sm font-semibold">Total:</p>
-            <p className="text-lg font-bold">₹{getFinalTotal().toLocaleString('en-IN', { maximumFractionDigits: 2 })}</p>
+            <p className="text-lg font-bold">{fmtMoney(getFinalTotal() + getGstAmount())}</p>
           </div>
           <p className="text-xs text-muted-foreground">
-            (incl. GST: ₹{(getFinalTotal() + getGstAmount()).toLocaleString('en-IN', { maximumFractionDigits: 2 })})
+            (excl. GST: {fmtMoney(getFinalTotal())})
           </p>
         </div>
       </div>
@@ -1804,7 +2130,24 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
           "Preview Order"
         )}
       </Button>
-      
+
+      {/* Ambient conversation cards — ONE shared capture session, two
+          independent consumers side by side: Order Scribe turns speech into
+          order rows on Accept; Retailer Meet Summary writes MOM notes on
+          Generate. A failure in either never affects the other. */}
+      <div className="grid gap-3 md:grid-cols-2 items-start">
+        <OrderScribeCard scribe={ambientScribe} onAccept={applyAutoFillResults} />
+        <RetailerMeetSummaryCard
+          scribe={ambientScribe}
+          retailerName={scribeRetailerName}
+          getOrderItems={() =>
+            orderRows
+              .filter((r) => r.product && r.quantity > 0)
+              .map((r) => `${r.variant?.variant_name || r.product!.name} x${r.quantity} ${r.unit}`)
+          }
+        />
+      </div>
+
       <p className="text-xs text-muted-foreground bg-muted/50 p-2 rounded border border-border">
         <strong>Note:</strong> All base prices are stored per KG. Rates auto-adjust when selling in grams or other units.
       </p>
@@ -1818,14 +2161,23 @@ export const TableOrderForm = forwardRef<TableOrderFormHandle, TableOrderFormPro
         isOnline={isOnline}
         orderRows={orderRows}
         products={products}
+        otherFreeProducts={otherFreeProducts}
         appliedSchemeIds={appliedSchemeIds}
         schemePolicies={schemePolicies}
         onApplyScheme={handleApplyScheme}
-        onRemoveScheme={(schemeId) => {
-          removeScheme(schemeId);
-        }}
+        onRemoveScheme={removeAppliedSchemeById}
         manualSelections={manualSelections}
         onSetManualSelection={setManualSelection}
+      />
+
+      <SchemeConflictChoiceDialog
+        isOpen={!!schemeConflict}
+        onClose={() => setSchemeConflict(null)}
+        schemes={schemeConflict?.schemes || []}
+        onConfirm={(schemeId) => {
+          autoAppliedSchemesRef.current.add(schemeId);
+          setOnlyScheme(schemeId);
+        }}
       />
     </div>
   );

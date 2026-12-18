@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Plus, Trash2, Loader2, GitBranch, Pencil, X, Check, ChevronDown, ChevronUp, HelpCircle, ArrowDown, Users, UserCheck, Layers } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { filterActiveProfileRows } from '@/lib/activeUserFilter';
 
 interface WorkflowStep {
   id?: string;
@@ -62,7 +63,7 @@ const ApprovalWorkflowsConfig = () => {
 
   const fetchProfiles = async () => {
     const { data } = await (supabase as any).rpc('get_profiles_for_selector');
-    if (data) setProfiles(data);
+    if (data) setProfiles(await filterActiveProfileRows(data));
   };
 
   const fetchWorkflows = async () => {

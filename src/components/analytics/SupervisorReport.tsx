@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
-import { RefreshCw, X, Store, MapPin, Package, Scale, PieChartIcon, BarChart3, Sparkles, TrendingUp, AlertTriangle, Target, CheckCircle2, ChevronDown, Users, Download, Loader2, Activity, Volume2, ShoppingCart, IndianRupee, CreditCard, Eye, EyeOff, FileText } from 'lucide-react';
+import { RefreshCw, X, Store, MapPin, Package, Scale, PieChartIcon, BarChart3, Sparkles, TrendingUp, AlertTriangle, Target, CheckCircle2, ChevronDown, Users, Download, Loader2, Activity, Volume2, ShoppingCart, IndianRupee, CreditCard, Eye, EyeOff, FileText, UserPlus, ChevronRight } from 'lucide-react';
 import { fetchAndGenerateInvoice } from '@/utils/invoiceGenerator';
 import { downloadPDF } from '@/utils/fileDownloader';
 import { toast } from 'sonner';
@@ -19,7 +20,8 @@ import { AttendanceMarketHoursSection } from './AttendanceMarketHoursSection';
 import { OrderDetailsAIInsights } from './OrderDetailsAIInsights';
 import { Badge } from '@/components/ui/badge';
 import { ReportSummaryDialog } from './ReportSummaryDialog';
-import { BusinessSummaryCard, BeatDetailsDialog, RetailerDetailsDialog, OrderDetailsDialog, ProductBreakdownDialog, PendingPaymentsDialog, useBusinessMetrics } from '.';
+import { BusinessSummaryCard, BeatDetailsDialog, RetailerDetailsDialog, OrderDetailsDialog, ProductBreakdownDialog, PendingPaymentsDialog, NewRetailersDialog, MetricDrilldownDialog, useBusinessMetrics } from '.';
+import { useUnitMaster } from '@/hooks/useUnitMaster';
 import * as ScrollAreaPrimitive from '@radix-ui/react-scroll-area';
  import { useHindiToEnglish } from '@/hooks/useHindiToEnglish';
  import { RetailerSummarySection } from './RetailerSummarySection';
@@ -62,13 +64,16 @@ const toKgQuantity = (quantity: unknown, unit?: unknown) => {
   const qty = Number(quantity || 0);
   if (!Number.isFinite(qty)) return 0;
   const u = String(unit ?? '').trim().toLowerCase();
-  if (u === 'grams' || u === 'gram' || u === 'g') return qty / 1000;
-  return qty;
+  if (u === 'grams' || u === 'gram' || u === 'g' || u === 'ml') return qty / 1000;
+  if (u === 'kg' || u === 'kgs' || u === 'kilogram' || u === 'kilo' || u === 'l' || u === 'litre' || u === '') return qty;
+  // Anything else (PIECE, BOX...) is a different UOM category, not a weight.
+  return 0;
 };
 
 const formatKg = (value: number) => `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} KG`;
 
 export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeReady = true }: SupervisorReportProps) => {
+  const { format: fmtMoney, displayCurrency } = useCurrency();
   const isMobile = useIsMobile();
   const [loading, setLoading] = useState(false);
   
@@ -226,10 +231,65 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
     fetchRetailerDetails: fetchBusinessRetailerDetails,
     fetchOrderDetails: fetchBusinessOrderDetails,
     fetchProductDetails,
-    fetchPendingPaymentDetails
+    fetchPendingPaymentDetails,
+    newRetailerDetails,
+    fetchNewRetailerDetails,
+    metricRows,
+    metricMeta,
+    fetchMetricDrilldown
   } = useBusinessMetrics();
 
   // Dialog states for business summary cards
+  const [showNewRetailers, setShowNewRetailers] = useState(false);
+  const [showMetricDrilldown, setShowMetricDrilldown] = useState(false);
+  const [metricNote, setMetricNote] = useState<string>('');
+  const openMetric = (kind: 'strike' | 'reps' | 'collected' | 'overdue', note = '') => {
+    setMetricNote(note);
+    fetchMetricDrilldown(kind, selectedUserIds, dateRange);
+    setShowMetricDrilldown(true);
+  };
+
+  // Quantity is reported in ONE unit at a time, chosen from the units enabled in
+  // Unit Master. Weight and Quantity are separate UOM categories and cannot be
+  // summed, so a selection only totals its own category and names the rest.
+  const { units: enabledUnits } = useUnitMaster();
+  const [quantityUnit, setQuantityUnit] = useState<string>('KG');
+  const unitByCode = useMemo(
+    () => new Map(enabledUnits.map((u) => [u.code.toUpperCase(), u])),
+    [enabledUnits],
+  );
+  useEffect(() => {
+    if (!enabledUnits.length) return;
+    if (unitByCode.has(quantityUnit.toUpperCase())) return;
+    const kg = enabledUnits.find((u) => u.code.toUpperCase() === 'KG');
+    setQuantityUnit((kg ?? enabledUnits[0]).code);
+  }, [enabledUnits, unitByCode, quantityUnit]);
+
+  const quantityView = useMemo(() => {
+    const byUnit = businessSummary.quantityByUnit || {};
+    const selected = unitByCode.get(quantityUnit.toUpperCase());
+    if (!selected) return { value: businessSummary.totalKg, excluded: [] as string[] };
+    const target = Number(selected.conversion_to_base) || 1;
+    let base = 0;
+    const excluded: string[] = [];
+    Object.entries(byUnit).forEach(([code, raw]) => {
+      const qty = Number(raw) || 0;
+      if (qty <= 0) return;
+      const u = unitByCode.get(code.toUpperCase());
+      if (u && u.category === selected.category) base += qty * (Number(u.conversion_to_base) || 1);
+      else excluded.push(`${Math.round(qty * 100) / 100} ${code}`);
+    });
+    return { value: base / target, excluded };
+  }, [businessSummary.quantityByUnit, businessSummary.totalKg, quantityUnit, unitByCode]);
+
+  /** Rupees, so a real ₹71 balance never renders as "₹0K". */
+  const fmtRupees = (n: number) => {
+    const v = Number(n) || 0;
+    if (Math.abs(v) >= 100000) return `₹${(v / 100000).toFixed(2)} Lac`;
+    if (Math.abs(v) >= 1000) return `₹${(v / 1000).toFixed(1)}K`;
+    return `₹${Math.round(v).toLocaleString('en-IN')}`;
+  };
+
   const [showBeatDetails, setShowBeatDetails] = useState(false);
   const [showRetailerDetailsDialog, setShowRetailerDetailsDialog] = useState(false);
   const [showOrderDetailsDialog, setShowOrderDetailsDialog] = useState(false);
@@ -263,7 +323,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
       insights.push({
         type: 'success',
         title: 'Top Performer',
-        description: `${topPerformer.full_name} leads with ₹${topPerformer.total_order_value.toLocaleString()} (${topShare.toFixed(1)}% of total)`
+        description: `${topPerformer.full_name} leads with ${fmtMoney(topPerformer.total_order_value)} (${topShare.toFixed(1)}% of total)`
       });
     }
 
@@ -1512,6 +1572,84 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
     }
   };
 
+  /**
+   * Letterhead details for the PDF, from the company profile (Settings ->
+   * Company), so the report carries the client's own branding rather than a
+   * bundled asset. Everything is optional: a missing logo or a fetch failure
+   * degrades to the plain text header rather than failing the download.
+   */
+  const loadCompanyBranding = async (): Promise<{
+    company: Record<string, any> | null;
+    logo: { dataUrl: string; w: number; h: number } | null;
+  }> => {
+    try {
+      const { data } = await supabase
+        .from('companies')
+        .select('name, address, contact_phone, email, gstin, logo_url, header_logo_url, header_name')
+        .limit(1)
+        .maybeSingle();
+      if (!data) return { company: null, logo: null };
+
+      const url = (data as any).logo_url || (data as any).header_logo_url;
+      if (!url) return { company: data as any, logo: null };
+
+      const res = await fetch(url);
+      if (!res.ok) return { company: data as any, logo: null };
+      const blob = await res.blob();
+      const dataUrl: string = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result));
+        fr.onerror = reject;
+        fr.readAsDataURL(blob);
+      });
+      // Read the real pixel size so the logo is never stretched.
+      const dims = await new Promise<{ w: number; h: number }>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+        img.onerror = () => resolve({ w: 1, h: 1 });
+        img.src = dataUrl;
+      });
+      return { company: data as any, logo: { dataUrl, ...dims } };
+    } catch (e) {
+      console.warn('[SupervisorReport] company branding unavailable for PDF:', e);
+      return { company: null, logo: null };
+    }
+  };
+
+  /** Same figures as the PDF, as a two-sheet workbook. */
+  const handleExportExcel = async () => {
+    const XLSX = await import('xlsx');
+    const { downloadExcel } = await import('@/utils/fileDownloader');
+    const period = `${format(dateRange.from, 'dd MMM yyyy')} - ${format(dateRange.to, 'dd MMM yyyy')}`;
+    const summaryRows = [
+      ['Period', period],
+      ['Scope', selectedUsers.length ? selectedUsers.join(', ') : 'All users'],
+      ['Total order value', businessSummary.totalRevenue],
+      [`Total quantity (${quantityUnit})`, Number(quantityView.value.toFixed(2))],
+      ...(quantityView.excluded.length
+        ? [['Not in this unit', quantityView.excluded.join(', ')]]
+        : []),
+      ['Orders', businessSummary.totalOrders],
+      ['Retailers billed', businessSummary.totalRetailers],
+      ['New retailers', businessSummary.newRetailers],
+      ['Beats', businessSummary.totalBeats],
+      ['Pending payments', businessSummary.pendingPayments],
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws1 = XLSX.utils.aoa_to_sheet([['Metric', 'Value'], ...summaryRows]);
+    ws1['!cols'] = [{ wch: 26 }, { wch: 42 }];
+    XLSX.utils.book_append_sheet(wb, ws1, 'Summary');
+
+    const byUser = (summaryData || []).map((u: any, i: number) => [
+      i + 1, u.full_name, Number(u.total_kg) || 0, Number(u.total_order_value) || 0,
+    ]);
+    const ws2 = XLSX.utils.aoa_to_sheet([['#', 'User', 'Total KG', 'Total order value'], ...byUser]);
+    ws2['!cols'] = [{ wch: 5 }, { wch: 28 }, { wch: 12 }, { wch: 18 }];
+    XLSX.utils.book_append_sheet(wb, ws2, 'By user');
+
+    await downloadExcel(wb, `analytics-${format(dateRange.from, 'yyyy-MM-dd')}-to-${format(dateRange.to, 'yyyy-MM-dd')}.xlsx`, XLSX);
+  };
+
   const handleDownloadPDF = async () => {
     setDownloadingPDF(true);
     try {
@@ -1555,7 +1693,46 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
         y += 16;
       };
 
-      // --- Header ---
+      // --- Header: company letterhead, then the report title ---
+      const { company: brandCo, logo: brandLogo } = await loadCompanyBranding();
+      let textLeft = margin;
+
+      if (brandLogo) {
+        const boxH = 46;
+        const drawW = Math.min(120, (brandLogo.w / brandLogo.h) * boxH);
+        try {
+          pdf.addImage(brandLogo.dataUrl, margin, y, drawW, boxH, undefined, 'FAST');
+          textLeft = margin + drawW + 14;
+        } catch (e) {
+          console.warn('[SupervisorReport] logo could not be embedded:', e);
+        }
+      }
+
+      if (brandCo) {
+        let ty = y + 12;
+        pdf.setFontSize(14);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setTextColor(28, 36, 64);
+        pdf.text(String(brandCo.name || brandCo.header_name || ''), textLeft, ty);
+        ty += 13;
+        pdf.setFontSize(8);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setTextColor(110, 110, 110);
+        const addrLines = String(brandCo.address || '')
+          .split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean);
+        addrLines.slice(0, 2).forEach((line: string) => { pdf.text(line, textLeft, ty); ty += 10; });
+        const contact = [brandCo.contact_phone, brandCo.email].filter(Boolean).join('  |  ');
+        if (contact) { pdf.text(contact, textLeft, ty); ty += 10; }
+        if (brandCo.gstin) { pdf.text(`GSTIN: ${brandCo.gstin}`, textLeft, ty); ty += 10; }
+        y = Math.max(y + (brandLogo ? 52 : 0), ty) + 4;
+      }
+
+      pdf.setDrawColor(212, 160, 80);
+      pdf.setLineWidth(1.2);
+      pdf.line(margin, y, pageWidth - margin, y);
+      pdf.setLineWidth(0.2);
+      y += 20;
+
       pdf.setFontSize(18);
       pdf.setFont('helvetica', 'bold');
       pdf.setTextColor(30, 30, 30);
@@ -1576,12 +1753,17 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
 
       // --- Section 1: Business Summary ---
       addSectionHeader('Business Summary');
-      addKeyValue('Total Order Value', `₹${businessSummary.totalRevenue.toLocaleString()}`);
-      addKeyValue('Total Quantity (KG)', formatKg(businessSummary.totalKg));
+      addKeyValue('Total Order Value', fmtMoney(businessSummary.totalRevenue));
+      addKeyValue(`Total Quantity (${quantityUnit})`,
+        quantityView.value.toLocaleString(undefined, { maximumFractionDigits: 2 }));
+      if (quantityView.excluded.length > 0) {
+        addKeyValue('Not in this unit', quantityView.excluded.join(', '));
+      }
       addKeyValue('Total Orders', businessSummary.totalOrders.toLocaleString());
       addKeyValue('Total Beats', businessSummary.totalBeats.toLocaleString());
       addKeyValue('Total Retailers', businessSummary.totalRetailers.toLocaleString());
-      addKeyValue('Pending Payments', `₹${businessSummary.pendingPayments.toLocaleString()}`);
+      addKeyValue('New Retailers', (businessSummary.newRetailers ?? 0).toLocaleString());
+      addKeyValue('Pending Payments', fmtMoney(businessSummary.pendingPayments));
 
       // --- Section 2: Order Summary by User ---
       addSectionHeader('Order Summary by User');
@@ -1590,7 +1772,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
           (i + 1).toString(),
           u.full_name,
           u.total_kg.toLocaleString(),
-          `₹${u.total_order_value.toLocaleString()}`
+          fmtMoney(u.total_order_value)
         ]);
 
         autoTable(pdf, {
@@ -1667,7 +1849,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
           key.split('||')[0],
           v.unit,
           v.quantityKg.toLocaleString(undefined, { maximumFractionDigits: 2 }),
-          `₹${v.revenue.toLocaleString()}`
+          fmtMoney(v.revenue)
         ]);
 
       if (skuTableData.length > 0) {
@@ -1893,6 +2075,15 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
         <Button
           variant="outline"
           size="sm"
+          onClick={handleExportExcel}
+          className="gap-2"
+        >
+          <Download className="h-4 w-4" />
+          Export Excel
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
           onClick={handleDownloadPDF}
           disabled={downloadingPDF}
           className="gap-2"
@@ -1921,15 +2112,43 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
             <div>
               <p className="text-[10px] md:text-sm opacity-90">Total Order Value</p>
               <p className="text-xl md:text-3xl lg:text-4xl font-bold">
-                ₹{(businessSummary.totalRevenue / 100000).toFixed(2)} Lac
+                {displayCurrency === 'INR' ? `₹${(businessSummary.totalRevenue / 100000).toFixed(2)} Lac` : fmtMoney(businessSummary.totalRevenue)}
               </p>
+              {businessSummary.prevPeriodRevenue > 0 && (
+                <p className="text-[9px] md:text-xs mt-0.5 md:mt-1 font-medium">
+                  {(() => {
+                    const d = ((businessSummary.totalRevenue - businessSummary.prevPeriodRevenue)
+                      / businessSummary.prevPeriodRevenue) * 100;
+                    const up = d >= 0;
+                    return (
+                      <span className={up ? 'text-emerald-300' : 'text-red-300'}>
+                        {up ? '▲' : '▼'} {Math.abs(d).toFixed(0)}% vs previous period
+                      </span>
+                    );
+                  })()}
+                </p>
+              )}
               <p className="text-[8px] md:text-xs opacity-75 mt-0.5 md:mt-1">
                 {format(dateRange.from, 'MMM dd')} - {format(dateRange.to, 'MMM dd, yyyy')}
               </p>
             </div>
             <div className="md:text-right space-y-0.5 md:space-y-1 mt-1 md:mt-0">
-              <p className="text-[9px] md:text-sm opacity-90">{businessSummary.totalOrders} Orders</p>
-              <p className="text-[9px] md:text-sm opacity-90">{businessSummary.totalRetailers} Retailers</p>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); fetchBusinessOrderDetails(selectedUserIds, dateRange); setShowOrderDetailsDialog(true); }}
+                className="group flex items-center gap-1.5 md:ml-auto w-fit rounded-full bg-white/15 hover:bg-white/30 border border-white/25 px-2.5 py-1 text-[9px] md:text-xs font-medium transition-colors"
+              >
+                <span>{businessSummary.totalOrders} Orders</span>
+                <ChevronRight className="h-3 w-3 opacity-70 transition-transform group-hover:translate-x-0.5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); fetchBusinessRetailerDetails(selectedUserIds, dateRange); setShowRetailerDetailsDialog(true); }}
+                className="group flex items-center gap-1.5 md:ml-auto w-fit rounded-full bg-white/15 hover:bg-white/30 border border-white/25 px-2.5 py-1 text-[9px] md:text-xs font-medium transition-colors"
+              >
+                <span>{businessSummary.totalRetailers} Retailers</span>
+                <ChevronRight className="h-3 w-3 opacity-70 transition-transform group-hover:translate-x-0.5" />
+              </button>
             </div>
           </div>
         </CardContent>
@@ -1941,94 +2160,120 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
              <div className="flex flex-col md:flex-row md:items-center md:justify-between">
                <div>
                  <p className="text-[10px] md:text-sm opacity-90">Total Quantity</p>
-                 <p className="text-xl md:text-3xl lg:text-4xl font-bold">
-                    {businessSummary.totalOrders > 0 ? formatKg(businessSummary.totalKg) : 'No Data'}
-                 </p>
+                 <div className="flex items-center gap-2">
+                   <p className="text-xl md:text-3xl lg:text-4xl font-bold tabular-nums">
+                      {businessSummary.totalOrders > 0
+                        ? quantityView.value.toLocaleString(undefined, { maximumFractionDigits: 2 })
+                        : 'No Data'}
+                   </p>
+                   {enabledUnits.length > 0 && (
+                     <select
+                       aria-label="Quantity unit"
+                       value={quantityUnit}
+                       onClick={(e) => e.stopPropagation()}
+                       onChange={(e) => { e.stopPropagation(); setQuantityUnit(e.target.value); }}
+                       className="bg-white/15 border border-white/30 rounded-md text-[10px] md:text-xs font-semibold px-2 py-1 focus:outline-none focus:ring-2 focus:ring-white/60"
+                     >
+                       {enabledUnits.map((u) => (
+                         <option key={u.id} value={u.code} className="text-foreground">{u.code}</option>
+                       ))}
+                     </select>
+                   )}
+                 </div>
+                 {quantityView.excluded.length > 0 && (
+                   <p className="text-[8px] md:text-[11px] opacity-75 mt-0.5">
+                     Not in this unit: {quantityView.excluded.join(', ')}
+                   </p>
+                 )}
                  <p className="text-[8px] md:text-xs opacity-75 mt-0.5 md:mt-1">
                    {format(dateRange.from, 'MMM dd')} - {format(dateRange.to, 'MMM dd, yyyy')}
                  </p>
                </div>
                <div className="md:text-right space-y-0.5 md:space-y-1 mt-1 md:mt-0">
                   {businessSummary.totalOrders > 0 && (
-                    <p className="text-[9px] md:text-sm opacity-90">{businessSummary.totalOrders} confirmed orders</p>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); fetchBusinessOrderDetails(selectedUserIds, dateRange); setShowOrderDetailsDialog(true); }}
+                      className="group flex items-center gap-1.5 md:ml-auto w-fit rounded-full bg-white/15 hover:bg-white/30 border border-white/25 px-2.5 py-1 text-[9px] md:text-xs font-medium transition-colors"
+                    >
+                      <span>{businessSummary.totalOrders} confirmed orders</span>
+                <ChevronRight className="h-3 w-3 opacity-70 transition-transform group-hover:translate-x-0.5" />
+                    </button>
                  )}
-                 <p className="text-[9px] md:text-sm opacity-90">{businessSummary.totalBeats} Beats</p>
+                 <button
+                   type="button"
+                   onClick={(e) => { e.stopPropagation(); fetchBeatDetails(selectedUserIds, dateRange); setShowBeatDetails(true); }}
+                   className="group flex items-center gap-1.5 md:ml-auto w-fit rounded-full bg-white/15 hover:bg-white/30 border border-white/25 px-2.5 py-1 text-[9px] md:text-xs font-medium transition-colors"
+                 >
+                   <span>{businessSummary.totalBeats} Beats</span>
+                <ChevronRight className="h-3 w-3 opacity-70 transition-transform group-hover:translate-x-0.5" />
+                 </button>
                </div>
              </div>
            </CardContent>
          </Card>
        </div>
 
-      {/* Business Summary Cards */}
-       <div className="space-y-2">
-         {/* Row 1: Total Beats, Total Retailers, Total Orders */}
-         <div className="grid grid-cols-3 md:grid-cols-5 gap-2 md:gap-3">
-           <BusinessSummaryCard
-             title="Total Beats"
-             value={businessSummary.totalBeats}
-             icon={<MapPin size={14} className="text-primary md:w-[18px] md:h-[18px]" />}
-             onClick={() => { fetchBeatDetails(selectedUserIds, dateRange); setShowBeatDetails(true); }}
-             isLoading={businessLoading}
-             className="md:col-span-1"
-           />
-           <BusinessSummaryCard
-             title="Total Retailers"
-             value={businessSummary.totalRetailers}
-             icon={<Store size={14} className="text-blue-600 md:w-[18px] md:h-[18px]" />}
-             iconBgClass="bg-blue-500/10"
-             onClick={() => { fetchBusinessRetailerDetails(selectedUserIds, dateRange); setShowRetailerDetailsDialog(true); }}
-             isLoading={businessLoading}
-             className="md:col-span-1"
-           />
-           <BusinessSummaryCard
-             title="Total Orders"
-             value={businessSummary.totalOrders}
-             icon={<ShoppingCart size={14} className="text-green-600 md:w-[18px] md:h-[18px]" />}
-             iconBgClass="bg-green-500/10"
-             onClick={() => { fetchBusinessOrderDetails(selectedUserIds, dateRange); setShowOrderDetailsDialog(true); }}
-             isLoading={businessLoading}
-             className="md:col-span-1"
-           />
-           {/* These two are hidden on mobile, shown on md+ */}
-           <BusinessSummaryCard
-             title="Total Revenue"
-             value={`₹${(businessSummary.totalRevenue / 1000).toFixed(0)}K`}
-             icon={<IndianRupee size={14} className="text-purple-600 md:w-[18px] md:h-[18px]" />}
-             iconBgClass="bg-purple-500/10"
-             onClick={() => { fetchBusinessOrderDetails(selectedUserIds, dateRange); setShowOrderDetailsDialog(true); }}
-             isLoading={businessLoading}
-             className="hidden md:block"
-           />
-           <BusinessSummaryCard
-             title="Pending Payments"
-             value={`₹${(businessSummary.pendingPayments / 1000).toFixed(0)}K`}
-             icon={<CreditCard size={14} className="text-red-600 md:w-[18px] md:h-[18px]" />}
-             iconBgClass="bg-red-500/10"
-             onClick={() => { fetchPendingPaymentDetails(selectedUserIds, dateRange); setShowPendingPayments(true); }}
-             isLoading={businessLoading}
-             className="hidden md:block"
-           />
-         </div>
-         {/* Row 2: Total Revenue, Pending Payments (mobile only) */}
-         <div className="grid grid-cols-2 gap-2 md:hidden">
-           <BusinessSummaryCard
-             title="Total Revenue"
-             value={`₹${(businessSummary.totalRevenue / 1000).toFixed(0)}K`}
-             icon={<IndianRupee size={14} className="text-purple-600" />}
-             iconBgClass="bg-purple-500/10"
-             onClick={() => { fetchBusinessOrderDetails(selectedUserIds, dateRange); setShowOrderDetailsDialog(true); }}
-             isLoading={businessLoading}
-           />
-           <BusinessSummaryCard
-             title="Pending Payments"
-             value={`₹${(businessSummary.pendingPayments / 1000).toFixed(0)}K`}
-             icon={<CreditCard size={14} className="text-red-600" />}
-             iconBgClass="bg-red-500/10"
-             onClick={() => { fetchPendingPaymentDetails(selectedUserIds, dateRange); setShowPendingPayments(true); }}
-             isLoading={businessLoading}
-           />
-         </div>
-       </div>
+      {/* Only what the two banners above do NOT already state. Beats,
+          Retailers, Orders and Revenue were each shown two or three times
+          between the banners and this row; they are click-throughs on the
+          banner figures now instead of separate cards. */}
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-2 md:gap-3">
+        <BusinessSummaryCard
+          title="New Retailers"
+          value={businessSummary.newRetailers}
+          icon={<UserPlus size={14} className="text-teal-600 md:w-[18px] md:h-[18px]" />}
+          iconBgClass="bg-teal-500/10"
+          onClick={() => { fetchNewRetailerDetails(selectedUserIds, dateRange); setShowNewRetailers(true); }}
+          isLoading={businessLoading}
+        />
+        <BusinessSummaryCard
+          title={`Strike Rate (${businessSummary.visitsProductive}/${businessSummary.visitsPlanned})`}
+          value={businessSummary.visitsPlanned > 0
+            ? `${Math.round((businessSummary.visitsProductive / businessSummary.visitsPlanned) * 100)}%`
+            : '—'}
+          icon={<Target size={14} className="text-indigo-600 md:w-[18px] md:h-[18px]" />}
+          iconBgClass="bg-indigo-500/10"
+          onClick={() => openMetric('strike')}
+          isLoading={businessLoading}
+        />
+        <BusinessSummaryCard
+          title="Reps Active"
+          value={`${businessSummary.repsActive} / ${businessSummary.repsTotal}`}
+          icon={<Users size={14} className="text-amber-600 md:w-[18px] md:h-[18px]" />}
+          iconBgClass="bg-amber-500/10"
+          onClick={() => openMetric('reps', 'lowest activity first')}
+          isLoading={businessLoading}
+        />
+        <BusinessSummaryCard
+          title="Collected"
+          value={displayCurrency === 'INR' ? fmtRupees(businessSummary.collectedInPeriod) : fmtMoney(businessSummary.collectedInPeriod)}
+          icon={<IndianRupee size={14} className="text-emerald-600 md:w-[18px] md:h-[18px]" />}
+          iconBgClass="bg-emerald-500/10"
+          trend={businessSummary.totalRevenue > 0 ? {
+            value: Math.round((businessSummary.collectedInPeriod / businessSummary.totalRevenue) * 100),
+            isPositive: businessSummary.collectedInPeriod >= businessSummary.totalRevenue,
+          } : undefined}
+          onClick={() => openMetric('collected')}
+          isLoading={businessLoading}
+        />
+        <BusinessSummaryCard
+          title="Pending (this period)"
+          value={displayCurrency === 'INR' ? fmtRupees(businessSummary.pendingPayments) : fmtMoney(businessSummary.pendingPayments)}
+          icon={<CreditCard size={14} className="text-red-600 md:w-[18px] md:h-[18px]" />}
+          iconBgClass="bg-red-500/10"
+          onClick={() => { fetchPendingPaymentDetails(selectedUserIds, dateRange); setShowPendingPayments(true); }}
+          isLoading={businessLoading}
+        />
+        <BusinessSummaryCard
+          title="Overdue 60+ days"
+          value={displayCurrency === 'INR' ? fmtRupees(businessSummary.ageing.d60plus) : fmtMoney(businessSummary.ageing.d60plus)}
+          icon={<AlertTriangle size={14} className="text-rose-600 md:w-[18px] md:h-[18px]" />}
+          iconBgClass="bg-rose-500/10"
+          onClick={() => openMetric('overdue', 'all open balances, not just this period')}
+          isLoading={businessLoading}
+        />
+      </div>
 
       <Card className="shadow-lg">
         <CardHeader>
@@ -2221,7 +2466,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                 {formatKg(row.total_kg)}
                               </td>
                               <td className={cn("text-right font-semibold align-middle whitespace-nowrap", isMobile ? "py-0.5 px-2" : "p-4")}>
-                                ₹{row.total_order_value.toLocaleString()}
+                                {fmtMoney(row.total_order_value)}
                               </td>
                             </tr>
                           ))}
@@ -2235,7 +2480,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                               {filteredSummaryData.reduce((sum, r) => sum + r.total_kg, 0).toLocaleString()}
                             </td>
                             <td className={cn("text-right font-bold align-middle whitespace-nowrap", isMobile ? "py-1 px-2" : "p-4")}>
-                              ₹{filteredSummaryData.reduce((sum, r) => sum + r.total_order_value, 0).toLocaleString()}
+                              {fmtMoney(filteredSummaryData.reduce((sum, r) => sum + r.total_order_value, 0))}
                             </td>
                           </tr>
                         </tfoot>
@@ -2288,7 +2533,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                    <TableCell className="text-xs py-1.5 px-2 text-primary underline-offset-2 hover:underline">{getTranslated(beat.beat_name)}</TableCell>
                                   <TableCell className="text-xs py-1.5 px-2 text-right">{beat.order_count}</TableCell>
                                   <TableCell className="text-xs py-1.5 px-2 text-right font-semibold">
-                                    ₹{beat.total_value.toLocaleString()}
+                                    {fmtMoney(beat.total_value)}
                                   </TableCell>
                                 </TableRow>
                               ))}
@@ -2300,7 +2545,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                   {beatBreakdownData.reduce((s, b) => s + b.order_count, 0)}
                                 </TableCell>
                                 <TableCell className="text-xs py-1.5 px-2 text-right font-bold text-primary">
-                                  ₹{beatBreakdownData.reduce((s, b) => s + b.total_value, 0).toLocaleString()}
+                                  {fmtMoney(beatBreakdownData.reduce((s, b) => s + b.total_value, 0))}
                                 </TableCell>
                               </TableRow>
                             </tfoot>
@@ -2386,7 +2631,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                          <TableCell>{getTranslated(retailer.retailer_name)}</TableCell>
                         <TableCell className="text-right">{retailer.order_count}</TableCell>
                         <TableCell className="text-right font-semibold">
-                          ₹{retailer.total_value.toLocaleString()}
+                          {fmtMoney(retailer.total_value)}
                         </TableCell>
                         <TableCell className="text-center">
                           <Button
@@ -2415,7 +2660,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                       {retailerDetailsData.reduce((s, r) => s + r.order_count, 0)}
                     </TableCell>
                     <TableCell className="text-right font-bold text-primary">
-                      ₹{retailerDetailsData.reduce((s, r) => s + r.total_value, 0).toLocaleString()}
+                      {fmtMoney(retailerDetailsData.reduce((s, r) => s + r.total_value, 0))}
                     </TableCell>
                     <TableCell></TableCell>
                   </TableRow>
@@ -2463,7 +2708,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                   >
                     <TableCell className="text-primary hover:underline">{user.name}</TableCell>
                     <TableCell className="text-right font-semibold">
-                      ₹{user.value.toLocaleString()}
+                      {fmtMoney(user.value)}
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground">
                       {user.percentage}%
@@ -2475,7 +2720,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                 <TableRow>
                   <TableCell className="font-semibold">Total</TableCell>
                   <TableCell className="text-right font-bold text-primary">
-                    ₹{othersData.reduce((s, u) => s + u.value, 0).toLocaleString()}
+                    {fmtMoney(othersData.reduce((s, u) => s + u.value, 0))}
                   </TableCell>
                   <TableCell className="text-right text-muted-foreground font-semibold">
                     {othersData.length > 0 && totalOrderValue > 0 
@@ -2629,7 +2874,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                 <TableCell className="text-right">{beat.order_count}</TableCell>
                                 <TableCell className="text-right">{beat.total_retailers}</TableCell>
                                 <TableCell className="text-right font-semibold">
-                                  ₹{beat.total_value.toLocaleString()}
+                                  {fmtMoney(beat.total_value)}
                                 </TableCell>
                               </TableRow>
                             ))}
@@ -2644,7 +2889,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                 {orderDetailsBeatBreakdown.reduce((s, b) => s + b.total_retailers, 0)}
                               </TableCell>
                               <TableCell className="text-right font-bold text-primary">
-                                ₹{orderDetailsBeatBreakdown.reduce((s, b) => s + b.total_value, 0).toLocaleString()}
+                                {fmtMoney(orderDetailsBeatBreakdown.reduce((s, b) => s + b.total_value, 0))}
                               </TableCell>
                             </TableRow>
                           </tfoot>
@@ -2698,7 +2943,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                   {row.order_date}
                                 </TableCell>
                                 <TableCell className="text-xs py-1.5 px-2 text-right">{row.quantity_kg.toFixed(2)}</TableCell>
-                                <TableCell className="text-xs py-1.5 px-2 text-right">₹{row.revenue.toLocaleString()}</TableCell>
+                                <TableCell className="text-xs py-1.5 px-2 text-right">{fmtMoney(row.revenue)}</TableCell>
                               </TableRow>
                             ))}
                           </TableBody>
@@ -2749,7 +2994,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                       <TableCell className="text-right">
                                         {product.quantity} {product.unit}
                                       </TableCell>
-                                      <TableCell className="text-right">₹{product.total.toLocaleString()}</TableCell>
+                                      <TableCell className="text-right">{fmtMoney(product.total)}</TableCell>
                                     </TableRow>
                                   ))}
                                 </TableBody>
@@ -2758,7 +3003,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                                     <TableCell className="font-semibold">Total</TableCell>
                                     <TableCell />
                                     <TableCell className="text-right font-bold text-primary">
-                                      ₹{productDayDetails.reduce((sum, p) => sum + p.total, 0).toLocaleString()}
+                                      {fmtMoney(productDayDetails.reduce((sum, p) => sum + p.total, 0))}
                                     </TableCell>
                                   </TableRow>
                                 </tfoot>
@@ -2801,7 +3046,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                               {row.beat_names}
                             </TableCell>
                             <TableCell className="text-right font-semibold">
-                              ₹{row.total_amount.toLocaleString()}
+                              {fmtMoney(row.total_amount)}
                             </TableCell>
                             <TableCell className="text-right text-muted-foreground">
                               ZIP({row.invoice_count})
@@ -2815,7 +3060,7 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
                             Total ({userDetails.length} days)
                           </TableCell>
                           <TableCell className="text-right font-bold text-primary">
-                            ₹{userDetails.reduce((sum, row) => sum + row.total_amount, 0).toLocaleString()}
+                            {fmtMoney(userDetails.reduce((sum, row) => sum + row.total_amount, 0))}
                           </TableCell>
                           <TableCell />
                         </TableRow>
@@ -3024,6 +3269,24 @@ export const SupervisorReport = ({ users, selectedUserIds, dateRange, isScopeRea
       />
 
       {/* Business Summary Dialogs */}
+      <MetricDrilldownDialog
+        open={showMetricDrilldown}
+        onOpenChange={setShowMetricDrilldown}
+        title={metricMeta.title}
+        columns={metricMeta.columns}
+        rows={metricRows}
+        isLoading={businessDetailsLoading}
+        dateRange={dateRange}
+        note={metricNote}
+      />
+      <NewRetailersDialog
+        open={showNewRetailers}
+        onOpenChange={setShowNewRetailers}
+        data={newRetailerDetails}
+        isLoading={businessDetailsLoading}
+        selectedUsers={selectedUsers}
+        dateRange={dateRange}
+      />
       <BeatDetailsDialog
         open={showBeatDetails}
         onOpenChange={setShowBeatDetails}

@@ -9,6 +9,7 @@ import {
   searchProducts,
   type ProductHit,
 } from "../_shared/bolna.ts";
+import { bookRate, loadCustomerBook } from "../_shared/orderCatalogue.ts";
 
 function splitNames(raw: string): string[] {
   // Split on common conjunctions / separators.
@@ -70,6 +71,9 @@ Deno.serve(async (req) => {
 
     const isMulti = names.length > 1;
     const resolved: Array<{ hit: ProductHit; quantity: number }> = [];
+    // Same person the order is saved under, so the same price book applies.
+    const book = await loadCustomerBook(supabase, retailer.id,
+      retailer.user_id ?? retailer.owner_id ?? retailer.created_by ?? null);
     const failed: string[] = [];
 
     for (let i = 0; i < names.length; i++) {
@@ -87,7 +91,11 @@ Deno.serve(async (req) => {
         });
       }
       console.log("QUERY:", names[i]);
-      const hits = await searchProducts(supabase, names[i], 3);
+      // Only what this shop's price book sells, at the book's price.
+      const hits = (await searchProducts(supabase, names[i], book.strict ? 15 : 3))
+        .map((h) => ({ ...h, rate: bookRate(book, h.id, null, Number(h.rate) || 0) }))
+        .filter((h): h is ProductHit & { rate: number } => h.rate !== null)
+        .slice(0, 3);
       if (hits.length === 0) {
         failed.push(names[i]);
         continue;

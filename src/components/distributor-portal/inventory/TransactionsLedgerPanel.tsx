@@ -7,10 +7,11 @@ import { ArrowRight, ChevronLeft, ChevronRight, BookOpen } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { getDisplayValues } from '@/utils/unitDisplayUtils';
 import {
+  QTY_TONE_CLASS,
+  formatInventoryQuantity,
   getInventoryMovementTarget,
   getInventoryTransactionTypeLabel,
   inventoryTransactionTypeLabels,
-  isNegativeInventoryTransaction,
   resolveInventoryTransactionType,
 } from './transactionDisplay';
 
@@ -139,11 +140,9 @@ const TransactionsLedgerPanel = ({ distributorId, products, warehouses = [] }: T
                 <tbody>
                   {transactions.map(txn => {
                     const txnType = resolveInventoryTransactionType(txn);
-                    const neg = isNegativeInventoryTransaction(txnType);
-                    const target = getInventoryMovementTarget(txnType);
+                    const target = getInventoryMovementTarget(txnType, txn.quantity);
                     const rowUnit = txn.unit || '';
-                    const { displayQty, displayUnit } = getDisplayValues(txn.quantity, 1, 1, rowUnit);
-                    const qtyStr = `${neg ? '-' : '+'}${displayQty.toLocaleString('en-IN')}`;
+                    const qty = formatInventoryQuantity(txn.quantity, rowUnit);
                     const productName = productMap[txn.product_id] || txn.notes || 'Unknown';
 
                     return (
@@ -156,8 +155,8 @@ const TransactionsLedgerPanel = ({ distributorId, products, warehouses = [] }: T
                         </td>
                         <td className="px-4 py-2.5">{productName}</td>
                         <td className="px-4 py-2.5 text-right">
-                          <span className={`font-semibold ${neg ? 'text-red-600' : 'text-green-600'}`}>
-                            {qtyStr}{displayUnit ? ` ${displayUnit}` : ''}
+                          <span className={`font-semibold ${QTY_TONE_CLASS[qty.tone]}`}>
+                            {qty.text}
                           </span>
                         </td>
                         <td className="px-2 py-2.5 text-center text-muted-foreground">

@@ -1,4 +1,7 @@
 import { useState, useEffect } from 'react';
+import { cn } from "@/lib/utils";
+import { useNavigate } from 'react-router-dom';
+import { fetchAllPaginated } from '@/utils/fetchAllPaginated';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -6,7 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
-import { BookOpen, Plus, Calendar, Check, X } from 'lucide-react';
+import { BookOpen, Plus, Calendar, Check, X, ExternalLink, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 
@@ -35,6 +38,7 @@ interface Props {
 }
 
 export const DistributorPriceBooks = ({ distributorId }: Props) => {
+  const navigate = useNavigate();
   const [assignments, setAssignments] = useState<DistributorPriceBook[]>([]);
   const [availablePriceBooks, setAvailablePriceBooks] = useState<PriceBook[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,6 +72,25 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
 
       if (pbError) throw pbError;
 
+      // How many prices each book actually holds. Without this you can assign
+      // an empty price book and nothing on this screen would say so.
+      const bookIds = Array.from(new Set([
+        ...(priceBooks || []).map(pb => pb.id),
+        ...(assignedData || []).map((a: any) => a.price_book_id),
+      ])).filter(Boolean);
+      const counts = new Map<string, number>();
+      if (bookIds.length > 0) {
+        const entries = await fetchAllPaginated<any>((from, to) => supabase
+          .from('price_book_entries')
+          .select('price_book_id')
+          .in('price_book_id', bookIds)
+          .order('id')
+          .range(from, to));
+        entries.forEach((e: any) =>
+          counts.set(e.price_book_id, (counts.get(e.price_book_id) || 0) + 1));
+      }
+      const withCounts = (pb: any) => pb ? { ...pb, entries_count: counts.get(pb.id) ?? 0 } : pb;
+
       // Filter out already assigned (active) price books
       const assignedIds = (assignedData || [])
         .filter(a => a.is_active)
@@ -75,8 +98,8 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
       
       const available = (priceBooks || []).filter(pb => !assignedIds.includes(pb.id));
 
-      setAssignments(assignedData || []);
-      setAvailablePriceBooks(available);
+      setAssignments(((assignedData || []) as any[]).map(a => ({ ...a, price_book: withCounts(a.price_book) })));
+      setAvailablePriceBooks(available.map(withCounts));
     } catch (error) {
       console.error('Error fetching price books:', error);
       toast.error('Failed to load price books');
@@ -84,6 +107,11 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
       setLoading(false);
     }
   };
+
+  /** A distributor holds two live books, not one: what it pays us (primary)
+   *  and what its retailers pay (secondary). They never replace each other. */
+  const kindOf = (a: any): 'primary' | 'secondary' =>
+    (a?.price_book?.target_type ?? 'distributor') === 'retailer' ? 'secondary' : 'primary';
 
   const handleAssign = async () => {
     if (!selectedPriceBook) {
@@ -94,17 +122,26 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
     try {
       const { data: user } = await supabase.auth.getUser();
 
-      // Deactivate current active price book
-      const { error: deactivateError } = await supabase
-        .from('distributor_price_books')
-        .update({ 
-          is_active: false, 
-          deactivated_at: new Date().toISOString() 
-        })
-        .eq('distributor_id', distributorId)
-        .eq('is_active', true);
+      // Replace only the book of the same kind. A primary assignment must
+      // not unseat the secondary one: they answer different questions.
+      const chosen = availablePriceBooks.find(pb => pb.id === selectedPriceBook);
+      const chosenKind: 'primary' | 'secondary' =
+        ((chosen as any)?.target_type ?? 'distributor') === 'retailer' ? 'secondary' : 'primary';
+      const supersede = assignments
+        .filter(a => a.is_active && kindOf(a) === chosenKind)
+        .map(a => a.id);
 
-      if (deactivateError) throw deactivateError;
+      if (supersede.length > 0) {
+        const { error: deactivateError } = await supabase
+          .from('distributor_price_books')
+          .update({
+            is_active: false,
+            deactivated_at: new Date().toISOString()
+          })
+          .in('id', supersede);
+
+        if (deactivateError) throw deactivateError;
+      }
 
       // Assign new price book
       const { error: assignError } = await supabase
@@ -145,8 +182,107 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
     }
   };
 
-  const activeAssignment = assignments.find(a => a.is_active);
+  /** One assigned book. Rendered twice -- a distributor holds a primary and a
+   *  secondary at the same time, and neither replaces the other. */
+  const AssignedBook = ({ a, title, tone }: { a: any; title: string; tone: string }) => (
+        <Card className={cn("border", tone)}>
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-base flex items-center gap-2">
+                <Check className="h-4 w-4 text-green-600" />
+                {title}
+              </CardTitle>
+              <Button 
+                variant="outline" 
+                size="sm"
+                onClick={() => handleDeactivate(a.id)}
+              >
+                <X className="h-4 w-4 mr-1" />
+                Deactivate
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center gap-2 flex-wrap mb-2">
+              <span className="font-semibold">{a.price_book.name}</span>
+              <Badge className={getTypeColor(a.price_book.price_book_type)}>
+                {a.price_book.price_book_type.replace(/_/g, ' ')}
+              </Badge>
+              <Badge variant="outline">{a.price_book.currency}</Badge>
+              <Badge variant="outline">
+                {a.price_book.entries_count ?? 0} price{a.price_book.entries_count === 1 ? '' : 's'}
+              </Badge>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs gap-1"
+                onClick={() => navigate(`/admin/price-books/${a.price_book.id}`)}
+              >
+                <ExternalLink className="h-3 w-3" /> Open in price book master
+              </Button>
+            </div>
+
+            {/* Assigned is not the same as in force, and an empty book prices
+                nothing -- both used to look identical to a working one. */}
+            {(a.price_book.entries_count ?? 0) === 0 && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs mb-2 dark:border-amber-900 dark:bg-amber-950">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 mt-px shrink-0" />
+                <span className="text-amber-900 dark:text-amber-200">
+                  This price book has no prices in it, so nothing is priced from it. Add entries in the master.
+                </span>
+              </div>
+            )}
+            {windowState(a.price_book) === 'expired' && (
+              <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs mb-2 dark:border-red-900 dark:bg-red-950">
+                <AlertTriangle className="h-3.5 w-3.5 text-red-600 dark:text-red-400 mt-px shrink-0" />
+                <span className="text-red-900 dark:text-red-200">
+                  Assigned, but the valid-to date has passed. It is not in force today.
+                </span>
+              </div>
+            )}
+            {windowState(a.price_book) === 'not_started' && (
+              <div className="flex items-start gap-2 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs mb-2 dark:border-sky-900 dark:bg-sky-950">
+                <Calendar className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 mt-px shrink-0" />
+                <span className="text-sky-900 dark:text-sky-200">
+                  Assigned, but it does not start until {format(new Date(a.price_book.effective_from!), 'dd MMM yyyy')}.
+                </span>
+              </div>
+            )}
+            <div className="text-sm text-muted-foreground flex items-center gap-4">
+              <span className="flex items-center gap-1">
+                <Calendar className="h-3 w-3" />
+                Assigned: {format(new Date(a.assigned_at), 'dd MMM yyyy')}
+              </span>
+              {a.price_book.effective_from && (
+                <span>Valid from: {format(new Date(a.price_book.effective_from), 'dd MMM yyyy')}</span>
+              )}
+              {a.price_book.effective_to && (
+                <span>to: {format(new Date(a.price_book.effective_to), 'dd MMM yyyy')}</span>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+  );
+
+  const activePrimary = assignments.find(a => a.is_active && kindOf(a) === 'primary');
+  const activeSecondary = assignments.find(a => a.is_active && kindOf(a) === 'secondary');
   const previousAssignments = assignments.filter(a => !a.is_active);
+
+  /** Which kind the book in the dropdown is, so the dialog can say what
+   *  assigning it would actually replace. */
+  const bookKind = (pb: any): 'primary' | 'secondary' =>
+    (pb?.target_type ?? 'distributor') === 'retailer' ? 'secondary' : 'primary';
+
+  const chosenBook = availablePriceBooks.find(pb => pb.id === selectedPriceBook);
+  // Only a book of the SAME kind is superseded -- assigning a secondary book
+  // never unseats the primary. The note used to name whichever assignment
+  // existed, so picking a secondary book warned that the primary would be
+  // deactivated, which is not what the save does.
+  const wouldReplace = chosenBook
+    ? (bookKind(chosenBook) === 'secondary' ? activeSecondary : activePrimary)
+    : undefined;
+
+  const secondaryOptions = availablePriceBooks.filter(pb => bookKind(pb) === 'secondary');
 
   const getTypeColor = (type: string) => {
     switch (type) {
@@ -156,6 +292,15 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
       case 'retailer_territory': return 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-300';
       default: return 'bg-muted text-muted-foreground';
     }
+  };
+
+  /** A book can be assigned and still not be in force today. */
+  const windowState = (pb?: PriceBook) => {
+    if (!pb) return null;
+    const today = new Date().toISOString().slice(0, 10);
+    if (pb.effective_from && pb.effective_from > today) return 'not_started';
+    if (pb.effective_to && pb.effective_to < today) return 'expired';
+    return 'in_force';
   };
 
   if (loading) {
@@ -181,11 +326,21 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
               <DialogTitle>Assign Price Book</DialogTitle>
             </DialogHeader>
             <div className="space-y-4 py-4">
-              {activeAssignment && (
+              {wouldReplace && (
                 <div className="p-3 bg-yellow-50 dark:bg-yellow-900/20 rounded-lg text-sm">
                   <p className="text-yellow-800 dark:text-yellow-300">
-                    Note: Assigning a new price book will deactivate the current one ({activeAssignment.price_book.name})
+                    This replaces the current {bookKind(chosenBook) === 'secondary' ? 'secondary' : 'primary'}{' '}
+                    book ({wouldReplace.price_book.name}). The{' '}
+                    {bookKind(chosenBook) === 'secondary' ? 'primary' : 'secondary'} book is not affected.
                   </p>
+                </div>
+              )}
+
+              {secondaryOptions.length === 0 && (
+                <div className="p-3 rounded-lg bg-muted text-sm text-muted-foreground">
+                  Only primary books are listed because no active retailer price book exists yet.
+                  Create one under Price Books → Retailer Price Books, and it will appear here as
+                  the secondary book for this distributor's shops.
                 </div>
               )}
 
@@ -201,7 +356,8 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
                     ) : (
                       availablePriceBooks.map(pb => (
                         <SelectItem key={pb.id} value={pb.id}>
-                          {pb.name} ({pb.price_book_type.replace(/_/g, ' ')})
+                          {bookKind(pb) === 'secondary' ? 'Secondary' : 'Primary'} · {pb.name}
+                          {` — ${pb.entries_count ?? 0} price${pb.entries_count === 1 ? '' : 's'}`}
                         </SelectItem>
                       ))
                     )}
@@ -218,55 +374,45 @@ export const DistributorPriceBooks = ({ distributorId }: Props) => {
       </div>
 
       {/* Active Price Book */}
-      {activeAssignment ? (
-        <Card className="border-green-200 dark:border-green-800 bg-green-50/50 dark:bg-green-900/20">
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-base flex items-center gap-2">
-                <Check className="h-4 w-4 text-green-600" />
-                Active Price Book
-              </CardTitle>
-              <Button 
-                variant="outline" 
-                size="sm"
-                onClick={() => handleDeactivate(activeAssignment.id)}
-              >
-                <X className="h-4 w-4 mr-1" />
-                Deactivate
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2 flex-wrap mb-2">
-              <span className="font-semibold">{activeAssignment.price_book.name}</span>
-              <Badge className={getTypeColor(activeAssignment.price_book.price_book_type)}>
-                {activeAssignment.price_book.price_book_type.replace(/_/g, ' ')}
-              </Badge>
-              <Badge variant="outline">{activeAssignment.price_book.currency}</Badge>
-            </div>
-            <div className="text-sm text-muted-foreground flex items-center gap-4">
-              <span className="flex items-center gap-1">
-                <Calendar className="h-3 w-3" />
-                Assigned: {format(new Date(activeAssignment.assigned_at), 'dd MMM yyyy')}
-              </span>
-              {activeAssignment.price_book.effective_from && (
-                <span>Valid from: {format(new Date(activeAssignment.price_book.effective_from), 'dd MMM yyyy')}</span>
-              )}
-              {activeAssignment.price_book.effective_to && (
-                <span>to: {format(new Date(activeAssignment.price_book.effective_to), 'dd MMM yyyy')}</span>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      ) : (
-        <Card>
-          <CardContent className="py-8 text-center">
-            <BookOpen className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-            <p className="text-muted-foreground">No active price book assigned</p>
-            <p className="text-sm text-muted-foreground">Assign a price book for this distributor</p>
-          </CardContent>
-        </Card>
-      )}
+      {/* Primary and secondary are shown side by side: a distributor buys
+          from us on one and sells to its retailers on the other. */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {activePrimary ? (
+          <AssignedBook
+            a={activePrimary}
+            title="Primary — what this distributor pays us"
+            tone="border-sky-200 bg-sky-50/50 dark:border-sky-900 dark:bg-sky-950/30"
+          />
+        ) : (
+          <Card className="border-dashed">
+            <CardContent className="py-6 text-center">
+              <BookOpen className="h-8 w-8 text-muted-foreground/50 mx-auto mb-2" />
+              <p className="text-sm font-medium">No primary price book</p>
+              <p className="text-xs text-muted-foreground">
+                Primary orders from this distributor use the default product price.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
+        {activeSecondary ? (
+          <AssignedBook
+            a={activeSecondary}
+            title="Secondary — what its retailers pay"
+            tone="border-emerald-200 bg-emerald-50/50 dark:border-emerald-900 dark:bg-emerald-950/30"
+          />
+        ) : (
+          <Card className="border-dashed">
+            <CardContent className="py-6 text-center">
+              <BookOpen className="h-8 w-8 text-muted-foreground/50 mx-auto mb-2" />
+              <p className="text-sm font-medium">No secondary price book</p>
+              <p className="text-xs text-muted-foreground">
+                Every retailer under this distributor is priced from the default list.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+      </div>
 
       {/* Previous Price Books */}
       {previousAssignments.length > 0 && (

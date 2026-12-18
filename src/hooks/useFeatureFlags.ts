@@ -28,6 +28,7 @@ export const NAV_ITEM_FEATURE_MAP: Record<string, string> = {
   'my-deliveries': 'delivery_agent_app',
   'my-competency': 'competency',
   'recycle-bin': 'recycle_bin',
+  'communication-center': 'communication_center_module',
 };
 
 /**
@@ -57,6 +58,7 @@ export const NAV_ITEM_PERMISSION_PREFIX: Record<string, string> = {
   'recycle-bin': 'recycle_',
   'tax-master': 'tax_master_',
   'user-management': 'user_mgmt_',
+  'communication-center': 'comm_',
 };
 
 /**
@@ -84,6 +86,7 @@ export const NAV_ITEM_MODULE_NAME: Record<string, string> = {
   'my-deliveries': 'delivery',
   'my-competency': 'competency',
   'recycle-bin': 'recycle',
+  'communication-center': 'communication_center',
 };
 
 const FEATURE_FLAGS_CACHE_KEY = 'feature_flags_cache';

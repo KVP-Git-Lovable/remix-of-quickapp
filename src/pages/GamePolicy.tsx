@@ -1,12 +1,15 @@
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, Trophy, Target, TrendingUp, Users, ShoppingCart, Award, MessageSquare, Image } from "lucide-react";
+import { ArrowLeft, Loader2, Trophy } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { useQuery } from "@tanstack/react-query";
+import { categoryMeta } from "@/modules/gamification/constants";
+import { useActivities, useGamSettings, usePrograms } from "@/modules/gamification/hooks";
 
 export default function GamePolicy() {
   const navigate = useNavigate();
@@ -30,89 +33,84 @@ export default function GamePolicy() {
     }
   };
 
-  const activities = [
-    {
-      icon: Users,
-      name: "First Orders from New Retailer",
-      points: "5 points",
-      description: "Awarded only on the first order ever placed by a newly acquired retailer",
-      config: "Max 2 activities per retailer",
-      example: "You add a new retailer 'ABC Store' and receive their first order. You earn 5 points instantly.",
-      color: "from-blue-500 to-blue-600"
+  const { data: settings } = useGamSettings();
+  const { data: programs = [], isLoading: loadingPrograms } = usePrograms();
+  const { data: actions = [], isLoading: loadingActions } = useActivities();
+
+  const tieredIds = useMemo(
+    () => actions.filter((a) => a.is_tiered).map((a) => a.id),
+    [actions]
+  );
+
+  const { data: tiers = [] } = useQuery({
+    queryKey: ["policy-tiers", tieredIds.join(",")],
+    enabled: tieredIds.length > 0,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("activity_tiers")
+        .select("action_id, threshold_pct, points")
+        .in("action_id", tieredIds)
+        .order("threshold_pct", { ascending: true });
+      if (error) throw error;
+      return data ?? [];
     },
-    {
-      icon: Target,
-      name: "Meeting Daily Target",
-      points: "15 points",
-      description: "Awarded once per day when you hit your defined daily threshold",
-      config: "Target: 5 orders or ₹10,000 in sales",
-      example: "Your daily target is 5 orders. You complete 6 orders today and earn 15 points once.",
-      color: "from-green-500 to-green-600"
-    },
-    {
-      icon: Trophy,
-      name: "Focused Product Sales",
-      points: "5 points",
-      description: "Awarded for each order containing a focused product",
-      config: "Auto-detected from product master",
-      example: "Product X is marked as focused. Any order with Product X earns you 5 points per order.",
-      color: "from-purple-500 to-purple-600"
-    },
-    {
-      icon: ShoppingCart,
-      name: "Productive Visits",
-      points: "5 points",
-      description: "Awarded for any check-in/visit that results in an order",
-      config: "Max 5 productive visits per day",
-      example: "You visit 7 retailers today and 5 place orders. You earn 25 points (5×5).",
-      color: "from-orange-500 to-orange-600"
-    },
-    {
-      icon: TrendingUp,
-      name: "Order Frequency from Retailer",
-      points: "2 points",
-      description: "Sequential bonus for consecutive orders from the same retailer",
-      config: "2+ consecutive orders required",
-      example: "Retailer Y orders on Day 1, Day 2, Day 3. You earn 2 points on Day 2, 2 points on Day 3, etc.",
-      color: "from-pink-500 to-pink-600"
-    },
-    {
-      icon: TrendingUp,
-      name: "Beat Growth",
-      points: "5 points",
-      description: "Requires calculation of sales growth vs. prior period within your beat",
-      config: "Minimum 7% growth target",
-      example: "Last month beat sales: ₹1,00,000. This month: ₹1,08,000 (8% growth). You earn 5 points.",
-      color: "from-indigo-500 to-indigo-600"
-    },
-    {
-      icon: Award,
-      name: "Competition Intelligence",
-      points: "2 points",
-      description: "Awarded upon successful submission of Competition Intelligence form",
-      config: "Unlimited awards",
-      example: "You capture competitor product photos and pricing at a retailer. Earn 2 points per submission.",
-      color: "from-cyan-500 to-cyan-600"
-    },
-    {
-      icon: MessageSquare,
-      name: "Retailer Feedback",
-      points: "2 points",
-      description: "Awarded for capturing retailer feedback",
-      config: "Unlimited awards",
-      example: "You collect feedback from a retailer about product quality. Earn 2 points.",
-      color: "from-teal-500 to-teal-600"
-    },
-    {
-      icon: Image,
-      name: "Branding Requests",
-      points: "2 points",
-      description: "Awarded for submitting branding requests with photos and measurements",
-      config: "Unlimited awards",
-      example: "You request a new shop board at retailer Z with measurements. Earn 2 points per request.",
-      color: "from-red-500 to-red-600"
+  });
+
+  /**
+   * The real, configured programme — replacing a hardcoded "9 Activities" list
+   * that named activities nobody had set up and quoted point values that were
+   * not the ones being awarded (it claimed "First Orders from New Retailer —
+   * 5 points" while the configured activity pays 55). Reps read this page to
+   * learn the rules, so it has to come from the same tables the engine reads.
+   */
+  const livePrograms = useMemo(() => {
+    const tiersByAction = new Map<string, { threshold_pct: number; points: number }[]>();
+    (tiers as any[]).forEach((t) => {
+      const list = tiersByAction.get(t.action_id) ?? [];
+      list.push({ threshold_pct: Number(t.threshold_pct), points: Number(t.points) });
+      tiersByAction.set(t.action_id, list);
+    });
+
+    return programs
+      .filter((p) => p.is_active)
+      .map((p) => ({
+        ...p,
+        rate: Number(p.points_to_rupee_conversion ?? settings?.point_conversion ?? 1),
+        items: actions
+          .filter((a) => a.game_id === p.id && a.is_enabled)
+          .map((a) => ({ ...a, tiers: tiersByAction.get(a.id) ?? [] })),
+      }))
+      .filter((p) => p.items.length > 0);
+  }, [programs, actions, tiers, settings]);
+
+  const activityCount = livePrograms.reduce((n: number, p: { items: unknown[] }) => n + p.items.length, 0);
+  const loadingConfig = loadingPrograms || loadingActions;
+
+  /** Only facts that are actually set — an unset cap should say nothing, not "none". */
+  const configFacts = (a: any, rate: number) => {
+    const out: [string, string][] = [];
+    out.push(["Trigger", String(a.trigger_type ?? a.action_type ?? "—").replace(/_/g, " ")]);
+    if (a.is_tiered && a.base_daily_target) {
+      out.push(["Daily target", `${a.base_daily_target} productive visits = 100%`]);
     }
-  ];
+    if (a.cap_scope && a.cap_scope !== "none" && a.cap_value) {
+      out.push(["Cap", `${a.cap_value} per ${String(a.cap_scope).replace(/_/g, " / ")}`]);
+    }
+    out.push([
+      "Expiry",
+      a.expiry_type === "days" ? `${a.expiry_days} days`
+        : a.expiry_type === "never" ? "Never"
+        : "End of financial year",
+    ]);
+    out.push(["Awarded", a.award_mode === "approval" ? "After manager approval" : "Automatically"]);
+    if (a.validity_from || a.validity_to) {
+      out.push(["Runs", `${a.validity_from ?? "—"} to ${a.validity_to ?? "—"}`]);
+    }
+    if (!a.is_tiered && Number(a.points) > 0) {
+      out.push(["Worth", `₹${(Number(a.points) * rate).toFixed(2)} per award`]);
+    }
+    return out;
+  };
 
   return (
     <Layout>
@@ -135,7 +133,9 @@ export default function GamePolicy() {
 
         <Tabs defaultValue="activities" className="space-y-6">
           <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="activities">9 Activities</TabsTrigger>
+            <TabsTrigger value="activities">
+              {loadingConfig ? "Activities" : `${activityCount} ${activityCount === 1 ? "Activity" : "Activities"}`}
+            </TabsTrigger>
             <TabsTrigger value="structure">Game Structure</TabsTrigger>
             <TabsTrigger value="process">Earning Process</TabsTrigger>
             <TabsTrigger value="redemption">Redemption</TabsTrigger>
@@ -144,39 +144,97 @@ export default function GamePolicy() {
           <TabsContent value="activities" className="space-y-4">
             <Card>
               <CardHeader>
-                <CardTitle>The 9 Gamification Activities</CardTitle>
+                <CardTitle>How you earn points</CardTitle>
                 <CardDescription>
-                  Each activity is designed to reward specific behaviors that drive business growth
+                  Every game and activity currently switched on, exactly as configured. Change it in
+                  Admin &rarr; Gamification and this page follows.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
-                {activities.map((activity, index) => {
-                  const Icon = activity.icon;
-                  return (
-                    <div key={index} className="space-y-3 pb-6 border-b last:border-0">
-                      <div className="flex items-start gap-4">
-                        <div className={`p-3 rounded-lg bg-gradient-to-br ${activity.color}`}>
-                          <Icon className="h-6 w-6 text-white" />
+                {loadingConfig ? (
+                  <div className="py-12 flex justify-center"><Loader2 className="h-6 w-6 animate-spin" /></div>
+                ) : !livePrograms.length ? (
+                  <p className="py-10 text-center text-sm text-muted-foreground">
+                    No games are active with any activity switched on, so there is nothing to earn right now.
+                  </p>
+                ) : (
+                  livePrograms.map((p: any) => {
+                    const cat = categoryMeta(p.category);
+                    return (
+                      <div key={p.id} className="space-y-3 pb-6 border-b last:border-0">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <div
+                            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                            style={{ background: cat.fill, color: cat.ac }}
+                          >
+                            <Trophy className="h-4 w-4" />
+                          </div>
+                          <h3 className="text-lg font-semibold">{p.name}</h3>
+                          <Badge variant="secondary">{cat.label}</Badge>
+                          <span className="text-xs text-muted-foreground">1 pt = ₹{p.rate}</span>
+                          {(p.start_date || p.end_date) && (
+                            <span className="text-xs text-muted-foreground">
+                              · {p.start_date ?? "—"} to {p.end_date ?? "—"}
+                            </span>
+                          )}
                         </div>
-                        <div className="flex-1">
-                          <div className="flex items-center gap-3 mb-2">
-                            <h3 className="text-lg font-semibold">{activity.name}</h3>
-                            <Badge variant="secondary">{activity.points}</Badge>
-                          </div>
-                          <p className="text-sm text-muted-foreground mb-2">{activity.description}</p>
-                          <div className="bg-muted/50 p-3 rounded-md space-y-1">
-                            <p className="text-xs font-medium text-muted-foreground">Configuration</p>
-                            <p className="text-sm">{activity.config}</p>
-                          </div>
-                          <div className="mt-3 bg-blue-50 dark:bg-blue-950/20 p-3 rounded-md border-l-4 border-blue-500">
-                            <p className="text-xs font-medium text-blue-700 dark:text-blue-300 mb-1">Example</p>
-                            <p className="text-sm text-blue-600 dark:text-blue-400">{activity.example}</p>
-                          </div>
+                        {p.description && (
+                          <p className="text-sm text-muted-foreground">{p.description}</p>
+                        )}
+
+                        <div className="space-y-3">
+                          {p.items.map((a: any) => (
+                            <div key={a.id} className="rounded-lg border p-3.5">
+                              <div className="flex items-start gap-3 flex-wrap">
+                                <h4 className="font-semibold flex-1 min-w-0">{a.action_name}</h4>
+                                <Badge variant="secondary" className="shrink-0">
+                                  {a.is_tiered
+                                    ? a.tiers.length
+                                      ? `${Math.min(...a.tiers.map((t: any) => t.points))}–${Math.max(
+                                          ...a.tiers.map((t: any) => t.points)
+                                        )} points`
+                                      : "Tiered"
+                                    : `${a.points ?? 0} points`}
+                                </Badge>
+                              </div>
+                              {a.description && (
+                                <p className="text-sm text-muted-foreground mt-1">{a.description}</p>
+                              )}
+
+                              {a.is_tiered && a.tiers.length > 0 && (
+                                <div className="mt-3 bg-muted/50 p-3 rounded-md">
+                                  <p className="text-xs font-medium text-muted-foreground mb-1.5">Tiers</p>
+                                  <ul className="space-y-1">
+                                    {a.tiers.map((t: any) => (
+                                      <li key={t.threshold_pct} className="text-sm flex justify-between gap-3">
+                                        <span>
+                                          Reach {t.threshold_pct}%
+                                          {a.base_daily_target
+                                            ? ` (${Math.ceil((t.threshold_pct / 100) * Number(a.base_daily_target))} of ${a.base_daily_target})`
+                                            : ""}
+                                        </span>
+                                        <span className="font-semibold tabular-nums">{t.points} pts</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+
+                              <div className="mt-3 grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                                {configFacts(a, p.rate).map(([k, v]) => (
+                                  <div key={k} className="flex justify-between gap-3 text-sm">
+                                    <span className="text-muted-foreground">{k}</span>
+                                    <span className="text-right">{v}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -382,7 +440,7 @@ export default function GamePolicy() {
                         <div className="ml-4 border-l-2 border-orange-300 h-4"></div>
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-full bg-red-500 text-white flex items-center justify-center text-sm font-bold">3</div>
-                          <p className="text-sm">System calculates voucher amount (₹1 per point)</p>
+                          <p className="text-sm">System calculates the voucher amount (₹{conversionRate} per point)</p>
                         </div>
                         <div className="ml-4 border-l-2 border-red-300 h-4"></div>
                         <div className="flex items-center gap-3">

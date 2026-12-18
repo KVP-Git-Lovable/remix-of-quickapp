@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { format } from 'date-fns';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -55,7 +56,7 @@ export default function OperationsExceptionsTab() {
     (async () => {
       const { data } = await supabase
         .from('profiles')
-        .select('id, full_name')
+        .select('id, full_name').match(ACTIVE_PROFILE)
         .order('full_name', { ascending: true })
         .limit(1000);
       setUsers((data as any[]) || []);

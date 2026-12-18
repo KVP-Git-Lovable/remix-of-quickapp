@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { filterActiveProfileRows } from '@/lib/activeUserFilter';
 import { useAuth } from '@/hooks/useAuth';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -92,7 +93,7 @@ const PettyCashAdmin: React.FC = () => {
     queryKey: ['profiles-for-petty-cash'],
     queryFn: async () => {
       const { data } = await supabase.rpc('get_profiles_for_selector');
-      return data || [];
+      return filterActiveProfileRows(data || []);
     },
   });
 

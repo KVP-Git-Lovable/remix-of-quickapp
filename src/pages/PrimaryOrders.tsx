@@ -99,7 +99,7 @@ const PrimaryOrders = () => {
         .from('primary_orders')
         .select(`
           *,
-          distributor:distributors(name, contact_person, phone)
+          distributor:distributors!primary_orders_distributor_id_fkey(name, contact_person, phone)
         `)
         .order('created_at', { ascending: false });
 

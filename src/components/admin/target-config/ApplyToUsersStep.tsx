@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
@@ -69,7 +70,7 @@ export function ApplyToUsersStep({
     queryFn: async () => {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name, username, profile_picture_url')
+        .select('id, full_name, username, profile_picture_url').match(ACTIVE_PROFILE)
         .order('full_name');
       if (error) throw error;
       return data || [];
@@ -156,7 +157,7 @@ export function ApplyToUsersStep({
       const userIds = subordinatesData.map((s: any) => s.subordinate_user_id);
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name, profile_picture_url')
+        .select('id, full_name, profile_picture_url, is_active')
         .in('id', userIds);
       if (error) throw error;
       return data || [];
@@ -203,9 +204,14 @@ export function ApplyToUsersStep({
     const nodeMap = new Map<string, HierarchyNodeData>();
     
     subordinatesData.forEach((sub: any) => {
-      const profile = profileMap.get(sub.subordinate_user_id);
+      const profile: any = profileMap.get(sub.subordinate_user_id);
+      // Hide inactive users from this "assign new work" target picker, but always
+      // keep the selected root user even if they were deactivated.
+      if (sub.subordinate_user_id !== selectedRootUserId && profile?.is_active === false) {
+        return;
+      }
       const managerId = managerMap.get(sub.subordinate_user_id);
-      
+
       nodeMap.set(sub.subordinate_user_id, {
         userId: sub.subordinate_user_id,
         fullName: profile?.full_name || sub.full_name || 'Unknown',

@@ -7,7 +7,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useNavigate } from "react-router-dom";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RetailerDetailModal } from "@/components/RetailerDetailModal";
+import { PaymentMarkingModal } from "@/components/PaymentMarkingModal";
 import { useTranslation } from "react-i18next";
+import { useCurrency } from "@/contexts/CurrencyContext";
 
 interface PendingPayment {
   retailerId: string;
@@ -23,6 +25,7 @@ interface PendingPaymentsProps {
 }
 
 export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
+  const { format } = useCurrency();
   const navigate = useNavigate();
   const { t } = useTranslation('common');
   const [payments, setPayments] = useState<PendingPayment[]>([]);
@@ -31,6 +34,11 @@ export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [selectedRetailer, setSelectedRetailer] = useState<any>(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
+  /* A row on the Pending Payments card is money waiting to be collected, so
+     tapping it opens the collection screen. It used to open the retailer
+     overview, from which the rep still had to find their way to a payment. */
+  const [collectFrom, setCollectFrom] =
+    useState<{ id: string; name: string; pending: number } | null>(null);
 
   const fetchPendingPayments = async () => {
     try {
@@ -173,13 +181,6 @@ export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency: 'INR',
-      maximumFractionDigits: 0
-    }).format(amount);
-  };
 
   const formatTime = (date: Date) => {
     return date.toLocaleTimeString('en-IN', { 
@@ -231,7 +232,7 @@ export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
         <div className="bg-destructive/10 rounded-lg p-3 flex items-center justify-between">
           <div>
             <p className="text-xs text-muted-foreground">{t('home.totalPending')}</p>
-            <p className="text-xl font-bold text-destructive">{formatCurrency(totalPending)}</p>
+            <p className="text-xl font-bold text-destructive">{format(totalPending)}</p>
           </div>
           <AlertCircle className="h-8 w-8 text-destructive/50" />
         </div>
@@ -243,7 +244,11 @@ export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
               <div 
                 key={payment.retailerId}
                 className="flex items-center justify-between p-2 bg-muted/50 rounded-lg cursor-pointer hover:bg-muted transition-colors"
-                onClick={() => handleRetailerClick(payment.retailerId)}
+                onClick={() => setCollectFrom({
+                  id: payment.retailerId,
+                  name: payment.retailerName,
+                  pending: payment.pendingAmount,
+                })}
               >
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium truncate">{payment.retailerName}</p>
@@ -260,7 +265,7 @@ export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-semibold text-destructive">
-                    {formatCurrency(payment.pendingAmount)}
+                    {format(payment.pendingAmount)}
                   </span>
                   <ChevronRight className="h-4 w-4 text-muted-foreground" />
                 </div>
@@ -295,6 +300,20 @@ export const PendingPayments = ({ userId }: PendingPaymentsProps) => {
           }}
           retailer={selectedRetailer}
           onSuccess={() => {
+            fetchPendingPayments();
+          }}
+        />
+      )}
+
+      {collectFrom && (
+        <PaymentMarkingModal
+          open
+          onOpenChange={open => { if (!open) setCollectFrom(null); }}
+          retailerId={collectFrom.id}
+          currentPendingAmount={collectFrom.pending}
+          onPaymentMarked={() => {
+            setCollectFrom(null);
+            // The card's own figures are now stale by exactly what was taken.
             fetchPendingPayments();
           }}
         />

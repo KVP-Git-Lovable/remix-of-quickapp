@@ -233,7 +233,7 @@ const GoodsReceipt = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
@@ -241,17 +241,17 @@ const GoodsReceipt = () => {
 
   if (!order) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <p>Order not found</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
+    <div>
       {/* Header */}
       <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-4xl mx-auto px-4 py-3">
+        <div className="dms-page-header w-full px-4 py-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/primary-orders')}>
@@ -275,7 +275,7 @@ const GoodsReceipt = () => {
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
+      <main className="w-full px-4 py-6 space-y-6">
         {/* Summary Card */}
         <Card className="border-l-4 border-l-primary">
           <CardContent className="p-4">

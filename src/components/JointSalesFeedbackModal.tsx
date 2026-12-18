@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -7,8 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
-import { Loader2, UserCheck, Star, TrendingUp, Store, MessageSquare } from "lucide-react";
+import { Loader2, UserCheck, Star, TrendingUp, Store, MessageSquare, Mic, Square, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { useVoiceFeedbackFill } from "@/hooks/useVoiceFeedbackFill";
+import { FIELD_LABELS } from "@/lib/jointSalesFeedback/fields";
 
 interface JointSalesFeedbackModalProps {
   isOpen: boolean;
@@ -138,6 +141,31 @@ export const JointSalesFeedbackModal = ({
   // Calculate live score
   const currentScore = calculateJointVisitScore(feedback);
 
+  // Which fields the last recording filled, so the rep can see what was
+  // understood and check those answers rather than re-reading the whole form.
+  const [voiceFilled, setVoiceFilled] = useState<string[]>([]);
+
+  const voice = useVoiceFeedbackFill((fields) => {
+    const names = Object.keys(fields);
+    setVoiceFilled(names);
+    if (names.length === 0) {
+      toast({
+        title: "Nothing recognised",
+        description:
+          "I could not match that to any of the questions. Try naming the topic, e.g. \"pricing is very competitive, quality 4 stars\".",
+        variant: "destructive",
+      });
+      return;
+    }
+    // Merged, not replaced: a field the rep typed by hand and did not mention
+    // out loud keeps what they typed.
+    setFeedback(prev => ({ ...prev, ...fields }));
+    toast({
+      title: `Filled ${names.length} answer${names.length > 1 ? 's' : ''} from your recording`,
+      description: names.map(n => FIELD_LABELS[n] ?? n).join(', ') + '. Please check them before saving.',
+    });
+  });
+
   // Load available managers and selected manager name
   useEffect(() => {
     const loadManagers = async () => {
@@ -147,7 +175,7 @@ export const JointSalesFeedbackModal = ({
 
         const { data, error } = await supabase
           .from('profiles')
-          .select('id, full_name, username')
+          .select('id, full_name, username').match(ACTIVE_PROFILE)
           .neq('id', user.id)
           .order('full_name');
 
@@ -432,6 +460,57 @@ export const JointSalesFeedbackModal = ({
         </DialogHeader>
 
         <div className="space-y-6">
+          {/* Speak the visit instead of tapping through fourteen fields. Only
+              the questions actually mentioned are filled; everything else is
+              left exactly as it is, and the rep confirms before saving. */}
+          {voice.isSupported && (
+            <div className="rounded-lg border border-purple-200 bg-purple-50/60 p-3 dark:border-purple-800 dark:bg-purple-950/40">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant={voice.isRecording ? "destructive" : "outline"}
+                  size="sm"
+                  className="gap-2"
+                  disabled={voice.isProcessing}
+                  onClick={() => (voice.isRecording ? voice.stop() : voice.start())}
+                >
+                  {voice.isProcessing ? (
+                    <><Loader2 className="h-4 w-4 animate-spin" /> Reading your notes…</>
+                  ) : voice.isRecording ? (
+                    <><Square className="h-4 w-4" /> Stop and fill</>
+                  ) : (
+                    <><Mic className="h-4 w-4" /> Fill by voice</>
+                  )}
+                </Button>
+                <p className="text-xs text-muted-foreground">
+                  {voice.isRecording
+                    ? "Listening — say what you saw, then press stop."
+                    : "Describe the visit in your own words and the answers below will be filled in."}
+                </p>
+              </div>
+
+              {voice.transcript && (
+                <p className="mt-2 rounded border bg-background/70 p-2 text-xs italic text-muted-foreground">
+                  “{voice.transcript}”
+                </p>
+              )}
+
+              {voiceFilled.length > 0 && !voice.isRecording && (
+                <p className="mt-2 flex items-start gap-1.5 text-xs text-purple-800 dark:text-purple-300">
+                  <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Filled from your recording: {voiceFilled.map(n => FIELD_LABELS[n] ?? n).join(', ')}.
+                    Please check these before saving.
+                  </span>
+                </p>
+              )}
+
+              {voice.error && (
+                <p className="mt-2 text-xs text-destructive">{voice.error}</p>
+              )}
+            </div>
+          )}
+
           {/* Joint Visit Partner Selection or Display */}
           <div className="p-4 bg-purple-50 dark:bg-purple-950 border border-purple-200 dark:border-purple-800 rounded-lg">
             <Label className="text-purple-800 dark:text-purple-200 font-medium">Joint Visit Partner *</Label>

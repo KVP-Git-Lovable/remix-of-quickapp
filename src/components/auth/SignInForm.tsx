@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import { z } from 'zod/v3';
 import { useAuth } from '@/hooks/useAuth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,7 +28,7 @@ export const SignInForm = ({ role }: SignInFormProps) => {
   const [showPassword, setShowPassword] = useState(false);
 
   const form = useForm<SignInFormData>({
-    resolver: zodResolver(signInSchema),
+    resolver: zodResolver(signInSchema as any),
     defaultValues: {
       email: '',
       password: '',
@@ -46,7 +48,7 @@ export const SignInForm = ({ role }: SignInFormProps) => {
   return (
     <>
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+        <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
           <FormField
             control={form.control}
             name="email"

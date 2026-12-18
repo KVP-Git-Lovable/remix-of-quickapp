@@ -37,7 +37,7 @@ export function RepSidebar({ selectedRepId, selectedDate, onSelect }: Props) {
       const [profilesRes, leavesRes, draRes, retsRes] = await Promise.all([
         supabase
           .from("profiles")
-          .select("id, full_name, user_status")
+          .select("id, full_name, user_status, is_active")
           .in("id", repIds)
           .order("full_name"),
         sb
@@ -56,7 +56,7 @@ export function RepSidebar({ selectedRepId, selectedDate, onSelect }: Props) {
       ]);
 
       const active = (profilesRes.data || []).filter(
-        (p: any) => (p.user_status ?? "active") === "active",
+        (p: any) => p.is_active !== false && (p.user_status ?? "active") !== "inactive",
       );
       const leaveSet = new Set<string>(
         (leavesRes.data || []).map((l: any) => l.user_id),

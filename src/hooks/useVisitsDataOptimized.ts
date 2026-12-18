@@ -112,11 +112,32 @@ const calculateStats = (visits: any[], orders: any[], retailers: any[], selected
     ? visits.filter(v => v.planned_date === selectedDate)
     : visits;
   
-  // Also filter orders by date
+  // Filter orders by date, and to retailer orders only, for everything that counts
+  // VISITS (productive/unproductive/planned, teammate breakdown). Counter/event
+  // orders carry retailer_id = null, so a set built from o.retailer_id gets a
+  // literal `null` entry — never in countedRetailers, so it would read as an
+  // extra productive retailer for a beat that never saw it, if used for visit
+  // counting. Activity/event visit figures are added separately by the caller
+  // (see actTotal/actProductive in MyVisits.tsx). This set is NOT used for
+  // Total Order Value — see allDateOrders below.
   const dateFilteredOrders = selectedDate
+    ? orders.filter(o => o.order_date === selectedDate && o.retailer_id)
+    : orders.filter(o => o.retailer_id);
+
+  // Total Order Value must mean "everything sold today, any channel" — the same
+  // question Today's Summary answers — so it's summed separately from the
+  // retailer-only set above rather than narrowed to beat/retailer visits.
+  // Counter/event/van-sales orders carry retailer_id = null and are included here.
+  const allDateOrders = selectedDate
     ? orders.filter(o => o.order_date === selectedDate)
     : orders;
-  
+
+  // Activity visits (events, meetings, leave) carry retailer_id = null. A caller
+  // that derives its retailer list from visits therefore hands us an entry with
+  // no id, and counting it as a planned retailer double-counts the activity —
+  // once here and once again as an activity card in MyVisits.
+  const realRetailers = retailers.filter(r => r?.id);
+
   const retailersWithOrders = new Set(dateFilteredOrders.map(o => o.retailer_id));
   const visitsByRetailer = new Map<string, any[]>();
   
@@ -145,14 +166,14 @@ const calculateStats = (visits: any[], orders: any[], retailers: any[], selected
     }
   });
 
-  retailers.forEach(r => {
+  realRetailers.forEach(r => {
     if (!countedRetailers.has(r.id)) planned++;
   });
 
   // Total planned = all retailers in the beat
   // SAFETY: If retailers array is momentarily empty (transient sync), use visited retailer count
   // This prevents totalPlanned from flashing to 0 during sync cycles
-  const totalPlanned = retailers.length > 0 ? retailers.length : countedRetailers.size;
+  const totalPlanned = realRetailers.length > 0 ? realRetailers.length : countedRetailers.size;
 
   // Teammate breakdown — rows tagged with _source === 'teammate' by the smart sync.
   const teamOrdersList = dateFilteredOrders.filter((o: any) => o?._source === 'teammate');
@@ -179,8 +200,8 @@ const calculateStats = (visits: any[], orders: any[], retailers: any[], selected
     planned,
     productive,
     unproductive,
-    totalOrders: dateFilteredOrders.length,
-    totalOrderValue: dateFilteredOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0),
+    totalOrders: allDateOrders.length,
+    totalOrderValue: allDateOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0),
     totalPlanned,
     teamProductive: teamProductiveRetailers.size,
     teamUnproductive: teamUnproductiveRetailers.size,
@@ -223,12 +244,35 @@ const _fetchPointsForDateImpl = async (uid: string, date: string): Promise<Point
   const dateEnd = new Date(date);
   dateEnd.setHours(23, 59, 59, 999);
 
-  const { data: pointsRaw } = await supabase
+  // Target-tier awards are progressive: normally credited the moment an order
+  // crosses a threshold, so they DO belong to the day shown. The exception is a
+  // backstop award for a *previous* month credited later (e.g. on the 1st after
+  // a resync) — its period_key differs from the month it was earned in, and it
+  // must not inflate that day's card. Keep a tier row only when its period_key
+  // matches the displayed date's month.
+  const monthKey = `${dateStart.getFullYear()}-${String(dateStart.getMonth() + 1).padStart(2, '0')}`;
+  const keepForDay = (p: any) =>
+    p.reference_type !== 'target_tier' || p.period_key === monthKey;
+
+  let { data: pointsRaw, error: pointsError } = await supabase
     .from('gamification_points')
-    .select('points, reference_id, metadata, gamification_games(name), gamification_actions(action_name)')
+    .select('points, reference_id, reference_type, period_key, metadata, gamification_games(name), gamification_actions(action_name)')
     .eq('user_id', uid)
     .gte('earned_at', dateStart.toISOString())
     .lte('earned_at', dateEnd.toISOString());
+
+  // Fallback: if the embedded relations fail (e.g. missing FK), still show totals
+  if (pointsError) {
+    console.warn('[points] embed query failed, falling back to plain select:', pointsError.message);
+    const fallback = await supabase
+      .from('gamification_points')
+      .select('points, reference_id, reference_type, period_key, metadata')
+      .eq('user_id', uid)
+      .gte('earned_at', dateStart.toISOString())
+      .lte('earned_at', dateEnd.toISOString());
+    pointsRaw = (fallback.data as any) || [];
+  }
+  pointsRaw = (pointsRaw || []).filter(keepForDay);
 
   const total = pointsRaw?.reduce((sum, p) => sum + (p.points || 0), 0) || 0;
   const byRetailer = new Map<
@@ -383,7 +427,14 @@ const moduleCache = new Map<string, {
   timestamp: number;
 }>();
 
-const getModuleCacheKey = (userId: string, date: string) => `${userId}:${date}`;
+// Bump when the retailer/beat-plan computation or clearing logic changes, so
+// this in-memory cache — read with zero staleness check on the very first
+// render, before any fetch or date-change handling runs — can't keep
+// replaying a wrong result computed under old logic for a date already
+// visited earlier in the tab's lifetime. An old-format key simply never
+// matches, so the seed is empty and a fresh, correctly-computed load runs.
+const MODULE_CACHE_VERSION = 'v2';
+const getModuleCacheKey = (userId: string, date: string) => `${MODULE_CACHE_VERSION}:${userId}:${date}`;
 
 export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: UseVisitsDataOptimizedProps) => {
   // The effective user ID to fetch data for:
@@ -521,9 +572,10 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
   const lastAuthUserIdRef = useRef<string | null>(null);
   
   useEffect(() => {
-    // Seed with current effective user so first SIGNED_IN for same user is a no-op
-    lastAuthUserIdRef.current = effectiveUserId || null;
-    
+    // Track the SIGNED-IN identity only. Never seed with effectiveUserId: when a
+    // manager views a teammate (on-behalf), effectiveUserId is the teammate, so
+    // comparing it to the session user wrongly looked like a user change and
+    // wiped the teammate's freshly loaded data.
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         console.log('[Auth] SIGNED_OUT — clearing all data');
@@ -536,26 +588,21 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
         const newUserId = session?.user?.id ?? null;
         const previousUserId = lastAuthUserIdRef.current;
         
-        if (previousUserId && newUserId === previousUserId) {
-          // Same user — session refresh / tab return. Do NOT clear state.
-          console.log('[Auth]', event, '— same user, skipping state clear');
+        if (!previousUserId || newUserId === previousUserId) {
+          // First event (seed) or same user — do NOT clear state.
+          lastAuthUserIdRef.current = newUserId;
           return;
         }
         
-        // Different user (or first login after sign-out) — clear + immediate reload
+        // Signed-in identity actually changed — clear stale data
         console.log('[Auth]', event, '— user changed from', previousUserId, 'to', newUserId, '— clearing & reloading');
         lastAuthUserIdRef.current = newUserId;
         clearAllCachesAndState();
-        
-        // Reset sync throttle so reload isn't blocked
         lastSyncTimeRef.current.clear();
-        
-        // Schedule immediate reload (loadData will pick up new userId via effectiveUserId)
-        // Don't await — let it run after React re-renders with new auth state
       }
     });
     return () => subscription.unsubscribe();
-  }, [clearAllCachesAndState, effectiveUserId]);
+  }, [clearAllCachesAndState]);
   
   useEffect(() => {
     userIdRef.current = effectiveUserId;
@@ -575,7 +622,7 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
     // Use visits as fallback to keep stats visible during transient empty-retailer state.
     const safeRetailers = retailers.length > 0
       ? retailers
-      : visits.filter((v: any) => v.planned_date === selectedDate && !v._source)
+      : visits.filter((v: any) => v.planned_date === selectedDate && !v._source && v.retailer_id)
                .map((v: any) => ({ id: v.retailer_id }));
     return calculateStats(visits, orders, safeRetailers, selectedDate);
   }, [visits, orders, retailers, selectedDate]);
@@ -762,6 +809,22 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
         return;
       }
 
+      // A failed query (network blip, RLS denial, abort) surfaces as `.data: null`,
+      // indistinguishable from a real "nothing here" result once masked by `|| []`
+      // below. The empty-replacement guards further down used to infer "this might
+      // be a failed fetch" from a beat-plan heuristic that only covered one specific
+      // transition — any other legitimate reason for visits/orders/retailers to
+      // empty out (e.g. the visit/order that was the only thing pulling a retailer
+      // into view got removed) was wrongly treated as transient and the stale list
+      // stuck around forever. Checking the real error here lets every empty result
+      // below be trusted once we know the fetch actually succeeded.
+      const fetchError = bpRes.error || vRes.error || oRes.error;
+      if (fetchError) {
+        console.warn('[SmartSync] Fetch error, skipping this sync cycle (keeping cached data):', fetchError);
+        smartSyncLockRef.current = false;
+        return;
+      }
+
       const newBeatPlans = bpRes.data || [];
       let newVisits: any[] = vRes.data || [];
       let newOrders: any[] = oRes.data || [];
@@ -911,26 +974,17 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
       const visitCountDifferent = currentCache.visits?.length !== newVisits.length;
       
       if (visitsChanged || visitCountDifferent) {
-        // SAFETY: Never replace visits with an empty list if we had visits before,
-        // unless the beat plans also cleared. Prevents transient empty fetches from
-        // wiping the UI (fetch was partial / timeout / aborted).
-        const hadVisits = (currentCache.visits || []).length > 0;
-        const newVisitsEmpty = newVisits.length === 0;
-        const beatsGenuinelyCleared = newBeatIdsFromNetwork === '' && oldBeatIdsFromCache !== '';
-        if (newVisitsEmpty && hadVisits && !beatsGenuinelyCleared) {
-          console.log(`[SmartSync] Skipping empty visits replacement (transient) old=${currentCache.visits?.length}`);
+        // The fetch error check above already rules out transient/failed fetches,
+        // so an empty result here is a real "no visits for this date" — trust it.
+        const oldJson = JSON.stringify(currentCache.visits || []);
+        const newJson = JSON.stringify(newVisits);
+        if (oldJson !== newJson) {
+          setVisits(newVisits);
+          currentCache.visits = newVisits;
+          uiUpdated = true;
+          console.log(`[SmartSync] Visits REPLACED: ${currentCache.visits?.length || 0} → ${newVisits.length}`);
         } else {
-          // FIX: Deep compare to avoid no-op replacements that cause re-renders
-          const oldJson = JSON.stringify(currentCache.visits || []);
-          const newJson = JSON.stringify(newVisits);
-          if (oldJson !== newJson) {
-            setVisits(newVisits);
-            currentCache.visits = newVisits;
-            uiUpdated = true;
-            console.log(`[SmartSync] Visits REPLACED: ${currentCache.visits?.length || 0} → ${newVisits.length}`);
-          } else {
-            console.log('[SmartSync] Visits identical, skipping state update');
-          }
+          console.log('[SmartSync] Visits identical, skipping state update');
         }
       }
 
@@ -970,17 +1024,10 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
 
       const oChanges = getChangedItems(currentCache.orders, _deduped);
       if (oChanges.changed.length > 0 || oChanges.added.length > 0 || oChanges.removed.length > 0) {
-        // SAFETY: Never replace orders with an empty list if we had orders before,
-        // unless the beat plans also cleared. Prevents Total Order Value flashing ₹0.
-        const hadOrders = (currentCache.orders || []).length > 0;
-        const newOrdersEmpty = _deduped.length === 0;
-        const beatsGenuinelyCleared = newBeatIdsFromNetwork === '' && oldBeatIdsFromCache !== '';
-        if (newOrdersEmpty && hadOrders && !beatsGenuinelyCleared) {
-          console.log(`[SmartSync] Skipping empty orders replacement (transient) old=${currentCache.orders?.length}`);
-        } else {
-          uiUpdated = applyGranularUpdate(setOrders, oChanges) || uiUpdated;
-          currentCache.orders = _deduped;
-        }
+        // The fetch error check above already rules out transient/failed fetches,
+        // so an empty result here is a real "no orders for this date" — trust it.
+        uiUpdated = applyGranularUpdate(setOrders, oChanges) || uiUpdated;
+        currentCache.orders = _deduped;
       }
 
       // FIX #2: ALWAYS fetch ALL retailers by beat_id (not just from visits/orders)
@@ -989,10 +1036,27 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
       const visitRetailerIds = newVisits.map(v => v.retailer_id);
       const orderRetailerIds = newOrders.map(o => o.retailer_id);
 
-      // CORRECT: Only use beats that the user has PLANNED for today.
-      // Shared beat access grants visibility but retailers only load when the beat is planned.
-      // This prevents ALL shared beats (regardless of plan) from inflating the retailer count.
-      const beatIds = [...new Set(planBeatIds)];
+      // Beats the user has PLANNED for today PLUS beats explicitly shared with the
+      // user via an active `beat_user_access` grant covering today. An active dated
+      // share is an intentional grant, so its retailers must load for the sharee —
+      // otherwise Rep B (whom Rep A shared a beat with) sees an empty list while
+      // Rep A still sees both sides.
+      let sharedBeatIds: string[] = [];
+      try {
+        const { data: shareRows } = await supabase
+          .from('beat_user_access')
+          .select('beat_id')
+          .eq('user_id', uid)
+          .eq('is_active', true)
+          .lte('effective_from', `${date}T23:59:59.999Z`)
+          .or(`effective_to.is.null,effective_to.gte.${date}T00:00:00.000Z`);
+        sharedBeatIds = (shareRows || [])
+          .map((r: any) => r.beat_id)
+          .filter(Boolean);
+      } catch (e) {
+        console.warn('[SmartSync] Shared-beat fetch failed (non-fatal):', e);
+      }
+      const beatIds = [...new Set([...planBeatIds, ...sharedBeatIds])];
 
       // Get explicit retailer IDs from beat_data
       const explicitRetailerIds: string[] = [];
@@ -1057,24 +1121,17 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
       
       if (retailersActuallyChanged || beatsChanged) {
         if (beatsChanged) {
-          // SAFETY: Never replace retailers with an empty array if we had retailers before.
-          // This prevents a race condition where a momentary empty beat_plans fetch
-          // (e.g. network delay, timezone boundary) wipes all retailers from the UI.
-          // Only do a full replacement if the new list is non-empty OR we have genuinely
-          // cleared all beats (newBeatIds is also empty meaning user removed all plans).
-          const hadRetailers = (currentCache.retailers || []).length > 0;
-          const newListEmpty = allRetailers.length === 0;
-          const beatsGenuinelyCleared = newBeatIds === '' && oldBeatIds !== '';
-          
-          if (newListEmpty && hadRetailers && !beatsGenuinelyCleared) {
-            // Likely a race/transient empty fetch — skip to avoid flickering to 0
-            console.log(`[SmartSync] Skipping empty retailer replacement (transient) old=${currentCache.retailers?.length}`);
-          } else {
-            console.log(`[SmartSync] Beats changed: "${oldBeatIds}" -> "${newBeatIds}", REPLACING retailers (${allRetailers.length})`);
-            setRetailers(allRetailers);
-            currentCache.retailers = allRetailers;
-            uiUpdated = true;
-          }
+          // The fetch error check above already rules out transient/failed
+          // fetches, so an empty result here is real — trust it. This used to
+          // guard on a beat-plan-cleared heuristic that missed the case where
+          // retailers came from visits/orders rather than a beat plan: once
+          // those visits/orders were gone, the list should legitimately empty
+          // out too, but the old check kept the stale list forever because it
+          // only recognized "beat plan went from populated to empty" as valid.
+          console.log(`[SmartSync] Beats changed: "${oldBeatIds}" -> "${newBeatIds}", REPLACING retailers (${allRetailers.length})`);
+          setRetailers(allRetailers);
+          currentCache.retailers = allRetailers;
+          uiUpdated = true;
         } else {
           applyGranularUpdate(setRetailers, rChanges);
           currentCache.retailers = allRetailers;
@@ -1152,6 +1209,14 @@ export const useVisitsDataOptimized = ({ userId, selectedDate, viewUserId }: Use
       // Filter existing state to only keep items matching new date
       setVisits(prev => prev.filter(v => v.planned_date === selectedDate));
       setOrders(prev => prev.filter(o => o.order_date === selectedDate));
+      // Retailers and beat plans carry no per-item date field to filter by — they
+      // were left untouched here, so switching from a date with a beat planned to
+      // one without kept showing the previous date's retailers (and its "planned"
+      // status) until the new date's fetch happened to complete. Clear both so a
+      // stale cross-date list is never what's on screen, even momentarily; the
+      // cache/fetch below repopulates them correctly for the new date right after.
+      setRetailers([]);
+      setBeatPlans([]);
     }
     
     isFetchingRef.current = true;

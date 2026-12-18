@@ -29,6 +29,7 @@ export function MultiUserPicker({ label, selectedUsers, onAdd, onRemove, compact
       const { data } = await supabase
         .from("profiles")
         .select("id, full_name, profile_picture_url")
+        .eq("is_active", true)
         .ilike("full_name", `%${query}%`)
         .limit(8);
       setResults((data || []).filter(u => !selectedUsers.some(s => s.id === u.id)));

@@ -177,7 +177,9 @@ export function DistributorAttachments({ distributorId }: Props) {
             ))}
           </div>
         ) : attachments.length === 0 ? (
-          <p className="text-sm text-muted-foreground text-center py-4">No attachments yet</p>
+          <p className="text-sm text-muted-foreground py-1">
+            Nothing uploaded yet — registration papers, GST certificate, signed agreement.
+          </p>
         ) : (
           <div className="space-y-2">
             {attachments.map(attachment => (

@@ -14,12 +14,14 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Plus, X, Calendar, Package, Percent, DollarSign, Gift, Users, Clock, Star, Tag, Layers, ChevronsUpDown, Check, Search, Sliders } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useCurrency } from "@/contexts/CurrencyContext";
 
 interface SchemeFormFieldsProps {
   schemeForm: any;
   setSchemeForm: (form: any) => void;
   products: any[];
   categories: any[];
+  otherFreeProducts: any[];
 }
 
 const UNIT_OPTIONS = [
@@ -31,7 +33,84 @@ const UNIT_OPTIONS = [
   { value: 'units', label: 'Units' },
 ];
 
-export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categories }: SchemeFormFieldsProps) => {
+interface PoolItem {
+  id: string;
+  name: string;
+  sku?: string;
+  rate?: number;
+}
+
+/** Searchable multi-select checkbox list, reused for the Buy X pool and both Free
+ * Product (Y) pools — same pattern as the existing target_product_ids picker below,
+ * generalized so it isn't tripled inline. */
+const MultiSelectProductPicker = ({
+  items,
+  selectedIds,
+  onToggle,
+  label,
+  emptyText = 'No products found',
+}: {
+  items: PoolItem[];
+  selectedIds: string[];
+  onToggle: (id: string) => void;
+  label: string;
+  emptyText?: string;
+}) => {
+  const { format: fmtMoney } = useCurrency();
+  const [search, setSearch] = useState('');
+
+  const filtered = useMemo(() => {
+    if (!search.trim()) return items;
+    const q = search.toLowerCase();
+    return items.filter((item) =>
+      item.name.toLowerCase().includes(q) || (item.sku || '').toLowerCase().includes(q)
+    );
+  }, [items, search]);
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-2">
+        <Label>{label}</Label>
+        <p className="text-xs text-muted-foreground">Selected: {selectedIds.length} of {items.length}</p>
+      </div>
+      <div className="relative mb-2">
+        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        <Input
+          placeholder="Search..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="pl-8"
+        />
+      </div>
+      <div className="h-40 border rounded-md p-2 overflow-y-auto">
+        <div className="space-y-1">
+          {filtered.map((item) => (
+            <div key={item.id} className="flex items-center space-x-2 p-2 hover:bg-muted/50 rounded">
+              <Checkbox
+                id={`pool-${item.id}`}
+                checked={selectedIds.includes(item.id)}
+                onCheckedChange={() => onToggle(item.id)}
+              />
+              <label htmlFor={`pool-${item.id}`} className="text-sm cursor-pointer flex-1">
+                {item.name}
+                {item.sku && <span className="text-muted-foreground"> ({item.sku})</span>}
+              </label>
+              {item.rate != null && (
+                <Badge variant="outline" className="text-xs">{fmtMoney(item.rate)}</Badge>
+              )}
+            </div>
+          ))}
+          {filtered.length === 0 && (
+            <p className="text-sm text-muted-foreground text-center py-4">{emptyText}</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categories, otherFreeProducts }: SchemeFormFieldsProps) => {
+  const { format: fmtMoney } = useCurrency();
   // Search states
   const [productSearchOpen, setProductSearchOpen] = useState(false);
   const [multiProductSearch, setMultiProductSearch] = useState('');
@@ -343,24 +422,144 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
               </div>
             </div>
             <div>
-              <Label htmlFor="freeProduct">Free Product (Y)</Label>
-              <Select
-                value={schemeForm.free_product_id}
-                onValueChange={(value) => setSchemeForm({ ...schemeForm, free_product_id: value })}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select free product" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="same">Same Product (Free)</SelectItem>
-                  {products.map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name} - ₹{product.rate}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label>Free Product Selection</Label>
+              <div className="grid grid-cols-2 gap-2 mt-1">
+                <Button
+                  type="button"
+                  variant={(schemeForm.free_product_selection_mode || 'fixed') === 'fixed' ? 'default' : 'outline'}
+                  onClick={() => setSchemeForm({
+                    ...schemeForm,
+                    free_product_selection_mode: 'fixed',
+                    free_target_product_ids: [],
+                    free_target_other_product_ids: [],
+                  })}
+                  className="justify-center"
+                >
+                  Fixed by Admin
+                </Button>
+                <Button
+                  type="button"
+                  variant={schemeForm.free_product_selection_mode === 'user_choice' ? 'default' : 'outline'}
+                  onClick={() => setSchemeForm({
+                    ...schemeForm,
+                    free_product_selection_mode: 'user_choice',
+                    free_product_id: '',
+                    other_free_product_id: '',
+                  })}
+                  className="justify-center"
+                >
+                  <Users className="h-4 w-4 mr-2" />
+                  Let Buyer Choose
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                {schemeForm.free_product_selection_mode === 'user_choice'
+                  ? 'The buyer picks one item from the pools below at order entry.'
+                  : 'You pick exactly which product is free.'}
+              </p>
             </div>
+            {schemeForm.free_product_selection_mode === 'user_choice' ? (
+              <div className="space-y-4">
+                <MultiSelectProductPicker
+                  label="Free Product Pool — Product Catalogue"
+                  items={products.map((p) => ({ id: p.id, name: p.name, sku: p.sku, rate: p.rate }))}
+                  selectedIds={schemeForm.free_target_product_ids || []}
+                  onToggle={(id) => {
+                    const current: string[] = schemeForm.free_target_product_ids || [];
+                    setSchemeForm({
+                      ...schemeForm,
+                      free_target_product_ids: current.includes(id)
+                        ? current.filter((x) => x !== id)
+                        : [...current, id],
+                    });
+                  }}
+                />
+                <MultiSelectProductPicker
+                  label="Free Product Pool — Other Free Products"
+                  items={otherFreeProducts.map((p) => ({ id: p.id, name: p.name }))}
+                  selectedIds={schemeForm.free_target_other_product_ids || []}
+                  onToggle={(id) => {
+                    const current: string[] = schemeForm.free_target_other_product_ids || [];
+                    setSchemeForm({
+                      ...schemeForm,
+                      free_target_other_product_ids: current.includes(id)
+                        ? current.filter((x) => x !== id)
+                        : [...current, id],
+                    });
+                  }}
+                  emptyText="No other free products yet — add some on the Other Free Products tab."
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <Label>Free Product Source</Label>
+                  <div className="grid grid-cols-2 gap-2 mt-1">
+                    <Button
+                      type="button"
+                      variant={(schemeForm.free_product_source || 'catalogue') === 'catalogue' ? 'default' : 'outline'}
+                      onClick={() => setSchemeForm({ ...schemeForm, free_product_source: 'catalogue', other_free_product_id: '' })}
+                      className="justify-center"
+                    >
+                      <Package className="h-4 w-4 mr-2" />
+                      Product Catalogue
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={schemeForm.free_product_source === 'other' ? 'default' : 'outline'}
+                      onClick={() => setSchemeForm({ ...schemeForm, free_product_source: 'other', free_product_id: '' })}
+                      className="justify-center"
+                    >
+                      <Gift className="h-4 w-4 mr-2" />
+                      Other Free Product
+                    </Button>
+                  </div>
+                </div>
+                {schemeForm.free_product_source === 'other' ? (
+                  <div>
+                    <Label htmlFor="otherFreeProduct">Free Product (Y)</Label>
+                    <Select
+                      value={schemeForm.other_free_product_id}
+                      onValueChange={(value) => setSchemeForm({ ...schemeForm, other_free_product_id: value })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select other free product" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {otherFreeProducts.map((product) => (
+                          <SelectItem key={product.id} value={product.id}>
+                            {product.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Not part of the sellable catalogue — maintained on the Other Free Products tab.
+                    </p>
+                  </div>
+                ) : (
+                  <div>
+                    <Label htmlFor="freeProduct">Free Product (Y)</Label>
+                    <Select
+                      value={schemeForm.free_product_id}
+                      onValueChange={(value) => setSchemeForm({ ...schemeForm, free_product_id: value })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select free product" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="same">Same Product (Free)</SelectItem>
+                        {products.map((product) => (
+                          <SelectItem key={product.id} value={product.id}>
+                            {product.name} - {fmtMoney(product.rate)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </>
+            )}
             <div>
               <Label htmlFor="freeQuantity">Free Quantity</Label>
               <div className="flex gap-2">
@@ -660,6 +859,32 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
                 </Select>
               </div>
             </div>
+            {schemeForm.discount_value_type !== 'percentage' && (
+              <div>
+                <Label>Default GST Mode</Label>
+                <RadioGroup
+                  value={schemeForm.discount_gst_mode || 'unset'}
+                  onValueChange={(value) => setSchemeForm({ ...schemeForm, discount_gst_mode: value === 'unset' ? null : value })}
+                  className="flex flex-col gap-2 mt-2"
+                >
+                  <div className="flex items-center space-x-2">
+                    <RadioGroupItem value="unset" id="gst-unset" />
+                    <Label htmlFor="gst-unset" className="font-normal cursor-pointer">Rep chooses each time (no default)</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <RadioGroupItem value="without_gst" id="gst-without" />
+                    <Label htmlFor="gst-without" className="font-normal cursor-pointer">Without GST — reduces the taxable rate, GST added after</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <RadioGroupItem value="with_gst" id="gst-with" />
+                    <Label htmlFor="gst-with" className="font-normal cursor-pointer">With GST — final tax-included price drops by this much</Label>
+                  </div>
+                </RadioGroup>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Pre-selects the toggle in Order Entry — reps can still switch it per order if needed.
+                </p>
+              </div>
+            )}
             <div>
               <Label htmlFor="conditionQty">Min Quantity (optional)</Label>
               <Input
@@ -687,10 +912,33 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
     }
   };
 
+  /**
+   * One titled block of the form.
+   *
+   * The dialog is 1,200px wide and every field was stretched to fill it, so a
+   * scheme name sat in a 1,700px box and the eye had nothing to follow. The
+   * sections give the form a shape and the inner grid keeps a field the width
+   * of the answer it wants.
+   */
+  const Section = ({ title, hint, span, children }:
+    { title: string; hint?: string; span?: boolean; children: React.ReactNode }) => (
+    <section className={cn('rounded-xl border bg-card/40 p-4 sm:p-5',
+      span && 'xl:col-span-2')}>
+      <header className="mb-4">
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {hint && <p className="text-xs text-muted-foreground mt-0.5">{hint}</p>}
+      </header>
+      {children}
+    </section>
+  );
+
   return (
-    <div className="space-y-4">
-      {/* Basic Information */}
-      <div>
+    // Two columns once there is room: the dialog is 1,200px wide and a single
+    // stack left half of it empty while the reader scrolled.
+    <div className="grid gap-4 xl:grid-cols-2 items-start">
+      <Section span title="The basics" hint="What this scheme is called and what kind of offer it makes.">
+      <div className="grid gap-4 md:grid-cols-2">
+      <div className="space-y-1.5">
         <Label htmlFor="schemeName">Scheme Name</Label>
         <Input
           id="schemeName"
@@ -700,18 +948,7 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
         />
       </div>
 
-      <div>
-        <Label htmlFor="schemeDescription">Description</Label>
-        <Textarea
-          id="schemeDescription"
-          value={schemeForm.description}
-          onChange={(e) => setSchemeForm({ ...schemeForm, description: e.target.value })}
-          placeholder="Enter scheme description"
-        />
-      </div>
-
-      {/* Scheme Type Selection */}
-      <div>
+      <div className="space-y-1.5">
         <Label htmlFor="schemeType">Scheme Type</Label>
         <Select
           value={schemeForm.scheme_type}
@@ -793,9 +1030,24 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
           </SelectContent>
         </Select>
       </div>
+      </div>
+
+      <div className="space-y-1.5 mt-4">
+        <Label htmlFor="schemeDescription">Description</Label>
+        <Textarea
+          id="schemeDescription"
+          rows={2}
+          value={schemeForm.description}
+          onChange={(e) => setSchemeForm({ ...schemeForm, description: e.target.value })}
+          placeholder="Optional — what this scheme is for"
+        />
+      </div>
+      </Section>
 
       {/* Target Selection - Only for product-specific schemes */}
       {!['category_wide_discount', 'bundle_combo'].includes(schemeForm.scheme_type) && (
+        <Section title="What it applies to"
+          hint="The products a customer has to buy for this scheme to fire.">
         <div className="space-y-4">
           {/* Multi-Product Toggle */}
           <div className="flex items-center justify-between p-3 bg-muted/50 rounded-lg border">
@@ -870,7 +1122,7 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
                               )}
                             />
                             <span className="flex-1">{product.name}</span>
-                            <span className="text-muted-foreground text-xs ml-2">₹{product.rate}</span>
+                            <span className="text-muted-foreground text-xs ml-2">{fmtMoney(product.rate)}</span>
                           </CommandItem>
                         ))}
                       </CommandGroup>
@@ -940,7 +1192,7 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
                           )}
                         </label>
                         <Badge variant="outline" className="text-xs">
-                          ₹{product.rate}
+                          {fmtMoney(product.rate)}
                         </Badge>
                       </div>
                     ))}
@@ -951,8 +1203,10 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
                 </div>
               </div>
 
-              {/* Discount Mode Selection - Only show when multiple products selected */}
-              {(schemeForm.target_product_ids || []).length > 1 && (
+              {/* Discount Mode Selection - Only show when multiple products selected.
+                  Not applicable to buy_x_get_y_free: target_product_ids there is the
+                  X pool, and there's no per-product "discount value" to enter. */}
+              {schemeForm.scheme_type !== 'buy_x_get_y_free' && (schemeForm.target_product_ids || []).length > 1 && (
                 <div className="space-y-3 p-3 bg-muted/30 rounded-lg border">
                   <Label>Discount Application</Label>
                   <RadioGroup 
@@ -1005,7 +1259,7 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
                                   {product?.name || 'Unknown'}
                                 </TableCell>
                                 <TableCell className="text-sm py-2 text-muted-foreground">
-                                  ₹{product?.rate || 0}
+                                  {fmtMoney(product?.rate || 0)}
                                 </TableCell>
                                 <TableCell className="py-2">
                                   <Input
@@ -1033,14 +1287,19 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
             </div>
           )}
         </div>
+        </Section>
       )}
 
       {/* Dynamic Fields Based on Scheme Type */}
-      {renderSchemeTypeFields()}
+      <Section title="The offer"
+        hint="What the customer gets, and what they have to do to get it.">
+        {renderSchemeTypeFields()}
+      </Section>
 
-      {/* Date Range */}
-      <div className="grid grid-cols-2 gap-4">
-        <div>
+      <Section span title="When it runs"
+        hint="Leave the end date empty for a scheme with no closing date.">
+      <div className="grid gap-4 sm:grid-cols-2 max-w-xl">
+        <div className="space-y-1.5">
           <Label htmlFor="startDate">Start Date</Label>
           <Input
             id="startDate"
@@ -1049,7 +1308,7 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
             onChange={(e) => setSchemeForm({ ...schemeForm, start_date: e.target.value })}
           />
         </div>
-        <div>
+        <div className="space-y-1.5">
           <Label htmlFor="endDate">End Date</Label>
           <Input
             id="endDate"
@@ -1060,30 +1319,27 @@ export const SchemeFormFields = ({ schemeForm, setSchemeForm, products, categori
         </div>
       </div>
 
-      {/* Active Status */}
-      <div className="flex items-center space-x-2">
+      {/* Active Status. A switch on its own row reads as a setting rather
+          than another field to fill in. */}
+      <label className="mt-4 flex items-start justify-between gap-3 rounded-lg border p-3 cursor-pointer max-w-xl">
+        <span>
+          <span className="block text-sm font-medium">Active</span>
+          <span className="block text-xs text-muted-foreground">
+            Off keeps the scheme on file without it ever firing.
+          </span>
+        </span>
         <Switch
           id="schemeActive"
           checked={schemeForm.is_active}
           onCheckedChange={(checked) => setSchemeForm({ ...schemeForm, is_active: checked })}
         />
-        <Label htmlFor="schemeActive">Active</Label>
-      </div>
+      </label>
 
-      {/* Show in Customer Portal */}
-      <div className="rounded-lg border p-3 bg-muted/30">
-        <div className="flex items-center space-x-2">
-          <Switch
-            id="schemeShowInPortal"
-            checked={!!schemeForm.show_in_portal}
-            onCheckedChange={(checked) => setSchemeForm({ ...schemeForm, show_in_portal: checked })}
-          />
-          <Label htmlFor="schemeShowInPortal" className="font-medium">Show in Customer Portal</Label>
-        </div>
-        <p className="text-xs text-muted-foreground mt-1 ml-10">
-          Enable this to make the scheme visible to customers in the Customer Portal (Schemes tab and cart hints).
-        </p>
-      </div>
+      {/* "Show in Customer Portal" has moved to the Targeting tab, beside
+          the trade level: whether a customer is shown a scheme is part of who
+          it is for, not part of what it gives. */}
+
+      </Section>
     </div>
   );
 };

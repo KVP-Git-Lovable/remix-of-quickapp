@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { 
   Plus, User, Mail, Phone, Shield, CheckCircle, XCircle, 
-  Send, Edit, Trash2, LogIn, Clock, AlertCircle, UserX, Key, Eye, EyeOff 
+  Send, Edit, Trash2, LogIn, Clock, AlertCircle, AlertTriangle, UserX, Key, Eye, EyeOff 
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -828,18 +828,27 @@ export function DistributorPortalUsers({ distributorId, distributorName }: Distr
                   )}
                 </div>
 
-                {/* Status Row */}
+                {/* Status Row. The badge reports whether a login actually
+                    exists, not what user_status was typed: every portal user in
+                    staging reads "active" and three of them have no auth user
+                    at all, so they cannot sign in. */}
                 <div className="flex items-center gap-2 flex-wrap mb-3">
-                  {getStatusBadge(user.user_status || 'initiated')}
-                  {user.is_active ? (
-                    <Badge variant="outline" className="bg-green-50 text-green-700 border-green-200 text-xs dark:bg-green-950 dark:text-green-300 dark:border-green-800">
-                      Enabled
+                  {!user.auth_user_id ? (
+                    <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      <AlertTriangle className="h-3 w-3 mr-1" />
+                      No login yet
+                    </Badge>
+                  ) : !user.is_active ? (
+                    <Badge className="bg-muted text-muted-foreground">
+                      Login disabled
                     </Badge>
                   ) : (
-                    <Badge variant="outline" className="bg-yellow-50 text-yellow-700 border-yellow-200 text-xs dark:bg-yellow-950 dark:text-yellow-300 dark:border-yellow-800">
-                      Pending
+                    <Badge className="bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300">
+                      <CheckCircle className="h-3 w-3 mr-1" />
+                      Can sign in
                     </Badge>
                   )}
+                  {getStatusBadge(user.user_status || 'initiated')}
                   {user.user_level && (
                     <span className="text-xs text-muted-foreground">
                       {USER_LEVELS.find(l => l.value === user.user_level)?.label || user.user_level}
@@ -849,6 +858,11 @@ export function DistributorPortalUsers({ distributorId, distributorName }: Distr
 
                 {/* Meta Info */}
                 <div className="flex items-center gap-3 text-xs text-muted-foreground mb-3 flex-wrap">
+                  {!user.auth_user_id && (
+                    <span className="text-amber-700 dark:text-amber-400">
+                      Created, but no password has been set and no invite sent — send an invite or set a password to let them in.
+                    </span>
+                  )}
                   {user.email_sent_at && (
                     <span>Email sent: {format(new Date(user.email_sent_at), 'MMM d')}</span>
                   )}

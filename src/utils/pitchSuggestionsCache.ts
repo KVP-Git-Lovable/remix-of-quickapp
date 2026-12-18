@@ -14,8 +14,10 @@ import { supabase } from "@/integrations/supabase/client";
 export const PITCH_CACHE_TTL_MS = 10 * 60 * 1000;
 // Bump when the suggestion logic changes server-side so stale cached results
 // (old quantities/products) are discarded immediately instead of surviving
-// the TTL window.
-export const PITCH_CACHE_VERSION = "v5";
+// the TTL window. v6: response shape changed from a flat `suggestions` list
+// to four fixed `categories` (Retailer Favourites/Beat Favourite/Top
+// Seller/Schemes & Offers) — a v5 cache entry is structurally incompatible.
+export const PITCH_CACHE_VERSION = "v23";
 
 const cacheKey = (retailerId: string) => `pitch_suggestions_${PITCH_CACHE_VERSION}_${retailerId}`;
 
@@ -55,6 +57,7 @@ async function fetchIntoCache(retailerId: string, token: string) {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ retailerId }),
+    signal: AbortSignal.timeout(30000),
   });
   const body = await res.json().catch(() => null);
   if (res.ok && body?.kind === "pitch") writePitchCache(retailerId, body);

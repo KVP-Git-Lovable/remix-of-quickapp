@@ -21,7 +21,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { 
-  ArrowLeft, 
   Plus, 
   Phone, 
   Mail, 
@@ -222,21 +221,18 @@ const DistributorContacts = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
+    <div>
       {/* Header */}
-      <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+      <header className="dms-page-header dms-page-header--flush sticky-header-safe z-50 border-b shadow-sm">
+        <div className="w-full px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal')}>
-              <ArrowLeft className="h-5 w-5" />
-            </Button>
             <div>
               <h1 className="font-semibold text-foreground">Team Contacts</h1>
               <p className="text-xs text-muted-foreground">{contacts.length} contacts</p>
@@ -343,7 +339,7 @@ const DistributorContacts = () => {
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-6">
+      <main className="w-full px-4 py-6">
         {contacts.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center">

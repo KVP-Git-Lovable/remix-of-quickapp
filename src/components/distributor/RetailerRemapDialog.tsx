@@ -69,10 +69,13 @@ export function RetailerRemapDialog({ open, onOpenChange, sourceDistributorId, o
       const { data: retailersData, error: retailerError } = await retailerQuery;
       if (retailerError) throw retailerError;
 
-      // Load distributors for target selection (exclude user-derived placeholders)
+      // Load distributors for target selection (exclude user-derived placeholders).
+      // Archived ones are left out: moving retailers onto a distributor nobody
+      // can see would be making new work for someone.
       const { data: distributorsData, error: distError } = await supabase
         .from('distributors')
         .select('id, name')
+        .is('archived_at', null)
         .order('name');
       if (distError) throw distError;
 

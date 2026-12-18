@@ -16,6 +16,9 @@ export interface FileUpload {
 }
 
 export interface CreateUserFormData {
+  /** Distributors this user will serve; empty means any. */
+  distributor_ids: string[];
+  primary_distributor_id: string | null;
   // Step 1: Basics
   email: string;
   password: string;
@@ -48,6 +51,8 @@ export interface CreateUserFormData {
 }
 
 export const initialFormData: CreateUserFormData = {
+  distributor_ids: [],
+  primary_distributor_id: null,
   email: '',
   password: '',
   username: '',

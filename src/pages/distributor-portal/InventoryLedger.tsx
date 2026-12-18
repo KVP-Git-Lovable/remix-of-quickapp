@@ -1,404 +1,463 @@
-import { useState, useEffect } from 'react';
+/**
+ * The distributor's inventory ledger.
+ *
+ * Three things this screen now gets right that it did not before.
+ *
+ * Filtering, paging and totals happen in the database. It used to pull 2,000
+ * rows and work everything out here, which is correct only while a distributor
+ * has fewer than 2,000 movements. Past that the list lost its tail and the
+ * totals above it were computed over the truncated set, under-reporting in
+ * silence. The list now pages by keyset and the totals are an aggregate over
+ * the whole filtered range, so page 500 costs what page 1 costs and the
+ * figures mean what they say.
+ *
+ * "Stock in" and "stock out" follow what the movement DID, not its sign.
+ * Marking goods damaged, reserving them or correcting the unit they are
+ * recorded in moves nothing in or out of the warehouse. Counting those by sign
+ * reported 616 KG of receipts for this distributor against 14.7 KG that
+ * actually arrived -- the rest was unit corrections.
+ *
+ * Quantities are grouped by unit family and never added across families, and
+ * the family is resolved from the product rather than from the row's own unit
+ * text, because 105 opening-stock rows claim 'pcs' for goods held in grams.
+ */
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '@/integrations/supabase/client';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Input } from '@/components/ui/input';
-import { 
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { 
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { 
-  ArrowLeft, 
-  BookOpen,
-  ArrowUpCircle,
-  ArrowDownCircle,
-  RotateCcw,
-  Search,
-  Filter,
-  Download,
-  Calendar
-} from 'lucide-react';
-import { toast } from 'sonner';
 import { format, subDays } from 'date-fns';
+import {
+  ArrowLeft, BookOpen, Download, Search, TrendingUp, TrendingDown,
+  Layers, Scale, AlertTriangle, X, Loader2, RefreshCw,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
+import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
+import {
+  useInventoryLedger, EMPTY_FILTERS, EFFECT_LABEL, EFFECT_TONE,
+  toDisplay, type LedgerRow,
+} from '@/hooks/useInventoryLedger';
 
-interface Transaction {
-  id: string;
-  product_id: string;
-  product_name?: string;
-  transaction_type: string;
-  quantity: number;
-  running_balance?: number;
-  reference_type?: string;
-  reference_number?: string;
-  batch_number?: string;
-  unit?: string;
-  unit_cost?: number;
-  notes?: string;
-  created_at: string;
-}
+const PRESETS = [
+  { value: '7',   label: 'Last 7 days' },
+  { value: '30',  label: 'Last 30 days' },
+  { value: '90',  label: 'Last 90 days' },
+  { value: '365', label: 'Last 12 months' },
+  { value: 'all', label: 'All time' },
+  { value: 'custom', label: 'Custom range' },
+];
 
-interface Product {
-  id: string;
-  name: string;
-}
+const ALL = '__all__';
 
 const InventoryLedger = () => {
   const navigate = useNavigate();
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [productFilter, setProductFilter] = useState('all');
-  const [dateFrom, setDateFrom] = useState(format(subDays(new Date(), 30), 'yyyy-MM-dd'));
-  const [dateTo, setDateTo] = useState(format(new Date(), 'yyyy-MM-dd'));
-
   const distributorId = localStorage.getItem('distributor_id');
+  const [preset, setPreset] = useState('30');
+  const [exporting, setExporting] = useState(false);
 
-  useEffect(() => {
-    if (!distributorId) {
-      navigate('/distributor-portal/login');
-      return;
-    }
-    loadData();
-  }, [distributorId, dateFrom, dateTo]);
+  const {
+    filters, setFilters, rows, summary, options, totals,
+    loading, loadingMore, hasMore, error, loadMore, reload,
+    fetchAllForExport, activeFilterCount,
+  } = useInventoryLedger(distributorId);
 
-  const loadData = async () => {
+  const applyPreset = (v: string) => {
+    setPreset(v);
+    if (v === 'custom') return;                       // let them pick the dates
+    setFilters((f) => ({
+      ...f,
+      from: v === 'all' ? null : format(subDays(new Date(), Number(v)), 'yyyy-MM-dd'),
+      to: null,
+    }));
+  };
+
+  const set = <K extends keyof typeof filters>(k: K, v: (typeof filters)[K]) =>
+    setFilters((f) => ({ ...f, [k]: v }));
+
+  const clearAll = () => { setPreset('30'); setFilters({
+    ...EMPTY_FILTERS, from: format(subDays(new Date(), 30), 'yyyy-MM-dd') }); };
+
+  const handleExport = async () => {
+    setExporting(true);
     try {
-      setLoading(true);
-
-      // Load transactions
-      const { data: txData, error } = await supabase
-        .from('distributor_inventory_transactions')
-        .select('*')
-        .eq('distributor_id', distributorId)
-        .gte('created_at', `${dateFrom}T00:00:00`)
-        .lte('created_at', `${dateTo}T23:59:59`)
-        .order('created_at', { ascending: false });
-
-      if (error) throw error;
-
-      // Get product names
-      const productIds = [...new Set(txData?.map(t => t.product_id) || [])];
-      let productMap = new Map<string, string>();
-      
-      if (productIds.length > 0) {
-        const { data: productsData } = await supabase
-          .from('products')
-          .select('id, name')
-          .in('id', productIds);
-        productsData?.forEach(p => productMap.set(p.id, p.name));
-      }
-
-      setTransactions(txData?.map(t => ({
-        ...t,
-        product_name: productMap.get(t.product_id) || 'Unknown Product',
-      })) || []);
-
-      // Load all products for filter
-      const { data: allProducts } = await supabase
-        .from('products')
-        .select('id, name')
-        .eq('is_active', true)
-        .order('name');
-      setProducts(allProducts || []);
-
-    } catch (error) {
-      console.error('Error loading transactions:', error);
-      toast.error('Failed to load transaction history');
+      const { rows: all, truncated } = await fetchAllForExport();
+      if (all.length === 0) { toast.info('Nothing to export in this range'); return; }
+      const head = [
+        'Date', 'Time', 'Product', 'Warehouse', 'What happened', 'Effect',
+        'Movement', 'Unit', 'Balance after', 'Reference', 'Batch', 'Expiry',
+        'Entered by', 'Note',
+      ];
+      const esc = (s: unknown) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+      const body = all.map((r) => [
+        format(new Date(r.created_at), 'yyyy-MM-dd'),
+        format(new Date(r.created_at), 'HH:mm'),
+        r.product_name, r.warehouse_name, r.type_label, EFFECT_LABEL[r.effect] ?? r.effect,
+        // Exported in the unit a person reads, with the unit in its own column
+        // so a spreadsheet can still total it.
+        toDisplay(r.movement, r.per_display, r.decimals),
+        r.display_unit,
+        toDisplay(r.running_balance, r.per_display, r.decimals),
+        r.reference_number, r.batch_number, r.expiry_date,
+        r.created_by_name, r.notes,
+      ].map(esc).join(','));
+      const blob = new Blob([[head.map(esc).join(','), ...body].join('\n')],
+        { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `inventory-ledger-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast.success(
+        truncated
+          ? `Exported the first ${all.length.toLocaleString('en-IN')} entries — narrow the range for the rest`
+          : `Exported ${all.length.toLocaleString('en-IN')} entries`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not export');
     } finally {
-      setLoading(false);
+      setExporting(false);
     }
   };
 
-  const filteredTransactions = transactions.filter(t => {
-    const matchesSearch = 
-      t.product_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.reference_number?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.batch_number?.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesType = typeFilter === 'all' || t.transaction_type === typeFilter;
-    const matchesProduct = productFilter === 'all' || t.product_id === productFilter;
-    return matchesSearch && matchesType && matchesProduct;
-  });
+  /* One tile per unit family. A distributor holding powder in KG and bottles
+     in pieces has two separate answers, not one blended number. */
+  const tiles = useMemo(() => summary.map((s) => ({
+    key: s.unit_category,
+    unit: s.display_unit,
+    stockIn: Number(s.stock_in || 0),
+    stockOut: Number(s.stock_out || 0),
+    internal: Number(s.internal || 0),
+    net: Number(s.net || 0),
+    dp: s.decimals,
+  })), [summary]);
 
-  const getTypeInfo = (type: string) => {
-    const configs: Record<string, { color: string; icon: any; label: string }> = {
-      inward: { color: 'bg-green-100 text-green-700', icon: ArrowDownCircle, label: 'Inward' },
-      sale: { color: 'bg-blue-100 text-blue-700', icon: ArrowUpCircle, label: 'Sale' },
-      return_from_retailer: { color: 'bg-purple-100 text-purple-700', icon: RotateCcw, label: 'Retailer Return' },
-      return_to_company: { color: 'bg-orange-100 text-orange-700', icon: RotateCcw, label: 'Company Return' },
-      adjustment: { color: 'bg-yellow-100 text-yellow-700', icon: Filter, label: 'Adjustment' },
-    };
-    return configs[type] || configs.adjustment;
-  };
-
-  const handleExport = () => {
-    const csvContent = [
-      ['Date', 'Product', 'Type', 'Quantity', 'Unit', 'Reference', 'Batch', 'Notes'].join(','),
-      ...filteredTransactions.map(t => [
-        format(new Date(t.created_at), 'dd/MM/yyyy HH:mm'),
-        `"${t.product_name}"`,
-        t.transaction_type,
-        t.quantity,
-        t.unit || '',
-        t.reference_number || '',
-        t.batch_number || '',
-        `"${t.notes || ''}"`,
-      ].join(','))
-    ].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `inventory-ledger-${format(new Date(), 'yyyy-MM-dd')}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success('Ledger exported');
-  };
-
-  // Calculate summary stats
-  const stats = {
-    totalInward: filteredTransactions.filter(t => t.transaction_type === 'inward').reduce((sum, t) => sum + t.quantity, 0),
-    totalSales: filteredTransactions.filter(t => t.transaction_type === 'sale').reduce((sum, t) => sum + Math.abs(t.quantity), 0),
-    totalReturnsIn: filteredTransactions.filter(t => t.transaction_type === 'return_from_retailer').reduce((sum, t) => sum + t.quantity, 0),
-    totalReturnsOut: filteredTransactions.filter(t => t.transaction_type === 'return_to_company').reduce((sum, t) => sum + Math.abs(t.quantity), 0),
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-      </div>
-    );
-  }
+  const n = (v: number, dp: number) => v.toLocaleString('en-IN', { maximumFractionDigits: dp });
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
-      <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 py-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/inventory')}>
-                <ArrowLeft className="w-5 h-5" />
-              </Button>
-              <div>
-                <h1 className="font-semibold text-foreground flex items-center gap-2">
-                  <BookOpen className="w-5 h-5 text-primary" />
-                  Inventory Ledger
-                </h1>
-                <p className="text-xs text-muted-foreground">{filteredTransactions.length} transactions</p>
-              </div>
-            </div>
-            <Button variant="outline" onClick={handleExport}>
-              <Download className="w-4 h-4 mr-2" />
-              Export
-            </Button>
+    <div className="space-y-4 pb-12">
+      <div className="dms-page-header flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2 min-w-0">
+          <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold flex items-center gap-2">
+              <BookOpen className="h-6 w-6 text-primary" /> Inventory Ledger
+            </h1>
+            <p className="text-sm text-muted-foreground mt-0.5">
+              Every movement in and out of your stock, newest first.
+            </p>
           </div>
         </div>
-      </header>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={preset} onValueChange={applyPreset}>
+            <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {PRESETS.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Button variant="ghost" size="icon" onClick={reload} title="Refresh">
+            <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
+          </Button>
+          <Button variant="outline" onClick={handleExport} disabled={exporting || totals.entries === 0}>
+            {exporting
+              ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+              : <Download className="h-4 w-4 mr-1.5" />}
+            Export
+          </Button>
+        </div>
+      </div>
 
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
-        {/* Summary Stats */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <Card>
-            <CardContent className="p-3">
-              <div className="flex items-center gap-2">
-                <ArrowDownCircle className="w-4 h-4 text-green-500" />
-                <div>
-                  <p className="text-xs text-muted-foreground">Total Inward</p>
-                  <p className="font-bold text-green-600">+{stats.totalInward}</p>
+      {preset === 'custom' && (
+        <Card><CardContent className="p-3 flex flex-wrap items-end gap-3">
+          <div>
+            <label className="block text-xs text-muted-foreground mb-1">From</label>
+            <Input type="date" className="w-[170px]" value={filters.from ?? ''}
+                   onChange={(e) => set('from', e.target.value || null)} />
+          </div>
+          <div>
+            <label className="block text-xs text-muted-foreground mb-1">To</label>
+            <Input type="date" className="w-[170px]" value={filters.to ?? ''}
+                   onChange={(e) => set('to', e.target.value || null)} />
+          </div>
+          <p className="text-xs text-muted-foreground pb-2">
+            Both ends are included. Leave either blank for open-ended.
+          </p>
+        </CardContent></Card>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700
+                        dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+          Could not load the ledger: {error}
+        </div>
+      )}
+
+      {/* Totals over the whole filtered range, not just the rows on screen. */}
+      {loading && tiles.length === 0 ? (
+        <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
+          {[0,1,2,3].map(i => <Skeleton key={i} className="h-24" />)}
+        </div>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {tiles.map((t) => (
+            <Card key={t.key}>
+              <CardContent className="p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium">{t.key}</span>
+                  <Badge variant="outline" className="text-[10px]">{t.unit}</Badge>
                 </div>
+                <div className="grid grid-cols-2 gap-2 text-sm">
+                  <div>
+                    <p className="text-xs text-muted-foreground flex items-center gap-1">
+                      <TrendingUp className="h-3.5 w-3.5 text-emerald-600" /> Came in
+                    </p>
+                    <p className="text-lg font-bold tabular-nums">{n(t.stockIn, t.dp)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground flex items-center gap-1">
+                      <TrendingDown className="h-3.5 w-3.5 text-blue-600" /> Went out
+                    </p>
+                    <p className="text-lg font-bold tabular-nums">{n(t.stockOut, t.dp)}</p>
+                  </div>
+                </div>
+                <div className="pt-2 border-t flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground">Net change</span>
+                  <span className={cn('tabular-nums font-medium',
+                    t.net > 0 ? 'text-emerald-600' : t.net < 0 ? 'text-blue-600' : '')}>
+                    {t.net > 0 ? '+' : ''}{n(t.net, t.dp)} {t.unit}
+                  </span>
+                </div>
+                {t.internal > 0 && (
+                  /* Stock that stayed put and only changed state. Shown apart
+                     so it can never be mistaken for a receipt or an issue. */
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">Changed state only</span>
+                    <span className="tabular-nums">{n(t.internal, t.dp)} {t.unit}</span>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          ))}
+          <Card>
+            <CardContent className="p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted-foreground flex items-center gap-1.5">
+                  <Scale className="h-3.5 w-3.5" /> Entries
+                </span>
+                <span className="text-lg font-bold tabular-nums">
+                  {totals.entries.toLocaleString('en-IN')}
+                </span>
               </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-3">
-              <div className="flex items-center gap-2">
-                <ArrowUpCircle className="w-4 h-4 text-blue-500" />
-                <div>
-                  <p className="text-xs text-muted-foreground">Total Sales</p>
-                  <p className="font-bold text-blue-600">-{stats.totalSales}</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-3">
-              <div className="flex items-center gap-2">
-                <RotateCcw className="w-4 h-4 text-purple-500" />
-                <div>
-                  <p className="text-xs text-muted-foreground">Returns In</p>
-                  <p className="font-bold text-purple-600">+{stats.totalReturnsIn}</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-3">
-              <div className="flex items-center gap-2">
-                <RotateCcw className="w-4 h-4 text-orange-500" />
-                <div>
-                  <p className="text-xs text-muted-foreground">Returns Out</p>
-                  <p className="font-bold text-orange-600">-{stats.totalReturnsOut}</p>
-                </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-muted-foreground flex items-center gap-1.5">
+                  <Layers className="h-3.5 w-3.5" /> Products moved
+                </span>
+                <span className="text-lg font-bold tabular-nums">{totals.products}</span>
               </div>
             </CardContent>
           </Card>
         </div>
+      )}
 
-        {/* Filters */}
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex flex-wrap gap-3">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search product, reference, batch..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9"
-                />
-              </div>
-              <Select value={typeFilter} onValueChange={setTypeFilter}>
-                <SelectTrigger className="w-40">
-                  <SelectValue placeholder="Type" />
-                </SelectTrigger>
+      {(totals.unclassified > 0 || totals.missing > 0) && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
+          <p className="text-sm">
+            {totals.unclassified > 0 && (
+              <><b>{totals.unclassified}</b> entr{totals.unclassified === 1 ? 'y carries' : 'ies carry'} a
+                movement type this system has not been taught, so {totals.unclassified === 1 ? 'it is' : 'they are'} classified
+                by the sign of the quantity alone. </>
+            )}
+            {totals.missing > 0 && (
+              <><b>{totals.missing}</b> entr{totals.missing === 1 ? 'y has' : 'ies have'} no
+                quantity recorded at all. </>
+            )}
+            Worth raising with your company contact.
+          </p>
+        </div>
+      )}
+
+      <Card>
+        <CardContent className="p-3 space-y-2">
+          <div className="flex flex-col lg:flex-row gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input className="pl-9" placeholder="Search product, reference, batch or note…"
+                     value={filters.search}
+                     onChange={(e) => set('search', e.target.value)} />
+            </div>
+            <Select value={filters.effect ?? ALL}
+                    onValueChange={(v) => set('effect', v === ALL ? null : v as any)}>
+              <SelectTrigger className="w-full lg:w-[170px]"><SelectValue placeholder="All movements" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All movements</SelectItem>
+                <SelectItem value="in">Came in</SelectItem>
+                <SelectItem value="out">Went out</SelectItem>
+                <SelectItem value="internal">Changed state</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={filters.warehouseId ?? ALL}
+                    onValueChange={(v) => set('warehouseId', v === ALL ? null : v)}>
+              <SelectTrigger className="w-full lg:w-[180px]"><SelectValue placeholder="All warehouses" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All warehouses</SelectItem>
+                {(options.warehouses || []).map((w: any) => (
+                  <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={filters.productId ?? ALL}
+                    onValueChange={(v) => set('productId', v === ALL ? null : v)}>
+              <SelectTrigger className="w-full lg:w-[190px]"><SelectValue placeholder="All products" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All products</SelectItem>
+                {(options.products || []).map((p: any) => (
+                  <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {(options.batches || []).length > 0 && (
+              <Select value={filters.batch ?? ALL}
+                      onValueChange={(v) => set('batch', v === ALL ? null : v)}>
+                <SelectTrigger className="w-full lg:w-[180px]"><SelectValue placeholder="All batches" /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All Types</SelectItem>
-                  <SelectItem value="inward">Inward</SelectItem>
-                  <SelectItem value="sale">Sale</SelectItem>
-                  <SelectItem value="return_from_retailer">Retailer Return</SelectItem>
-                  <SelectItem value="return_to_company">Company Return</SelectItem>
-                  <SelectItem value="adjustment">Adjustment</SelectItem>
-                </SelectContent>
-              </Select>
-              <Select value={productFilter} onValueChange={setProductFilter}>
-                <SelectTrigger className="w-48">
-                  <SelectValue placeholder="Product" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Products</SelectItem>
-                  {products.map(p => (
-                    <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                  <SelectItem value={ALL}>All batches</SelectItem>
+                  {(options.batches || []).map((b: string) => (
+                    <SelectItem key={b} value={b}>{b}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-muted-foreground" />
-                <Input
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => setDateFrom(e.target.value)}
-                  className="w-36"
-                />
-                <span className="text-muted-foreground">to</span>
-                <Input
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => setDateTo(e.target.value)}
-                  className="w-36"
-                />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Transactions Table */}
-        <Card>
-          <CardContent className="p-0">
-            {filteredTransactions.length === 0 ? (
-              <div className="py-12 text-center">
-                <BookOpen className="w-16 h-16 mx-auto text-muted-foreground/50 mb-4" />
-                <h3 className="font-medium mb-2">No transactions found</h3>
-                <p className="text-sm text-muted-foreground">
-                  Adjust filters or date range to see transactions
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Date & Time</TableHead>
-                      <TableHead>Product</TableHead>
-                      <TableHead>Type</TableHead>
-                      <TableHead className="text-right">Qty</TableHead>
-                      <TableHead>Reference</TableHead>
-                      <TableHead>Batch</TableHead>
-                      <TableHead>Notes</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredTransactions.map((tx) => {
-                      const typeInfo = getTypeInfo(tx.transaction_type);
-                      const Icon = typeInfo.icon;
-                      const isPositive = tx.quantity > 0;
-                      
-                      return (
-                        <TableRow key={tx.id}>
-                          <TableCell className="whitespace-nowrap">
-                            <p className="font-medium">{format(new Date(tx.created_at), 'dd MMM yyyy')}</p>
-                            <p className="text-xs text-muted-foreground">{format(new Date(tx.created_at), 'HH:mm')}</p>
-                          </TableCell>
-                          <TableCell>
-                            <p className="font-medium">{tx.product_name}</p>
-                            {tx.unit && <p className="text-xs text-muted-foreground">{tx.unit}</p>}
-                          </TableCell>
-                          <TableCell>
-                            <Badge className={typeInfo.color}>
-                              <Icon className="w-3 h-3 mr-1" />
-                              {typeInfo.label}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <span className={`font-bold ${isPositive ? 'text-green-600' : 'text-red-600'}`}>
-                              {isPositive ? '+' : ''}{tx.quantity}
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            {tx.reference_number && (
-                              <p className="text-sm">{tx.reference_number}</p>
-                            )}
-                            {tx.reference_type && (
-                              <p className="text-xs text-muted-foreground">{tx.reference_type.replace('_', ' ')}</p>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            {tx.batch_number && (
-                              <p className="text-sm">{tx.batch_number}</p>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            {tx.notes && (
-                              <p className="text-sm text-muted-foreground max-w-[200px] truncate" title={tx.notes}>
-                                {tx.notes}
-                              </p>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
             )}
-          </CardContent>
-        </Card>
-      </main>
+          </div>
+          {activeFilterCount > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">
+                {activeFilterCount} filter{activeFilterCount === 1 ? '' : 's'} applied
+              </span>
+              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={clearAll}>
+                <X className="h-3 w-3 mr-1" /> Clear
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto max-w-full">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-xs text-muted-foreground">
+                  <th className="text-left font-medium py-2.5 px-3">When</th>
+                  <th className="text-left font-medium py-2.5 px-3">Product</th>
+                  <th className="text-left font-medium py-2.5 px-3">What happened</th>
+                  <th className="text-right font-medium py-2.5 px-3">Movement</th>
+                  <th className="text-right font-medium py-2.5 px-3">Balance after</th>
+                  <th className="text-left font-medium py-2.5 px-3">Reference</th>
+                  <th className="text-left font-medium py-2.5 px-3">Batch</th>
+                  <th className="text-left font-medium py-2.5 px-3">Note</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading && rows.length === 0 ? (
+                  Array.from({ length: 6 }).map((_, i) => (
+                    <tr key={i} className="border-b last:border-0">
+                      <td colSpan={8} className="px-3 py-3"><Skeleton className="h-5 w-full" /></td>
+                    </tr>
+                  ))
+                ) : rows.length === 0 ? (
+                  <tr><td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    No movements match these filters.
+                  </td></tr>
+                ) : rows.map((r: LedgerRow) => (
+                  <tr key={r.id} className="border-b last:border-0 align-top hover:bg-muted/40">
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <div>{format(new Date(r.created_at), 'dd MMM yyyy')}</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {format(new Date(r.created_at), 'HH:mm')}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="font-medium">{r.product_name || '—'}</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {r.warehouse_name || 'No warehouse'}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <Badge variant="outline" className={cn('text-[11px]', EFFECT_TONE[r.effect])}>
+                        {r.type_label}
+                      </Badge>
+                      {!r.type_known && (
+                        <div className="text-[11px] text-amber-600 mt-0.5">not recognised</div>
+                      )}
+                    </td>
+                    <td className={cn('px-3 py-2.5 text-right tabular-nums whitespace-nowrap',
+                                      EFFECT_TONE[r.effect])}>
+                      {r.movement === null ? '—' : (
+                        <>
+                          {Number(r.movement) > 0 ? '+' : ''}
+                          {toDisplay(r.movement, r.per_display, r.decimals)}{' '}
+                          <span className="text-[11px] text-muted-foreground">{r.display_unit}</span>
+                        </>
+                      )}
+                      {/* State changes move nothing; saying so stops the column
+                          reading as stock that left the building. */}
+                      {r.effect === 'internal' && (
+                        <div className="text-[10px] text-muted-foreground">state only</div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      {r.running_balance === null ? '—'
+                        : <>{toDisplay(r.running_balance, r.per_display, r.decimals)}{' '}
+                            <span className="text-[11px] text-muted-foreground">{r.display_unit}</span></>}
+                    </td>
+                    <td className="px-3 py-2.5 text-xs">{r.reference_number || '—'}</td>
+                    <td className="px-3 py-2.5 text-xs">
+                      {r.batch_number || '—'}
+                      {r.expiry_date && (
+                        <div className="text-[11px] text-muted-foreground">
+                          exp {format(new Date(r.expiry_date), 'dd MMM yy')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-xs text-muted-foreground max-w-[260px]">
+                      {r.notes || '—'}
+                      {r.created_by_name && (
+                        <div className="text-[11px] mt-0.5">by {r.created_by_name}</div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {hasMore && (
+            <div className="p-3 border-t flex justify-center">
+              <Button variant="outline" size="sm" onClick={loadMore} disabled={loadingMore}>
+                {loadingMore && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
+                Load more
+              </Button>
+            </div>
+          )}
+          {!hasMore && rows.length > 0 && (
+            <div className="p-3 border-t text-center text-xs text-muted-foreground">
+              {/* Only claim to be showing everything when the count agrees.
+                  "Showing all 6 of 42" is the kind of line that teaches people
+                  to stop trusting the screen. */}
+              {rows.length >= totals.entries
+                ? <>Showing all {totals.entries.toLocaleString('en-IN')} entries in this range.</>
+                : <>Showing {rows.length.toLocaleString('en-IN')} of{' '}
+                   {totals.entries.toLocaleString('en-IN')} entries in this range.</>}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 };

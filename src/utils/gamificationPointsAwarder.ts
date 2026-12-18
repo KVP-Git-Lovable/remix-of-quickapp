@@ -1,16 +1,15 @@
 import { supabase } from "@/integrations/supabase/client";
-import { startOfDay, endOfDay, startOfMonth, endOfMonth } from "date-fns";
+import { awardGamificationEvent, stableEventId } from "@/utils/gamificationEventDispatcher";
 
-// Helper to dispatch points earned event for instant UI updates
-const dispatchPointsEarnedEvent = () => {
-  const todayDate = new Date().toISOString().split('T')[0];
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('pointsEarned', { 
-      detail: { date: todayDate } 
-    }));
-    console.log('[Gamification] Dispatched pointsEarned event for date:', todayDate);
-  }
-};
+/**
+ * Gamification award entry points.
+ *
+ * These are thin adapters ONLY. No trigger names, points, conditions, caps,
+ * eligibility or thresholds are hardcoded here — every rule lives in
+ * `gamification_games` / `gamification_actions` and is evaluated server-side by
+ * the `gam_award_event` Postgres function. Each function below simply reports
+ * the raw facts of a domain event so admin-configured conditions can match.
+ */
 
 interface OrderContext {
   userId: string;
@@ -18,354 +17,108 @@ interface OrderContext {
   orderValue: number;
   orderItems: { product_id: string; quantity: number }[];
   isFirstOrder?: boolean;
+  /** 'cash' | 'upi' | 'cheque' | 'credit' … used by condition rules */
+  paymentMode?: string;
+  /** Order row id — used by the engine for idempotency */
+  orderId?: string | null;
 }
 
 interface VisitContext {
   userId: string;
   retailerId: string;
   hasOrder: boolean;
+  visitId?: string | null;
 }
 
+const today = () => new Date().toISOString().split("T")[0];
+
+/** Facts about the order, dispatched to every order-related trigger. */
 export async function awardPointsForOrder(context: OrderContext) {
-  const { userId, retailerId, orderValue, orderItems, isFirstOrder } = context;
-  const today = new Date();
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
-  const todayDateOnly = today.toISOString().split('T')[0]; // YYYY-MM-DD format
+  const { userId, retailerId, orderValue, orderItems, isFirstOrder, paymentMode, orderId } = context;
+  if (!userId || !retailerId) return;
 
-  // Fetch user's territories
-  const { data: userProfile } = await supabase
-    .from("profiles")
-    .select("territories_covered, work_location")
-    .eq("id", userId)
-    .single();
+  const productIds = Array.from(new Set((orderItems || []).map((i) => i.product_id).filter(Boolean)));
+  let focusedCount = 0;
+  if (productIds.length) {
+    const { count } = await supabase
+      .from("products")
+      .select("id", { count: "exact", head: true })
+      .in("id", productIds)
+      .eq("is_focused", true);
+    focusedCount = count ?? 0;
+  }
 
-  const userTerritories = userProfile?.territories_covered || [];
-  const userLocation = userProfile?.work_location;
+  // Consecutive-order count for this retailer (maintained by updateRetailerSequence)
+  const { data: seq } = await supabase
+    .from("gamification_retailer_sequences")
+    .select("consecutive_orders")
+    .eq("user_id", userId)
+    .eq("retailer_id", retailerId)
+    .maybeSingle();
 
-  // Fetch active games - use date-only comparison for proper date filtering
-  const { data: activeGames } = await supabase
-    .from("gamification_games")
-    .select("*")
-    .eq("is_active", true)
-    .lte("start_date", todayDateOnly)
-    .gte("end_date", todayDateOnly);
+  const totalQuantity = (orderItems || []).reduce((s, i) => s + Number(i.quantity || 0), 0);
+  const reference = orderId ?? stableEventId(userId, retailerId, "order", today(), orderValue);
 
-  if (!activeGames || activeGames.length === 0) return;
+  const facts = {
+    order_value: Number(orderValue || 0),
+    payment_mode: paymentMode ?? null,
+    item_count: productIds.length,
+    total_quantity: totalQuantity,
+    is_first_order: !!isFirstOrder,
+    focused_product_count: focusedCount,
+    has_focused_product: focusedCount > 0,
+    consecutive_orders: Number(seq?.consecutive_orders || 1),
+    retailer_id: retailerId,
+  };
 
-  // Filter games applicable to user's territory
-  const applicableGames = activeGames.filter((game: any) => 
-    game.is_all_territories || 
-    (game.territories && game.territories.some((t: string) => 
-      userTerritories.includes(t) || t === userLocation
-    ))
-  );
+  const base = { referenceType: "order", referenceId: reference, retailerId, userId, context: facts };
 
-  // Fetch actions for applicable games
-  const gameIds = applicableGames.map(g => g.id);
-  const { data: actions } = await supabase
-    .from("gamification_actions")
-    .select("*")
-    .in("game_id", gameIds)
-    .eq("is_enabled", true);
+  await awardGamificationEvent("order_placed", base);
+  await awardGamificationEvent("order_frequency", base);
+  if (focusedCount > 0) {
+    await awardGamificationEvent("focused_product_sales", base);
+    await awardGamificationEvent("new_product_introduction", base);
+  }
+  if (isFirstOrder) {
+    await awardGamificationEvent("first_order_new_retailer", base);
+  }
 
-  if (!actions || actions.length === 0) return;
-
-  for (const action of actions) {
-    const game = applicableGames.find(g => g.id === action.game_id);
-    if (!game) continue;
-
-      let shouldAward = false;
-      let pointsToAward = action.points;
-      let metadata: any = { order_value: orderValue, retailer_id: retailerId };
-
-      switch (action.action_type) {
-        case "first_order_new_retailer":
-          if (isFirstOrder) {
-            // Check if max activities limit reached
-            if (action.max_awardable_activities) {
-              const { count } = await supabase
-                .from("gamification_points")
-                .select("*", { count: "exact", head: true })
-                .eq("user_id", userId)
-                .eq("action_id", action.id)
-                .eq("game_id", game.id);
-
-              if (count !== null && count < action.max_awardable_activities) {
-                shouldAward = true;
-              }
-            } else {
-              shouldAward = true;
-            }
-          }
-          break;
-
-        case "daily_target":
-          // Get user's assigned target from user_business_plans
-          const dailyTargetType = action.target_type || "quantity";
-          
-          // Calculate FY year (April-March fiscal year)
-          const todayMonth = today.getMonth();
-          const todayYear = today.getFullYear();
-          const fyYearCalc = todayMonth < 3 ? todayYear : todayYear + 1;
-          
-          // Get FY month number (April = 1, March = 12)
-          const FY_MONTH_MAP: Record<number, number> = { 0: 10, 1: 11, 2: 12, 3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 7, 10: 8, 11: 9 };
-          const fyMonthNum = FY_MONTH_MAP[todayMonth];
-          
-          // Fetch user's business plan
-          const { data: userPlanData } = await supabase
-            .from("user_business_plans")
-            .select("id, quantity_target, revenue_target, quantity_unit")
-            .eq("user_id", userId)
-            .eq("year", fyYearCalc)
-            .single();
-          
-          if (!userPlanData) {
-            console.log(`No business plan found for user ${userId} in FY ${fyYearCalc}`);
-            break;
-          }
-          
-          // Fetch monthly target breakdown
-          const { data: monthlyData } = await supabase
-            .from("user_business_plan_months")
-            .select("quantity_target, revenue_target, working_days")
-            .eq("business_plan_id", userPlanData.id)
-            .eq("month_number", fyMonthNum)
-            .single();
-          
-          // Calculate daily target (monthly target / working days)
-          const workingDays = monthlyData?.working_days || 26;
-          let dailyTargetValue = 0;
-          let actualDayValue = 0;
-          
-          if (dailyTargetType === "revenue") {
-            const monthlyRevTarget = monthlyData?.revenue_target || (userPlanData.revenue_target || 0) / 12;
-            dailyTargetValue = monthlyRevTarget / workingDays;
-            
-            // Get today's actual revenue
-            const { data: todayOrdersRev } = await supabase
-              .from("orders")
-              .select("total_amount")
-              .eq("user_id", userId)
-              .gte("created_at", todayStart.toISOString())
-              .lte("created_at", todayEnd.toISOString());
-            
-            actualDayValue = todayOrdersRev?.reduce((sum, o) => sum + (o.total_amount || 0), 0) || 0;
-            metadata.target_type = "revenue";
-            metadata.daily_target = dailyTargetValue;
-            metadata.actual_achieved = actualDayValue;
-          } else if (dailyTargetType === "visits") {
-            // For visits, use a default of 5 visits per day if no specific target
-            // (visits_target doesn't exist in the schema, so we use a sensible default)
-            dailyTargetValue = 5; // Default daily visit target
-            
-            // Get today's actual productive visits
-            const { count: visitCnt } = await supabase
-              .from("visits")
-              .select("*", { count: "exact", head: true })
-              .eq("user_id", userId)
-              .eq("status", "productive")
-              .gte("planned_date", todayDateOnly)
-              .lte("planned_date", todayDateOnly);
-            
-            actualDayValue = visitCnt || 0;
-            metadata.target_type = "visits";
-            metadata.daily_target = dailyTargetValue;
-            metadata.actual_achieved = actualDayValue;
-          } else {
-            // Default: quantity
-            const monthlyQtyTarget = monthlyData?.quantity_target || (userPlanData.quantity_target || 0) / 12;
-            dailyTargetValue = monthlyQtyTarget / workingDays;
-            
-            // Get today's actual quantity from orders
-            const { data: todayOrderItems } = await supabase
-              .from("orders")
-              .select("order_items!order_items_order_id_fkey(quantity, unit)")
-              .eq("user_id", userId)
-              .gte("created_at", todayStart.toISOString())
-              .lte("created_at", todayEnd.toISOString());
-            
-            // Sum quantities and convert to KG
-            const totalQtyGrams = todayOrderItems?.reduce((sum, order) => {
-              const orderQty = (order.order_items as any[])?.reduce(
-                (itemSum, item) => {
-                  const qty = Number(item.quantity) || 0;
-                  const itemUnit = (item.unit || '').toLowerCase();
-                  if (itemUnit === 'kg' || itemUnit === 'kgs') {
-                    return itemSum + (qty * 1000);
-                  }
-                  return itemSum + qty;
-                }, 0
-              ) || 0;
-              return sum + orderQty;
-            }, 0) || 0;
-            
-            actualDayValue = totalQtyGrams / 1000; // Convert to KG
-            metadata.target_type = "quantity";
-            metadata.daily_target = dailyTargetValue;
-            metadata.actual_achieved = actualDayValue;
-          }
-          
-          // Check if user met the daily target
-          if (dailyTargetValue > 0 && actualDayValue >= dailyTargetValue) {
-            // Check if already awarded today
-            const { count: alreadyAwardedToday } = await supabase
-              .from("gamification_points")
-              .select("*", { count: "exact", head: true })
-              .eq("user_id", userId)
-              .eq("action_id", action.id)
-              .eq("game_id", game.id)
-              .gte("earned_at", todayStart.toISOString())
-              .lte("earned_at", todayEnd.toISOString());
-            
-            if (alreadyAwardedToday === 0) {
-              shouldAward = true;
-              metadata.percentage_achieved = Math.round((actualDayValue / dailyTargetValue) * 100);
-            }
-          }
-          break;
-
-        case "focused_product_sales":
-          // Check if order contains focused products
-          const focusedProducts = action.focused_products || [];
-          const hasFocusedProduct = orderItems.some(item => 
-            focusedProducts.includes(item.product_id)
-          );
-
-          if (hasFocusedProduct && action.max_daily_awards) {
-            // Check daily limit
-            const { count } = await supabase
-              .from("gamification_points")
-              .select("*", { count: "exact", head: true })
-              .eq("user_id", userId)
-              .eq("action_id", action.id)
-              .eq("game_id", game.id)
-              .gte("earned_at", todayStart.toISOString())
-              .lte("earned_at", todayEnd.toISOString());
-
-            if (count !== null && count < action.max_daily_awards) {
-              shouldAward = true;
-              metadata.focused_products = orderItems
-                .filter(i => focusedProducts.includes(i.product_id))
-                .map(i => i.product_id);
-            }
-          } else if (hasFocusedProduct) {
-            shouldAward = true;
-          }
-          break;
-
-        case "productive_visit":
-          // Award points for productive visit (visit with order)
-          if (action.max_daily_awards) {
-            const { count } = await supabase
-              .from("gamification_points")
-              .select("*", { count: "exact", head: true })
-              .eq("user_id", userId)
-              .eq("action_id", action.id)
-              .eq("game_id", game.id)
-              .gte("earned_at", todayStart.toISOString())
-              .lte("earned_at", todayEnd.toISOString());
-
-            if (count !== null && count < action.max_daily_awards) {
-              shouldAward = true;
-            }
-          } else {
-            shouldAward = true;
-          }
-          break;
-
-        case "consecutive_orders":
-          // Check sequence tracking
-          const { data: sequence } = await supabase
-            .from("gamification_retailer_sequences")
-            .select("consecutive_orders")
-            .eq("user_id", userId)
-            .eq("retailer_id", retailerId)
-            .single();
-
-          const consecutiveCount = (sequence?.consecutive_orders || 0) + 1;
-          const requiredCount = action.consecutive_orders_required || 3;
-
-          if (consecutiveCount >= requiredCount) {
-            shouldAward = true;
-            metadata.consecutive_count = consecutiveCount;
-          }
-          break;
-
-        case "monthly_growth":
-          // Calculate month-over-month growth
-          const growthMonthStart = startOfMonth(today);
-          const { data: growthMonthOrders } = await supabase
-            .from("orders")
-            .select("total_amount")
-            .eq("user_id", userId)
-            .gte("created_at", growthMonthStart.toISOString());
-
-          const growthMonthTotal = growthMonthOrders?.reduce((sum, o) => sum + (o.total_amount || 0), 0) || 0;
-
-          // Compare with previous month (simplified - would need proper implementation)
-          const minGrowth = action.min_growth_percentage || 10;
-          // For now, award if total > 0 (needs proper previous month comparison)
-          if (growthMonthTotal > 0) {
-            const { count } = await supabase
-              .from("gamification_points")
-              .select("*", { count: "exact", head: true })
-              .eq("user_id", userId)
-              .eq("action_id", action.id)
-              .eq("game_id", game.id)
-              .gte("earned_at", growthMonthStart.toISOString());
-
-            if (count === 0) {
-              shouldAward = true;
-              metadata.current_month_total = growthMonthTotal;
-            }
-          }
-          break;
-      }
-
-    // Award points if conditions met
-    if (shouldAward) {
-      const { error } = await supabase.from("gamification_points").insert({
-        user_id: userId,
-        game_id: game.id,
-        action_id: action.id,
-        points: pointsToAward,
-        reference_type: "order",
-        reference_id: retailerId,
-        metadata,
-      });
-
-      if (!error) {
-        console.log(`Awarded ${pointsToAward} points for ${action.action_name}`);
-        dispatchPointsEarnedEvent();
-      }
-    }
+  // Order-milestone ladders are tiered, and gam_award_event skips tiered
+  // activities by design, so they have their own awarder. It is called on
+  // EVERY order — each rung decides for itself which order it judges — and it
+  // derives the order's position server-side rather than trusting a fact sent
+  // from here.
+  if (orderId) {
+    const { error } = await supabase.rpc("gam_award_order_milestones" as any, {
+      p_user: userId,
+      p_retailer: retailerId,
+      p_order_id: orderId,
+    });
+    if (error) console.warn("[gamification] order milestones:", error.message);
   }
 }
 
+/** Keeps the consecutive-order counter up to date (data only, no award logic). */
 export async function updateRetailerSequence(userId: string, retailerId: string) {
-  const today = new Date().toISOString().split('T')[0];
-  
+  const todayStr = today();
+
   const { data: existing } = await supabase
     .from("gamification_retailer_sequences")
     .select("*")
     .eq("user_id", userId)
     .eq("retailer_id", retailerId)
-    .single();
+    .maybeSingle();
 
   if (existing) {
-    const lastOrderDate = existing.last_order_date ? existing.last_order_date.split('T')[0] : null;
+    const lastOrderDate = existing.last_order_date ? existing.last_order_date.split("T")[0] : null;
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().split('T')[0];
+    const yesterdayStr = yesterday.toISOString().split("T")[0];
 
     let newCount = 1;
     if (lastOrderDate === yesterdayStr) {
-      // Consecutive day
       newCount = (existing.consecutive_orders || 0) + 1;
-    } else if (lastOrderDate === today) {
-      // Already ordered today
+    } else if (lastOrderDate === todayStr) {
       newCount = existing.consecutive_orders || 1;
     }
 
@@ -388,499 +141,132 @@ export async function updateRetailerSequence(userId: string, retailerId: string)
 }
 
 export async function awardPointsForVisitCompletion(context: VisitContext) {
-  const { userId, retailerId, hasOrder } = context;
-  const today = new Date();
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
-  const todayDateOnly = today.toISOString().split('T')[0]; // YYYY-MM-DD format
-
-  // Fetch user's territories
-  const { data: userProfile } = await supabase
-    .from("profiles")
-    .select("territories_covered, work_location")
-    .eq("id", userId)
-    .single();
-
-  const userTerritories = userProfile?.territories_covered || [];
-  const userLocation = userProfile?.work_location;
-
-  // Fetch active games - use date-only comparison for proper date filtering
-  const { data: activeGames } = await supabase
-    .from("gamification_games")
-    .select("*")
-    .eq("is_active", true)
-    .lte("start_date", todayDateOnly)
-    .gte("end_date", todayDateOnly);
-
-  if (!activeGames || activeGames.length === 0) return;
-
-  // Filter games applicable to user's territory
-  const applicableGames = activeGames.filter((game: any) => 
-    game.is_all_territories || 
-    (game.territories && game.territories.some((t: string) => 
-      userTerritories.includes(t) || t === userLocation
-    ))
-  );
-
-  // Fetch actions for applicable games
-  const gameIds = applicableGames.map(g => g.id);
-  const { data: actions } = await supabase
-    .from("gamification_actions")
-    .select("*")
-    .in("game_id", gameIds)
-    .eq("is_enabled", true)
-    .eq("action_type", "productive_visit");
-
-  if (!actions || actions.length === 0) return;
-
-  for (const action of actions) {
-    const game = applicableGames.find(g => g.id === action.game_id);
-    if (!game) continue;
-
-    // Award points for productive visit (only if has order)
-    if (hasOrder && action.max_daily_awards) {
-      const { count } = await supabase
-        .from("gamification_points")
-        .select("*", { count: "exact", head: true })
-        .eq("user_id", userId)
-        .eq("action_id", action.id)
-        .eq("game_id", game.id)
-        .gte("earned_at", todayStart.toISOString())
-        .lte("earned_at", todayEnd.toISOString());
-
-      if (count !== null && count < action.max_daily_awards) {
-        await supabase.from("gamification_points").insert({
-          user_id: userId,
-          game_id: game.id,
-          action_id: action.id,
-          points: action.points,
-          reference_type: "visit",
-          reference_id: retailerId,
-          metadata: { retailer_id: retailerId, has_order: hasOrder },
-        });
-        console.log(`Awarded ${action.points} points for productive visit`);
-        dispatchPointsEarnedEvent();
-      }
-    } else if (hasOrder) {
-      await supabase.from("gamification_points").insert({
-        user_id: userId,
-        game_id: game.id,
-        action_id: action.id,
-        points: action.points,
-        reference_type: "visit",
-        reference_id: retailerId,
-        metadata: { retailer_id: retailerId, has_order: hasOrder },
-      });
-      console.log(`Awarded ${action.points} points for productive visit`);
-      dispatchPointsEarnedEvent();
-    }
-  }
+  const { userId, retailerId, hasOrder, visitId } = context;
+  if (!userId || !retailerId) return;
+  await awardGamificationEvent("productive_visit", {
+    referenceType: "visit",
+    referenceId: visitId ?? stableEventId(userId, retailerId, "visit", today()),
+    retailerId,
+    userId,
+    context: { has_order: !!hasOrder, retailer_id: retailerId },
+  });
 }
 
 export async function awardPointsForCompetitionData(userId: string, retailerId: string) {
-  const today = new Date();
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
-  const todayDateOnly = today.toISOString().split('T')[0]; // YYYY-MM-DD format
-
-  // Fetch user's territories
-  const { data: userProfile } = await supabase
-    .from("profiles")
-    .select("territories_covered, work_location")
-    .eq("id", userId)
-    .single();
-
-  const userTerritories = userProfile?.territories_covered || [];
-  const userLocation = userProfile?.work_location;
-
-  // Fetch active games - use date-only comparison for proper date filtering
-  const { data: activeGames } = await supabase
-    .from("gamification_games")
-    .select("*")
-    .eq("is_active", true)
-    .lte("start_date", todayDateOnly)
-    .gte("end_date", todayDateOnly);
-
-  if (!activeGames || activeGames.length === 0) {
-    console.log('No active games found for competition data points');
-    return;
-  }
-
-  // Filter games applicable to user's territory
-  const applicableGames = activeGames.filter((game: any) => 
-    game.is_all_territories || 
-    (game.territories && game.territories.some((t: string) => 
-      userTerritories.includes(t) || t === userLocation
-    ))
-  );
-
-  if (applicableGames.length === 0) {
-    console.log('No applicable games for user territory for competition data');
-    return;
-  }
-
-  // Fetch actions for applicable games - check for both 'competition_data' and 'competition_insight' action types
-  const gameIds = applicableGames.map(g => g.id);
-  const { data: actions } = await supabase
-    .from("gamification_actions")
-    .select("*")
-    .in("game_id", gameIds)
-    .eq("is_enabled", true)
-    .in("action_type", ["competition_data", "competition_insight"]);
-
-  if (!actions || actions.length === 0) {
-    console.log('No competition_data/competition_insight actions found');
-    return;
-  }
-
-  for (const action of actions) {
-    const game = applicableGames.find(g => g.id === action.game_id);
-    if (!game) continue;
-
-    // Check if already awarded today for this retailer
-    const { count } = await supabase
-      .from("gamification_points")
-      .select("*", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .eq("action_id", action.id)
-      .eq("game_id", game.id)
-      .eq("reference_id", retailerId)
-      .gte("earned_at", todayStart.toISOString())
-      .lte("earned_at", todayEnd.toISOString());
-
-    if (count === 0) {
-      const { error } = await supabase.from("gamification_points").insert({
-        user_id: userId,
-        game_id: game.id,
-        action_id: action.id,
-        points: action.points,
-        reference_type: "competition",
-        reference_id: retailerId,
-        metadata: { retailer_id: retailerId },
-      });
-      
-      if (!error) {
-        console.log(`Awarded ${action.points} points for competition data capture`);
-        dispatchPointsEarnedEvent();
-      } else {
-        console.error('Error awarding competition data points:', error);
-      }
-    } else {
-      console.log('Competition data points already awarded today for this retailer');
-    }
-  }
+  await awardGamificationEvent("competition_insight", {
+    referenceType: "competition_data",
+    referenceId: stableEventId(userId, retailerId, "competition_insight", today()),
+    retailerId,
+    userId,
+    context: { retailer_id: retailerId },
+  });
 }
 
 export async function awardPointsForRetailerFeedback(userId: string, retailerId: string) {
-  const today = new Date();
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
-  const todayDateOnly = today.toISOString().split('T')[0]; // YYYY-MM-DD format
-
-  // Fetch user's territories
-  const { data: userProfile } = await supabase
-    .from("profiles")
-    .select("territories_covered, work_location")
-    .eq("id", userId)
-    .single();
-
-  const userTerritories = userProfile?.territories_covered || [];
-  const userLocation = userProfile?.work_location;
-
-  // Fetch active games - use date-only comparison for proper date filtering
-  const { data: activeGames } = await supabase
-    .from("gamification_games")
-    .select("*")
-    .eq("is_active", true)
-    .lte("start_date", todayDateOnly)
-    .gte("end_date", todayDateOnly);
-
-  if (!activeGames || activeGames.length === 0) {
-    console.log('No active games found for retailer feedback points');
-    return;
-  }
-
-  // Filter games applicable to user's territory
-  const applicableGames = activeGames.filter((game: any) => 
-    game.is_all_territories || 
-    (game.territories && game.territories.some((t: string) => 
-      userTerritories.includes(t) || t === userLocation
-    ))
-  );
-
-  if (applicableGames.length === 0) {
-    console.log('No applicable games for user territory for retailer feedback');
-    return;
-  }
-
-  // Fetch actions for applicable games
-  const gameIds = applicableGames.map(g => g.id);
-  const { data: actions } = await supabase
-    .from("gamification_actions")
-    .select("*")
-    .in("game_id", gameIds)
-    .eq("is_enabled", true)
-    .eq("action_type", "retailer_feedback");
-
-  if (!actions || actions.length === 0) {
-    console.log('No retailer_feedback actions found');
-    return;
-  }
-
-  for (const action of actions) {
-    const game = applicableGames.find(g => g.id === action.game_id);
-    if (!game) continue;
-
-    // Check if already awarded today for this retailer
-    const { count } = await supabase
-      .from("gamification_points")
-      .select("*", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .eq("action_id", action.id)
-      .eq("game_id", game.id)
-      .eq("reference_id", retailerId)
-      .gte("earned_at", todayStart.toISOString())
-      .lte("earned_at", todayEnd.toISOString());
-
-    if (count === 0) {
-      const { error } = await supabase.from("gamification_points").insert({
-        user_id: userId,
-        game_id: game.id,
-        action_id: action.id,
-        points: action.points,
-        reference_type: "feedback",
-        reference_id: retailerId,
-        metadata: { retailer_id: retailerId },
-      });
-      
-      if (!error) {
-        console.log(`Awarded ${action.points} points for retailer feedback`);
-        dispatchPointsEarnedEvent();
-      } else {
-        console.error('Error awarding retailer feedback points:', error);
-      }
-    } else {
-      console.log('Retailer feedback points already awarded today for this retailer');
-    }
-  }
+  await awardGamificationEvent("retailer_feedback", {
+    referenceType: "retailer_feedback",
+    referenceId: stableEventId(userId, retailerId, "retailer_feedback", today()),
+    retailerId,
+    userId,
+    context: { retailer_id: retailerId },
+  });
 }
 
 export async function awardPointsForBrandingRequest(userId: string, retailerId: string) {
-  const today = new Date();
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
-  const todayDateOnly = today.toISOString().split('T')[0]; // YYYY-MM-DD format
-
-  // Fetch user's territories
-  const { data: userProfile } = await supabase
-    .from("profiles")
-    .select("territories_covered, work_location")
-    .eq("id", userId)
-    .single();
-
-  const userTerritories = userProfile?.territories_covered || [];
-  const userLocation = userProfile?.work_location;
-
-  // Fetch active games - use date-only comparison for proper date filtering
-  const { data: activeGames } = await supabase
-    .from("gamification_games")
-    .select("*")
-    .eq("is_active", true)
-    .lte("start_date", todayDateOnly)
-    .gte("end_date", todayDateOnly);
-
-  if (!activeGames || activeGames.length === 0) {
-    console.log('No active games found for branding request points');
-    return;
-  }
-
-  // Filter games applicable to user's territory
-  const applicableGames = activeGames.filter((game: any) => 
-    game.is_all_territories || 
-    (game.territories && game.territories.some((t: string) => 
-      userTerritories.includes(t) || t === userLocation
-    ))
-  );
-
-  if (applicableGames.length === 0) {
-    console.log('No applicable games for user territory for branding request');
-    return;
-  }
-
-  // Fetch actions for applicable games
-  const gameIds = applicableGames.map(g => g.id);
-  const { data: actions } = await supabase
-    .from("gamification_actions")
-    .select("*")
-    .in("game_id", gameIds)
-    .eq("is_enabled", true)
-    .eq("action_type", "branding_request");
-
-  if (!actions || actions.length === 0) {
-    console.log('No branding_request actions found');
-    return;
-  }
-
-  for (const action of actions) {
-    const game = applicableGames.find(g => g.id === action.game_id);
-    if (!game) continue;
-
-    // Check if already awarded today for this retailer
-    const { count } = await supabase
-      .from("gamification_points")
-      .select("*", { count: "exact", head: true })
-      .eq("user_id", userId)
-      .eq("action_id", action.id)
-      .eq("game_id", game.id)
-      .eq("reference_id", retailerId)
-      .gte("earned_at", todayStart.toISOString())
-      .lte("earned_at", todayEnd.toISOString());
-
-    if (count === 0) {
-      const { error } = await supabase.from("gamification_points").insert({
-        user_id: userId,
-        game_id: game.id,
-        action_id: action.id,
-        points: action.points,
-        reference_type: "branding",
-        reference_id: retailerId,
-        metadata: { retailer_id: retailerId },
-      });
-      
-      if (!error) {
-        console.log(`Awarded ${action.points} points for branding request`);
-        dispatchPointsEarnedEvent();
-      } else {
-        console.error('Error awarding branding request points:', error);
-      }
-    } else {
-      console.log('Branding request points already awarded today for this retailer');
-    }
-  }
+  await awardGamificationEvent("branding_request", {
+    referenceType: "branding_request",
+    referenceId: stableEventId(userId, retailerId, "branding_request", today()),
+    retailerId,
+    userId,
+    context: { retailer_id: retailerId },
+  });
 }
 
 /**
- * Award points for reaching total visits threshold in a day
- * Counts both productive AND unproductive visits
- * Awards once per day when threshold (default 50) is reached
+ * Daily visit-count milestone. The threshold itself is a condition on the
+ * activity (e.g. visit_count >= 20) — we only report the count.
  */
 export async function awardPointsForTotalVisits(userId: string, visitDate: string) {
-  const today = new Date(visitDate);
-  const todayStart = startOfDay(today);
-  const todayEnd = endOfDay(today);
-  const todayDateOnly = visitDate;
-
-  // Count completed visits for the day (both productive and unproductive)
+  if (!userId || !visitDate) return;
   const { count: completedVisits } = await supabase
     .from("visits")
     .select("*", { count: "exact", head: true })
     .eq("user_id", userId)
-    .eq("planned_date", todayDateOnly)
+    .eq("planned_date", visitDate)
     .in("status", ["productive", "unproductive"]);
 
-  if (!completedVisits) {
-    console.log('[awardPointsForTotalVisits] No completed visits found');
-    return;
-  }
+  if (!completedVisits) return;
 
-  console.log(`[awardPointsForTotalVisits] User has ${completedVisits} completed visits on ${todayDateOnly}`);
+  const { count: productiveVisits } = await supabase
+    .from("visits")
+    .select("*", { count: "exact", head: true })
+    .eq("user_id", userId)
+    .eq("planned_date", visitDate)
+    .eq("status", "productive");
 
-  // Fetch user's territories
-  const { data: userProfile } = await supabase
-    .from("profiles")
-    .select("territories_covered, work_location")
-    .eq("id", userId)
-    .single();
-
-  const userTerritories = userProfile?.territories_covered || [];
-  const userLocation = userProfile?.work_location;
-
-  // Fetch active games - use date-only comparison for proper date filtering
-  const { data: activeGames } = await supabase
-    .from("gamification_games")
-    .select("*")
-    .eq("is_active", true)
-    .lte("start_date", todayDateOnly)
-    .gte("end_date", todayDateOnly);
-
-  if (!activeGames || activeGames.length === 0) {
-    console.log('[awardPointsForTotalVisits] No active games found for this date');
-    return;
-  }
-
-  // Filter games applicable to user's territory
-  const applicableGames = activeGames.filter((game: any) => 
-    game.is_all_territories || 
-    (game.territories && game.territories.some((t: string) => 
-      userTerritories.includes(t) || t === userLocation
-    ))
-  );
-
-  if (applicableGames.length === 0) {
-    console.log('[awardPointsForTotalVisits] No applicable games for user territory');
-    return;
-  }
-
-  // Fetch total_visits actions
-  const gameIds = applicableGames.map(g => g.id);
-  const { data: actions } = await supabase
-    .from("gamification_actions")
-    .select("*")
-    .in("game_id", gameIds)
-    .eq("is_enabled", true)
-    .eq("action_type", "total_visits");
-
-  if (!actions || actions.length === 0) {
-    console.log('[awardPointsForTotalVisits] No total_visits actions configured');
-    return;
-  }
-
-  for (const action of actions) {
-    const game = applicableGames.find(g => g.id === action.game_id);
-    if (!game) continue;
-
-    // Get threshold from metadata (default: 50)
-    const metadata = action.metadata as { daily_visit_target?: number } | null;
-    const threshold = metadata?.daily_visit_target || 50;
-
-    console.log(`[awardPointsForTotalVisits] Checking threshold: ${completedVisits} >= ${threshold}`);
-
-    // Check if threshold met
-    if (completedVisits >= threshold) {
-      // Check if already awarded today for this action
-      const { count: alreadyAwarded } = await supabase
-        .from("gamification_points")
-        .select("*", { count: "exact", head: true })
-        .eq("user_id", userId)
-        .eq("action_id", action.id)
-        .eq("game_id", game.id)
-        .gte("earned_at", todayStart.toISOString())
-        .lte("earned_at", todayEnd.toISOString());
-
-      if (alreadyAwarded === 0) {
-        const { error } = await supabase.from("gamification_points").insert({
-          user_id: userId,
-          game_id: game.id,
-          action_id: action.id,
-          points: action.points,
-          reference_type: "total_visits",
-          reference_id: todayDateOnly,
-          metadata: { 
-            completed_visits: completedVisits,
-            threshold: threshold,
-            visit_date: todayDateOnly
-          },
-        });
-
-        if (!error) {
-          console.log(`✅ Awarded ${action.points} points for total visits (${completedVisits}/${threshold})`);
-          dispatchPointsEarnedEvent();
-        } else {
-          console.error('[awardPointsForTotalVisits] Error awarding points:', error);
-        }
-      } else {
-        console.log('[awardPointsForTotalVisits] Points already awarded today for this action');
-      }
-    }
-  }
+  await awardGamificationEvent("total_visits", {
+    referenceType: "visit_day",
+    referenceId: stableEventId(userId, "total_visits", visitDate),
+    userId,
+    context: {
+      visit_count: Number(completedVisits || 0),
+      productive_visit_count: Number(productiveVisits || 0),
+      visit_date: visitDate,
+    },
+  });
 }
+
+/** Approved (non-LOP-agnostic) leave days taken by a user in a given month. */
+async function getLeaveDaysThisMonth(userId: string, ref: Date): Promise<number> {
+  const start = new Date(ref.getFullYear(), ref.getMonth(), 1);
+  const end = new Date(ref.getFullYear(), ref.getMonth() + 1, 0);
+  const iso = (d: Date) => d.toISOString().split("T")[0];
+
+  const { data, error } = await supabase
+    .from("leave_applications")
+    .select("days_requested, start_date, end_date, status")
+    .eq("user_id", userId)
+    .in("status", ["approved", "pending"])
+    .lte("start_date", iso(end))
+    .gte("end_date", iso(start));
+
+  if (error || !data) return 0;
+  return data.reduce((sum, row: any) => sum + Number(row.days_requested || 1), 0);
+}
+
+/** Attendance check-in event (trigger + thresholds configured in admin). */
+export async function awardPointsForAttendance(params: {
+  userId: string;
+  attendanceId?: string | null;
+  checkInTime?: string | Date | null;
+  streakDays?: number | null;
+}) {
+  const { userId, attendanceId, checkInTime, streakDays } = params;
+  if (!userId) return;
+  const d = checkInTime ? new Date(checkInTime) : new Date();
+  const monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+  const leaveDays = await getLeaveDaysThisMonth(userId, d);
+
+  const facts = {
+    check_in_hour: d.getHours() + d.getMinutes() / 60,
+    streak_days: streakDays ?? null,
+    leave_days_this_month: leaveDays,
+    no_leave_this_month: leaveDays === 0,
+    is_month_end: d.getDate() === monthEnd.getDate(),
+    month: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
+  };
+  const ref = attendanceId ?? stableEventId(userId, "attendance", today());
+  await awardGamificationEvent("attendance_on_time", {
+    referenceType: "attendance",
+    referenceId: ref,
+    userId,
+    context: facts,
+  });
+  await awardGamificationEvent("attendance_streak", {
+    referenceType: "attendance",
+    referenceId: stableEventId(userId, "attendance_streak", today()),
+    userId,
+    context: facts,
+  });
+}
+

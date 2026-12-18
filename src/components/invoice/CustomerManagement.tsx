@@ -1,7 +1,10 @@
 import { useState, useEffect } from "react";
+import { StateSelect } from "@/components/common/StateSelect";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import * as z from "zod/v3";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -29,7 +32,7 @@ export default function CustomerManagement() {
   const [loading, setLoading] = useState(false);
 
   const form = useForm<z.infer<typeof customerSchema>>({
-    resolver: zodResolver(customerSchema),
+    resolver: zodResolver(customerSchema as any),
   });
 
   useEffect(() => {
@@ -220,7 +223,11 @@ export default function CustomerManagement() {
                         <FormItem>
                           <FormLabel>State</FormLabel>
                           <FormControl>
-                            <Input placeholder="Gujarat" {...field} />
+                            <StateSelect
+                              value={field.value}
+                              onChange={field.onChange}
+                              gstin={form.watch("gstin")}
+                            />
                           </FormControl>
                           <FormMessage />
                         </FormItem>

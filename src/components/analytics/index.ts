@@ -9,8 +9,10 @@ export { LeaderboardCard } from './LeaderboardCard';
 export { BusinessSummaryCard } from './BusinessSummaryCard';
 export { 
   BeatDetailsDialog, 
-  RetailerDetailsDialog, 
-  OrderDetailsDialog, 
+  RetailerDetailsDialog,
+  NewRetailersDialog,
+  MetricDrilldownDialog,
+  OrderDetailsDialog,
   ProductBreakdownDialog, 
   PendingPaymentsDialog 
 } from './AnalyticsDetailDialogs';

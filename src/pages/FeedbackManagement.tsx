@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, MessageSquare, Trophy, Image, Users, Calendar, Filter, RefreshCw, Eye, Settings, BarChart3 } from "lucide-react";
+import { MessageSquare, Trophy, Image, Users, Calendar, Filter, RefreshCw, Eye, Settings, BarChart3, Inbox, Activity } from "lucide-react";
+import { Layout } from "@/components/Layout";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { useAdminAccess } from "@/hooks/useAdminAccess";
@@ -21,6 +22,10 @@ import FeedbackQuestionConfig from "@/components/admin/FeedbackQuestionConfig";
 import FeedbackPolicyConfig from "@/components/admin/FeedbackPolicyConfig";
 
 type DetailModalType = 'retailer' | 'branding' | 'competition' | 'jointsales' | null;
+
+/** `product_feedback` is a database value, not something to show a person. */
+const humanLabel = (v?: string | null) =>
+  v ? v.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase()) : "—";
 
 export default function FeedbackManagement() {
   const navigate = useNavigate();
@@ -307,37 +312,51 @@ export default function FeedbackManagement() {
 
   const getStatusBadge = (status: string) => {
     const colors: Record<string, string> = {
-      submitted: "bg-blue-500 text-white",
-      approved: "bg-green-500 text-white",
-      rejected: "bg-red-500 text-white",
-      in_progress: "bg-yellow-500 text-white",
-      completed: "bg-green-600 text-white"
+      submitted: "border-primary/20 bg-primary/10 text-primary",
+      approved: "border-success/20 bg-success/10 text-success",
+      rejected: "border-destructive/20 bg-destructive/10 text-destructive",
+      in_progress: "border-warning/30 bg-warning/15 text-warning-foreground",
+      completed: "border-success/20 bg-success/10 text-success"
     };
-    return colors[status] || "bg-gray-500 text-white";
+    return colors[status] || "border-border bg-muted text-muted-foreground";
   };
 
   const getScoreColor = (score: number | null) => {
     if (score === null) return "text-muted-foreground";
-    if (score >= 4) return "text-green-600";
-    if (score >= 3) return "text-yellow-600";
-    return "text-red-600";
+    if (score >= 4) return "text-success";
+    if (score >= 3) return "text-warning-foreground";
+    return "text-destructive";
   };
 
+  const totalRecords = retailerFeedback.length + competitionData.length + brandingRequests.length + jointSalesFeedback.length;
+
+  const feedbackCategories = [
+    { value: "retailer", label: "Retailer", count: retailerFeedback.length, icon: MessageSquare },
+    { value: "competition", label: "Competition", count: competitionData.length, icon: Trophy },
+    { value: "branding", label: "Branding", count: brandingRequests.length, icon: Image },
+    { value: "jointsales", label: "Joint Sales", count: jointSalesFeedback.length, icon: Users },
+  ];
+
   return (
-    <div className="min-h-screen bg-background p-6">
-      <div className="w-full space-y-6">
+    <Layout>
+      <div className="p-4 sm:p-6 lg:p-8">
+      <div className="mx-auto w-full max-w-[1500px] space-y-6">
         {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-col gap-4 border-b border-border/70 pb-6 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+              <MessageSquare className="h-5 w-5" />
+            </div>
             <div>
-              <h1 className="text-3xl font-bold">Feedback Management</h1>
-              <p className="text-muted-foreground">View and manage all feedback from field teams</p>
+              <h1 className="text-2xl font-semibold sm:text-3xl">Feedback Management</h1>
+              <p className="mt-1 text-sm text-muted-foreground">Review field feedback and control how teams collect it.</p>
             </div>
           </div>
           <Button 
             variant="outline" 
             onClick={fetchAllFeedback}
             disabled={loading}
+            className="self-start sm:self-auto"
           >
             <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -346,12 +365,12 @@ export default function FeedbackManagement() {
 
         {/* Top-level Tabs: Overview | Configuration */}
         <Tabs value={topTab} onValueChange={setTopTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-2 max-w-md">
-            <TabsTrigger value="overview" className="flex items-center gap-2">
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-lg border bg-muted/50 p-1 sm:w-fit sm:min-w-[430px]">
+            <TabsTrigger value="overview" className="flex min-h-10 items-center gap-2 px-4">
               <BarChart3 className="h-4 w-4" />
               Overview
             </TabsTrigger>
-            <TabsTrigger value="configuration" className="flex items-center gap-2">
+            <TabsTrigger value="configuration" className="flex min-h-10 items-center gap-2 px-4">
               <Settings className="h-4 w-4" />
               Feedback Configuration
             </TabsTrigger>
@@ -359,15 +378,36 @@ export default function FeedbackManagement() {
 
           <TabsContent value="overview">
         {/* Date Filter */}
-        <Card className="p-4 mb-6">
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-muted-foreground" />
-              <span className="text-sm font-medium">Filter by Date:</span>
+        <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="rounded-lg border bg-card p-4 shadow-sm sm:col-span-2 lg:col-span-1">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-medium text-muted-foreground">Total records</p>
+                <p className="mt-1 text-2xl font-semibold tabular-nums">{totalRecords}</p>
+              </div>
+              <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Activity className="h-4 w-4" /></div>
             </div>
-            
+          </div>
+          {feedbackCategories.map(({ value, label, count, icon: Icon }) => (
+            <div key={value} className="rounded-lg border bg-card p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-muted-foreground">{label}</p>
+                  <p className="mt-1 text-2xl font-semibold tabular-nums">{count}</p>
+                </div>
+                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-secondary-foreground"><Icon className="h-4 w-4" /></div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mb-6 flex flex-wrap items-center gap-3 rounded-lg border bg-card px-4 py-3 shadow-sm">
+            <div className="flex items-center gap-2 pr-1">
+              <Filter className="h-4 w-4 text-muted-foreground" />
+              <span className="text-sm font-medium">Date range</span>
+            </div>
             <Select value={dateRange} onValueChange={handleDateRangeChange}>
-              <SelectTrigger className="w-[150px]">
+              <SelectTrigger className="w-[160px] bg-background">
                 <SelectValue placeholder="Select range" />
               </SelectTrigger>
               <SelectContent>
@@ -415,41 +455,30 @@ export default function FeedbackManagement() {
                 </Popover>
               </div>
             )}
-          </div>
-        </Card>
+        </div>
         {/* Tabs */}
         <Tabs defaultValue="retailer" className="space-y-6">
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="retailer" className="flex items-center gap-2">
-              <MessageSquare className="h-4 w-4" />
-              <span className="hidden sm:inline">Retailer</span>
-              <Badge variant="secondary" className="ml-1">{retailerFeedback.length}</Badge>
-            </TabsTrigger>
-            <TabsTrigger value="competition" className="flex items-center gap-2">
-              <Trophy className="h-4 w-4" />
-              <span className="hidden sm:inline">Competition</span>
-              <Badge variant="secondary" className="ml-1">{competitionData.length}</Badge>
-            </TabsTrigger>
-            <TabsTrigger value="branding" className="flex items-center gap-2">
-              <Image className="h-4 w-4" />
-              <span className="hidden sm:inline">Branding</span>
-              <Badge variant="secondary" className="ml-1">{brandingRequests.length}</Badge>
-            </TabsTrigger>
-            <TabsTrigger value="jointsales" className="flex items-center gap-2">
-              <Users className="h-4 w-4" />
-              <span className="hidden sm:inline">Joint Sales</span>
-              <Badge variant="secondary" className="ml-1">{jointSalesFeedback.length}</Badge>
-            </TabsTrigger>
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-lg bg-muted/60 p-1 md:grid-cols-4">
+            {feedbackCategories.map(({ value, label, count, icon: Icon }) => (
+              <TabsTrigger key={value} value={value} className="flex min-h-10 items-center gap-2 px-2">
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{label}</span>
+                <span className="ml-auto inline-flex min-w-6 items-center justify-center rounded-full bg-background px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground shadow-sm">{count}</span>
+              </TabsTrigger>
+            ))}
           </TabsList>
 
           {/* Retailer Feedback Tab */}
           <TabsContent value="retailer">
-            <Card className="p-6">
-              <h2 className="text-xl font-semibold mb-4">Retailer Feedback</h2>
+            <Card className="overflow-hidden shadow-sm">
+              <div className="flex items-center justify-between border-b bg-muted/20 px-5 py-4">
+                <div><h2 className="text-base font-semibold">Retailer Feedback</h2><p className="mt-0.5 text-xs text-muted-foreground">Feedback captured during retailer visits</p></div>
+                <span className="text-xs font-medium text-muted-foreground">{retailerFeedback.length} records</span>
+              </div>
               {loading ? (
-                <p className="text-center py-8 text-muted-foreground">Loading...</p>
+                <p className="text-center py-12 text-sm text-muted-foreground">Loading feedback…</p>
               ) : retailerFeedback.length === 0 ? (
-                <p className="text-center py-8 text-muted-foreground">No feedback records found</p>
+                <div className="grid place-items-center px-6 py-14 text-center"><Inbox className="mb-3 h-8 w-8 text-muted-foreground/50" /><p className="text-sm font-medium">No feedback records found</p><p className="mt-1 text-xs text-muted-foreground">Try selecting a wider date range.</p></div>
               ) : (
                 <div className="overflow-x-auto">
                   <Table>
@@ -458,10 +487,10 @@ export default function FeedbackManagement() {
                         <TableHead>Retailer</TableHead>
                         <TableHead>Submitted By</TableHead>
                         <TableHead>Type</TableHead>
-                        <TableHead>Rating</TableHead>
-                        <TableHead>Comments</TableHead>
+                        <TableHead className="text-right">Score</TableHead>
+                        <TableHead>Notes</TableHead>
                         <TableHead>Date</TableHead>
-                        <TableHead>View</TableHead>
+                        <TableHead className="w-10"></TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -478,17 +507,29 @@ export default function FeedbackManagement() {
                             <Badge variant="outline">{feedback.submitted_by}</Badge>
                           </TableCell>
                           <TableCell>
-                            <Badge variant="secondary">{feedback.feedback_type || 'N/A'}</Badge>
+                            <span className="text-[11.5px] text-muted-foreground rounded border px-1.5 py-[2px]">
+                              {humanLabel(feedback.feedback_type)}
+                            </span>
                           </TableCell>
-                          <TableCell>
-                            {feedback.rating ? (
-                              <span className={getScoreColor(feedback.rating)}>
-                                {feedback.rating}/5
+                          {/* retailer feedback stores its value in `score` (out of 10);
+                              `rating` is only set by older rows, so it is the fallback */}
+                          <TableCell className="text-right tabular-nums">
+                            {feedback.score != null ? (
+                              <span className={getScoreColor(Number(feedback.score))}>
+                                {Number(feedback.score)}<span className="text-muted-foreground">/10</span>
                               </span>
-                            ) : 'N/A'}
+                            ) : feedback.rating ? (
+                              <span className={getScoreColor(feedback.rating)}>
+                                {feedback.rating}<span className="text-muted-foreground">/5</span>
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </TableCell>
-                          <TableCell className="max-w-xs truncate">
-                            {feedback.comments || 'No comments'}
+                          <TableCell className="max-w-xs truncate text-muted-foreground">
+                            {feedback.summary_notes || feedback.comments || (
+                              <span className="text-muted-foreground/60">—</span>
+                            )}
                           </TableCell>
                           <TableCell className="whitespace-nowrap">
                             {format(new Date(feedback.created_at), "MMM dd, yyyy")}
@@ -509,12 +550,12 @@ export default function FeedbackManagement() {
 
           {/* Competition Data Tab */}
           <TabsContent value="competition">
-            <Card className="p-6">
-              <h2 className="text-xl font-semibold mb-4">Competition Data</h2>
+            <Card className="overflow-hidden shadow-sm">
+              <div className="flex items-center justify-between border-b bg-muted/20 px-5 py-4"><div><h2 className="text-base font-semibold">Competition Data</h2><p className="mt-0.5 text-xs text-muted-foreground">Market observations reported by field teams</p></div><span className="text-xs font-medium text-muted-foreground">{competitionData.length} records</span></div>
               {loading ? (
-                <p className="text-center py-8 text-muted-foreground">Loading...</p>
+                <p className="text-center py-12 text-sm text-muted-foreground">Loading competition data…</p>
               ) : competitionData.length === 0 ? (
-                <p className="text-center py-8 text-muted-foreground">No competition data found</p>
+                <div className="grid place-items-center px-6 py-14 text-center"><Inbox className="mb-3 h-8 w-8 text-muted-foreground/50" /><p className="text-sm font-medium">No competition data found</p><p className="mt-1 text-xs text-muted-foreground">Try selecting a wider date range.</p></div>
               ) : (
                 <div className="overflow-x-auto">
                   <Table>
@@ -582,12 +623,12 @@ export default function FeedbackManagement() {
 
           {/* Branding Requests Tab */}
           <TabsContent value="branding">
-            <Card className="p-6">
-              <h2 className="text-xl font-semibold mb-4">Branding Requests</h2>
+            <Card className="overflow-hidden shadow-sm">
+              <div className="flex items-center justify-between border-b bg-muted/20 px-5 py-4"><div><h2 className="text-base font-semibold">Branding Requests</h2><p className="mt-0.5 text-xs text-muted-foreground">Retail visibility and asset requests</p></div><span className="text-xs font-medium text-muted-foreground">{brandingRequests.length} records</span></div>
               {loading ? (
-                <p className="text-center py-8 text-muted-foreground">Loading...</p>
+                <p className="text-center py-12 text-sm text-muted-foreground">Loading branding requests…</p>
               ) : brandingRequests.length === 0 ? (
-                <p className="text-center py-8 text-muted-foreground">No branding requests found</p>
+                <div className="grid place-items-center px-6 py-14 text-center"><Inbox className="mb-3 h-8 w-8 text-muted-foreground/50" /><p className="text-sm font-medium">No branding requests found</p><p className="mt-1 text-xs text-muted-foreground">Try selecting a wider date range.</p></div>
               ) : (
                 <div className="overflow-x-auto">
                   <Table>
@@ -645,12 +686,12 @@ export default function FeedbackManagement() {
 
           {/* Joint Sales Feedback Tab */}
           <TabsContent value="jointsales">
-            <Card className="p-6">
-              <h2 className="text-xl font-semibold mb-4">Joint Sales Feedback</h2>
+            <Card className="overflow-hidden shadow-sm">
+              <div className="flex items-center justify-between border-b bg-muted/20 px-5 py-4"><div><h2 className="text-base font-semibold">Joint Sales Feedback</h2><p className="mt-0.5 text-xs text-muted-foreground">Manager and field-team visit observations</p></div><span className="text-xs font-medium text-muted-foreground">{jointSalesFeedback.length} records</span></div>
               {loading ? (
-                <p className="text-center py-8 text-muted-foreground">Loading...</p>
+                <p className="text-center py-12 text-sm text-muted-foreground">Loading joint sales feedback…</p>
               ) : jointSalesFeedback.length === 0 ? (
-                <p className="text-center py-8 text-muted-foreground">No joint sales feedback found</p>
+                <div className="grid place-items-center px-6 py-14 text-center"><Inbox className="mb-3 h-8 w-8 text-muted-foreground/50" /><p className="text-sm font-medium">No joint sales feedback found</p><p className="mt-1 text-xs text-muted-foreground">Try selecting a wider date range.</p></div>
               ) : (
                 <div className="overflow-x-auto">
                   <Table>
@@ -730,7 +771,11 @@ export default function FeedbackManagement() {
 
           {/* Configuration Tab */}
           <TabsContent value="configuration">
-            <div className="space-y-8">
+            <div className="space-y-10 rounded-lg border bg-card p-4 shadow-sm sm:p-6">
+              <div className="flex items-start gap-3 border-b pb-5">
+                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Settings className="h-4 w-4" /></div>
+                <div><h2 className="text-base font-semibold">Feedback Configuration</h2><p className="mt-1 text-sm text-muted-foreground">Manage the questions teams see and the rules that decide when feedback is required.</p></div>
+              </div>
               <FeedbackQuestionConfig />
               <FeedbackPolicyConfig />
             </div>
@@ -760,6 +805,7 @@ export default function FeedbackManagement() {
         onClose={handleCloseDetail}
         data={detailModalType === 'jointsales' ? selectedDetail : null}
       />
-    </div>
+      </div>
+    </Layout>
   );
 }

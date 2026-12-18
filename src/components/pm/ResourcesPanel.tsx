@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -100,7 +101,7 @@ export function ResourcesPanel({ projectId }: Props) {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("id, full_name")
+        .select("id, full_name").match(ACTIVE_PROFILE)
         .not("full_name", "is", null)
         .order("full_name");
       if (error) throw error;

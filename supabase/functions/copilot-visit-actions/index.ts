@@ -1,5 +1,5 @@
 // QuickApp Copilot — Today's visit action plan.
-// Deterministic SQL signals + Together.ai narration. Auth required.
+// Deterministic SQL signals + AI gateway narration. Auth required.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { streamChat, TogetherError, type ChatMessage } from "./services/togetherClient.ts";
 
@@ -32,7 +32,7 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return jsonError(405, "method_not_allowed", "Use POST");
 
   try {
-    const apiKey = Deno.env.get("TOGETHER_API_KEY");
+    const apiKey = Deno.env.get("LOVABLE_API_KEY");
     if (!apiKey) return jsonError(500, "missing_key", "AI provider is not configured");
 
     const authHeader = req.headers.get("Authorization") ?? "";

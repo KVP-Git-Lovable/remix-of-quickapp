@@ -1,9 +1,10 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
-import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { create, getNumericDate } from 'https://deno.land/x/djwt@v3.0.2/mod.ts';
 
-const PROJECT_ID = Deno.env.get('FIREBASE_PROJECT_ID')!;
 const SERVICE_ACCOUNT_RAW = Deno.env.get('FIREBASE_SERVICE_ACCOUNT')!;
+const SERVICE_ACCOUNT = JSON.parse(SERVICE_ACCOUNT_RAW);
+const PROJECT_ID = SERVICE_ACCOUNT.project_id || Deno.env.get('FIREBASE_PROJECT_ID')!;
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -11,7 +12,7 @@ const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 let cachedToken: { token: string; exp: number } | null = null;
 let cachedTriggerSecret: { value: string; exp: number } | null = null;
 
-async function loadTriggerSecret(admin: ReturnType<typeof createClient>): Promise<string | null> {
+async function loadTriggerSecret(admin: SupabaseClient): Promise<string | null> {
   const now = Date.now();
   if (cachedTriggerSecret && cachedTriggerSecret.exp > now) return cachedTriggerSecret.value;
   const { data, error } = await admin
@@ -43,12 +44,11 @@ async function getAccessToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   if (cachedToken && cachedToken.exp - 60 > now) return cachedToken.token;
 
-  const sa = JSON.parse(SERVICE_ACCOUNT_RAW);
-  const key = await importPrivateKey(sa.private_key);
+  const key = await importPrivateKey(SERVICE_ACCOUNT.private_key);
   const jwt = await create(
     { alg: 'RS256', typ: 'JWT' },
     {
-      iss: sa.client_email,
+      iss: SERVICE_ACCOUNT.client_email,
       scope: 'https://www.googleapis.com/auth/firebase.messaging',
       aud: 'https://oauth2.googleapis.com/token',
       iat: getNumericDate(0),
@@ -133,21 +133,27 @@ Deno.serve(async (req) => {
     const errors: string[] = [];
     await Promise.all(
       tokens.map(async (t) => {
-        const message = {
+        // Data-only payload for web so the service worker displays exactly
+        // one notification (a top-level `notification` block would make the
+        // browser auto-display AND the SW's onBackgroundMessage fire -> dup).
+        const isWebToken = (t as any).platform ? String((t as any).platform).toLowerCase() === 'web' : true;
+        const message: any = {
           message: {
             token: t.token,
-            notification: { title, body: messageBody },
-            data: stringData,
+            data: { ...stringData, title, body: messageBody, icon: '/icons/app-icon.png', route },
             android: {
               priority: 'HIGH',
               notification: { channel_id: 'default', click_action: 'FLUTTER_NOTIFICATION_CLICK' },
             },
             webpush: {
-              notification: { title, body: messageBody, icon: '/icons/app-icon.png' },
               fcm_options: { link: route },
             },
           },
         };
+        if (!isWebToken) {
+          // Native platforms still use the notification block for OS display.
+          message.message.notification = { title, body: messageBody };
+        }
         const r = await fetch(url, {
           method: 'POST',
           headers: {
@@ -160,7 +166,12 @@ Deno.serve(async (req) => {
           sent++;
         } else {
           const txt = await r.text();
-          if (r.status === 404 || r.status === 410 || txt.includes('UNREGISTERED')) {
+          if (
+            r.status === 404 ||
+            r.status === 410 ||
+            txt.includes('UNREGISTERED') ||
+            txt.includes('SENDER_ID_MISMATCH')
+          ) {
             stale.push(t.id);
           }
           errors.push(`${r.status}:${txt.slice(0, 200)}`);

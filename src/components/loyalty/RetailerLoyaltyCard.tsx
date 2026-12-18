@@ -7,6 +7,7 @@ import { Star, Gift, TrendingUp, Calendar } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useState } from "react";
+import { RetailerTierBadge } from "./RetailerTierBadge";
 
 interface RetailerLoyaltyCardProps {
   retailerId: string;
@@ -21,6 +22,7 @@ export function RetailerLoyaltyCard({ retailerId, fseUserId }: RetailerLoyaltyCa
   const { data: pointsData, isLoading } = useQuery({
     queryKey: ["retailer-loyalty-points", retailerId],
     queryFn: async () => {
+      // Only the five most recent, for the activity list below.
       const { data: points } = await supabase
         .from("retailer_loyalty_points")
         .select("points, earned_at, retailer_loyalty_actions(action_name)")
@@ -34,7 +36,16 @@ export function RetailerLoyaltyCard({ retailerId, fseUserId }: RetailerLoyaltyCa
         .eq("retailer_id", retailerId)
         .eq("status", "approved");
 
-      const totalEarned = points?.reduce((sum, p) => sum + Number(p.points), 0) || 0;
+      // Totals come from the view, NOT from `points` above — that query is
+      // capped at 5 rows, so summing it reported the last five awards as if
+      // they were the retailer's entire history.
+      const { data: standing } = await supabase
+        .from("v_retailer_loyalty_status")
+        .select("lifetime_points")
+        .eq("retailer_id", retailerId)
+        .maybeSingle();
+
+      const totalEarned = Number(standing?.lifetime_points ?? 0);
       const totalRedeemed = redeemed?.reduce((sum, r) => sum + Number(r.points_redeemed), 0) || 0;
 
       // Get active program for conversion rate
@@ -93,9 +104,15 @@ export function RetailerLoyaltyCard({ retailerId, fseUserId }: RetailerLoyaltyCa
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Gift className="h-5 w-5 text-primary" />
-          Loyalty Points
+        <CardTitle className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <Gift className="h-5 w-5 text-primary" />
+            Loyalty Points
+          </span>
+          {/* Badge sits in the header so the retailer's standing reads before
+              the numbers do. Progress is shown here and nowhere else, to keep
+              one place answering "what gets me to the next tier?". */}
+          <RetailerTierBadge retailerId={retailerId} size="md" showProgress />
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">

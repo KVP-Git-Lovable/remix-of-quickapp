@@ -106,11 +106,11 @@ export function LeaveCoverageTab({ initialDate, initialRepId }: Props = {}) {
   const { data: reps = [] } = useQuery<RepRow[]>({
     queryKey: ["bc-reps", teamScope],
     queryFn: async () => {
-      let q = supabase.from("profiles").select("id, full_name, user_status").order("full_name");
+      let q = supabase.from("profiles").select("id, full_name, user_status, is_active").order("full_name");
       const { data, error } = await q;
       if (error) throw error;
       return ((data || []) as any[])
-        .filter((p) => (p.user_status ?? "active") === "active")
+        .filter((p) => p.is_active !== false && (p.user_status ?? "active") !== "inactive")
         .map((p) => ({ id: p.id, full_name: p.full_name }));
     },
     staleTime: 5 * 60 * 1000,

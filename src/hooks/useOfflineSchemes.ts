@@ -9,6 +9,9 @@ export interface ProductScheme {
   scheme_type: string;
   product_id: string | null;
   variant_id: string | null;
+  // category_wide_discount — restricts the scheme to items in this category.
+  category_id?: string | null;
+  category_name?: string;
   discount_percentage: number | null;
   discount_amount: number | null;
   buy_quantity: number | null;
@@ -16,22 +19,41 @@ export interface ProductScheme {
   free_quantity: number | null;
   free_quantity_unit?: string | null;
   free_product_id: string | null;
+  other_free_product_id?: string | null;
+  free_product_source?: 'catalogue' | 'other' | null;
+  free_product_selection_mode?: 'fixed' | 'user_choice' | null;
+  free_target_product_ids?: string[] | null;
+  free_target_other_product_ids?: string[] | null;
   condition_quantity: number | null;
   condition_unit?: string | null;
   quantity_condition_type: string | null;
   min_order_value: number | null;
+  // tiered_discount — quantity ranges, each with its own discount rate.
+  tier_data?: Array<{ min_qty: number; max_qty: number; discount_percentage: number }> | null;
   start_date: string | null;
   end_date: string | null;
   is_active: boolean | null;
   is_first_order_only: boolean | null;
   product_name?: string;
+  free_variant_id?: string | null;
   free_product_name?: string;
+  other_free_product_name?: string;
   // Manual per-unit discount support
   max_discount_per_unit?: number | null;
   discount_unit?: string | null;
   discount_value_type?: string | null;
+  discount_gst_mode?: 'without_gst' | 'with_gst' | null;
   // Multi-product targeting
   target_product_ids?: string[] | null;
+  // Conflict-resolution support (Scheme Management > Policy Settings)
+  priority?: number | null;
+  exclusion_group?: string | null;
+  applicability_type?: 'global' | 'targeted' | 'hybrid' | null;
+  // Bundle / Combo Discount — every listed product must be present in the
+  // order for the scheme to be eligible.
+  bundle_product_ids?: string[] | null;
+  bundle_discount_amount?: number | null;
+  bundle_discount_percentage?: number | null;
 }
 
 export const useOfflineSchemes = () => {
@@ -60,6 +82,9 @@ export const useOfflineSchemes = () => {
       const { data: schemesData, error } = await supabase
         .from('product_schemes')
         .select('*')
+        // This cache feeds retailer order entry, which is the secondary
+        // level; a primary-only scheme must not reach it.
+        .in('applies_to', ['secondary', 'both'])
         .eq('is_active', true)
         .order('created_at', { ascending: false });
 
@@ -82,6 +107,22 @@ export const useOfflineSchemes = () => {
         .map(s => s.free_product_id)
         .filter(Boolean))] as string[];
 
+      // Free items pinned to a product variant display the variant's name
+      const freeVariantIds = [...new Set(schemesData
+        .map(s => (s as any).free_variant_id)
+        .filter(Boolean))] as string[];
+      let variantsMap: Record<string, string> = {};
+      if (freeVariantIds.length > 0) {
+        const { data: variantRows } = await supabase
+          .from('product_variants')
+          .select('id, variant_name')
+          .in('id', freeVariantIds);
+        variantsMap = (variantRows || []).reduce((acc, v) => {
+          acc[v.id] = v.variant_name;
+          return acc;
+        }, {} as Record<string, string>);
+      }
+
       let productsMap: Record<string, string> = {};
 
       if (productIds.length > 0 || freeProductIds.length > 0) {
@@ -90,18 +131,61 @@ export const useOfflineSchemes = () => {
           .from('products')
           .select('id, name')
           .in('id', allProductIds);
-        
+
         productsMap = (productsData || []).reduce((acc, p) => {
           acc[p.id] = p.name;
           return acc;
         }, {} as Record<string, string>);
       }
 
+      // Category-wide discount schemes reference product_categories, not products.
+      const categoryIds = [...new Set(schemesData
+        .map((s: any) => s.category_id)
+        .filter(Boolean))] as string[];
+
+      let categoriesMap: Record<string, string> = {};
+      if (categoryIds.length > 0) {
+        const { data: categoriesData } = await supabase
+          .from('product_categories')
+          .select('id, name')
+          .in('id', categoryIds);
+
+        categoriesMap = (categoriesData || []).reduce((acc, c) => {
+          acc[c.id] = c.name;
+          return acc;
+        }, {} as Record<string, string>);
+      }
+
+      // "Other" free products aren't in the products table - resolve their names separately.
+      const otherFreeProductIds = [...new Set(schemesData
+        .filter((s: any) => s.free_product_source === 'other')
+        .map((s: any) => s.other_free_product_id)
+        .filter(Boolean))] as string[];
+
+      let otherFreeProductsMap: Record<string, string> = {};
+      if (otherFreeProductIds.length > 0) {
+        const { data: otherFreeProductsData } = await supabase
+          .from('scheme_free_products')
+          .select('id, name')
+          .in('id', otherFreeProductIds);
+
+        otherFreeProductsMap = (otherFreeProductsData || []).reduce((acc, p) => {
+          acc[p.id] = p.name;
+          return acc;
+        }, {} as Record<string, string>);
+      }
+
       // Format schemes with product names - use "Unknown Product" fallback for better offline clarity
-      const formattedSchemes: ProductScheme[] = schemesData.map(scheme => ({
+      const formattedSchemes: ProductScheme[] = schemesData.map((scheme: any) => ({
         ...scheme,
-        product_name: scheme.product_id ? productsMap[scheme.product_id] || 'Unknown Product' : 'All Products',
-        free_product_name: scheme.free_product_id ? productsMap[scheme.free_product_id] || 'Unknown Product' : null,
+        product_name: scheme.product_id
+          ? productsMap[scheme.product_id] || 'Unknown Product'
+          : (scheme.category_id ? undefined : 'All Products'),
+        category_name: scheme.category_id ? categoriesMap[scheme.category_id] || 'Unknown Category' : undefined,
+        free_product_name: (scheme as any).free_variant_id
+          ? variantsMap[(scheme as any).free_variant_id] || productsMap[scheme.free_product_id] || 'Unknown Product'
+          : (scheme.free_product_id ? productsMap[scheme.free_product_id] || 'Unknown Product' : null),
+        other_free_product_name: scheme.other_free_product_id ? otherFreeProductsMap[scheme.other_free_product_id] || 'Unknown Product' : null,
       }));
       
       console.log('[useOfflineSchemes] Formatted schemes with product names:', formattedSchemes.length);

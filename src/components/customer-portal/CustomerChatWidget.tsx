@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { MessageCircle, Send, Loader2, Bot, ShoppingCart, X, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
 import { supabase } from '@/integrations/supabase/client';
 import ReactMarkdown from 'react-markdown';
 import { useChatOrderAssistant } from '@/hooks/useChatOrderAssistant';
@@ -53,7 +54,8 @@ export const CustomerChatWidget = ({ retailerId, retailerName }: CustomerChatWid
         if (data.length < pageSize) break;
         from += pageSize;
       }
-      setProducts(all.map((p: any) => ({
+      const book = await loadOrderCatalogue({ retailerId });
+        setProducts(applyCatalogue(all, book).map((p: any) => ({
         id: p.id, name: p.name, rate: p.rate || 0,
         unit: p.unit, sku: p.sku, variants: p.product_variants,
       })));

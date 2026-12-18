@@ -3,6 +3,7 @@ import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { TrendingUp, TrendingDown, Minus, Map, TrendingUpIcon, IndianRupee, Clock, UserPlus, Package, Wallet, Users, GraduationCap, Calendar, Sparkles, MapPin } from "lucide-react";
 import type { CompetencyScore } from "@/hooks/useCompetencyScores";
+import { analyzeBreakdown } from "@/lib/competencyBreakdown";
 
 interface CompetencyScoreCardProps {
   score: CompetencyScore;
@@ -42,6 +43,8 @@ export function CompetencyScoreCard({ score, compact = false, onClick }: Compete
   const IconComponent = iconMap[template.icon || 'Map'] || Map;
   const categoryStyle = categoryColors[template.category] || categoryColors.productivity;
   const trend = score.trend;
+  const noData = score.raw_metrics?.no_data === true;
+  const weakest = analyzeBreakdown(score.raw_metrics).losingMost[0];
 
   if (compact) {
     return (
@@ -52,7 +55,7 @@ export function CompetencyScoreCard({ score, compact = false, onClick }: Compete
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium truncate">{template.competency_name}</span>
-            <span className={cn("text-sm font-bold", getScoreColor(score.score))}>{Math.round(score.score)}%</span>
+            <span className={cn("text-sm font-bold", noData ? "text-muted-foreground" : getScoreColor(score.score))}>{noData ? '—' : `${Math.round(score.score)}%`}</span>
           </div>
           <Progress value={score.score} className="h-1.5 mt-1" />
         </div>
@@ -74,8 +77,8 @@ export function CompetencyScoreCard({ score, compact = false, onClick }: Compete
             </div>
           </div>
           <div className="text-right">
-            <div className={cn("text-2xl font-bold", getScoreColor(score.score))}>
-              {Math.round(score.score)}%
+            <div className={cn("text-2xl font-bold", noData ? "text-muted-foreground" : getScoreColor(score.score))}>
+              {noData ? '—' : `${Math.round(score.score)}%`}
             </div>
             <div className="flex items-center justify-end gap-1 mt-0.5">
               {trend === 'improving' && <TrendingUp className="h-3 w-3 text-green-500" />}
@@ -96,21 +99,29 @@ export function CompetencyScoreCard({ score, compact = false, onClick }: Compete
           />
         </div>
         
-        {/* Key Metrics */}
-        {score.raw_metrics && Object.keys(score.raw_metrics).length > 0 && (
+        {noData ? (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {score.raw_metrics?.note || 'No activity recorded this month'} — not counted in the overall score.
+          </p>
+        ) : weakest ? (
+          <p className="mt-3 text-xs">
+            <span className="text-muted-foreground">Losing most points on: </span>
+            <span className="font-medium">{weakest.label}</span>
+            <span className="text-muted-foreground"> ({weakest.value})</span>
+          </p>
+        ) : score.raw_metrics && !score.raw_metrics.components && Object.keys(score.raw_metrics).length > 0 ? (
           <div className="mt-4 grid grid-cols-2 gap-2">
             {Object.entries(score.raw_metrics)
-              .filter(([key]) => !['note', 'error'].includes(key))
+              .filter(([key, value]) => !['note', 'error', 'code'].includes(key) && typeof value !== 'object')
               .slice(0, 4)
               .map(([key, value]) => (
                 <div key={key} className="text-xs">
                   <span className="text-muted-foreground capitalize">{key.replace(/_/g, ' ')}: </span>
-                  <span className="font-medium">{typeof value === 'number' ? value.toLocaleString() : value}</span>
+                  <span className="font-medium">{typeof value === 'number' ? value.toLocaleString() : String(value)}</span>
                 </div>
-              ))
-            }
+              ))}
           </div>
-        )}
+        ) : null}
 
         <p className="text-xs text-muted-foreground mt-3">
           Weight: {template.weightage}%

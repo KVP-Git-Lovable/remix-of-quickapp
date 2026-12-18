@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -15,7 +15,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { toast } from 'sonner';
-import { Plus, Edit2, Trash2, Package, Tag, Search, Grid3X3, Camera, Loader2, RefreshCw, SlidersHorizontal, FileText, Download, Ban, CheckCircle } from 'lucide-react';
+import { Plus, Edit2, Trash2, Package, Tag, Search, Grid3X3, Camera, Loader2, RefreshCw, SlidersHorizontal, FileText, Download, Ban, CheckCircle, Lock, LockOpen, Barcode } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ProductFormFields } from './ProductFormFields';
 import { ProductExtendedFields } from './ProductExtendedFields';
@@ -30,10 +30,13 @@ import { PaginationControls } from '@/components/ui/PaginationControls';
 import { useNavigate } from 'react-router-dom';
 import { ProductUnitsEditor, emptyProductUnitsEditorValue, type ProductUnitsEditorValue } from '@/components/admin/uom/ProductUnitsEditor';
 import { reconcileProductUomMapping, hydrateUnitsEditorFromProduct } from '@/lib/productUomPersistence';
+import { prefetchAllProductUnits, getCachedProductUnits } from '@/lib/uomEngine';
 
 import { ProductBulkImportDialog } from '@/components/ProductBulkImportDialog';
 import { ProductExportDialog } from '@/components/ProductExportDialog';
 import { optimizeImage } from '@/utils/imageOptimizer';
+import { storagePathFromPublicUrl } from '@/utils/storagePath';
+import { isQAMode } from '@/lib/tableRouter';
 
 interface ProductCategory {
   id: string;
@@ -140,10 +143,18 @@ const ProductManagement = () => {
   const [isVariantsViewOpen, setIsVariantsViewOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{
     open: boolean;
-    type: 'product' | 'category' | 'variant' | 'all-products' | 'category-deactivate' | 'category-activate' | null;
+    type: 'product' | 'category' | 'variant' | 'all-products' | 'category-deactivate' | 'category-activate' | 'product-image-sku' | 'product-image-barcode' | null;
     id: string;
     name: string;
   }>({ open: false, type: null, id: '', name: '' });
+
+  // Images removed from the form but not yet saved. Files are only deleted from
+  // storage once the product row saves, so cancelling the dialog leaves both the
+  // row and the files exactly as they were. Each entry is tagged with the
+  // product it belongs to so a cancelled removal can't follow the user into
+  // another edit. A list, because the product image and the barcode image can
+  // both be removed in one edit.
+  const [pendingImageDeletes, setPendingImageDeletes] = useState<Array<{ productId: string; url: string }>>([]);
 
   // Form states
   const [categoryForm, setCategoryForm] = useState({ id: '', name: '', description: '' });
@@ -209,7 +220,12 @@ const emptyVariantForm = (): any => ({
 });
 
 const [productForm, setProductForm] = useState(emptyProductForm());
-  
+  const [originalRateForAudit, setOriginalRateForAudit] = useState<number | null>(null);
+  const [priceEditUnlocked, setPriceEditUnlocked] = useState(false);
+  const [showPriceUnlockDialog, setShowPriceUnlockDialog] = useState(false);
+  const [priceUnlockPassword, setPriceUnlockPassword] = useState('');
+  const [verifyingPriceUnlock, setVerifyingPriceUnlock] = useState(false);
+
   const [variantForm, setVariantForm] = useState({
     id: '',
     product_id: '',
@@ -269,8 +285,85 @@ const [productForm, setProductForm] = useState(emptyProductForm());
   };
 
 
+  // Deletes an image file that nothing points at any more. Runs only after the
+  // product row has already saved, so a failure here never costs the save —
+  // it just means the file stays behind, and the toast says so rather than
+  // claiming a success that didn't happen.
+  const deleteOrphanedImageFile = async (url: string, productId: string) => {
+    const BUCKET = 'product-images';
+    const path = storagePathFromPublicUrl(url, BUCKET);
+
+    // Not a file we uploaded (external URL, or the older product-photos
+    // bucket) — the product no longer references it and that's as far as we go.
+    if (!path) return;
+
+    // `tableRouter` proxies `from()` and `rpc()` onto qa_ mirrors, but it does
+    // not wrap `supabase.storage`. Deleting here would reach straight past the
+    // QA mirror into the real bucket, so in QA we unlink only.
+    if (isQAMode()) {
+      toast.info('Image removed. The file was kept (QA mode).');
+      return;
+    }
+
+    try {
+      // The bulk uploader writes a fixed path per SKU and overwrites in place,
+      // and variants carry their own sku_image_url override — so one file can
+      // legitimately be referenced by more than one row. Match on the path,
+      // not the full URL: the ?v= cache-buster differs per write.
+      // Separate queries rather than one .or(): a path can contain characters
+      // (commas, parentheses) that break PostgREST's or-filter grammar.
+      const like = `%${path}%`;
+      const otherId = productId || '00000000-0000-0000-0000-000000000000';
+      const counts = await Promise.all([
+        supabase.from('products').select('id', { count: 'exact', head: true })
+          .ilike('barcode_image_url', like).neq('id', otherId),
+        supabase.from('products').select('id', { count: 'exact', head: true })
+          .ilike('sku_image_url', like).neq('id', otherId),
+        supabase.from('product_variants').select('id', { count: 'exact', head: true })
+          .ilike('barcode_image_url', like),
+        supabase.from('product_variants').select('id', { count: 'exact', head: true })
+          .ilike('sku_image_url', like),
+      ]);
+
+      // A query that failed tells us nothing, so treat it as "might still be
+      // used" — never delete a file we couldn't prove is unreferenced.
+      const unverified = counts.some((r) => r.error);
+      const stillUsed = counts.some((r) => (r.count ?? 0) > 0);
+
+      if (unverified || stillUsed) {
+        toast.info('Image removed from this product. The file was kept — it may still be in use elsewhere.');
+        return;
+      }
+
+      const { data, error } = await supabase.storage.from(BUCKET).remove([path]);
+      if (error) throw error;
+
+      // remove() answers { data: [], error: null } when nothing matched, so an
+      // empty result is a miss, not a success.
+      if (!data || data.length === 0) {
+        toast.info('Image removed from this product. The file could not be deleted from storage.');
+        return;
+      }
+
+      toast.success('Image removed and the file deleted from storage.');
+    } catch (err: any) {
+      console.error('Image file cleanup failed:', err);
+      toast.info('Image removed from this product. The file could not be deleted from storage.');
+    }
+  };
+
   const handleConfirmAction = async () => {
-    if (deleteConfirm.type === 'product') {
+    if (deleteConfirm.type === 'product-image-sku' || deleteConfirm.type === 'product-image-barcode') {
+      // Mark for deletion and clear the field. Nothing is destroyed until the
+      // product is actually saved.
+      const field = deleteConfirm.type === 'product-image-sku' ? 'sku_image_url' : 'barcode_image_url';
+      const url = (productForm as any)[field] as string | undefined;
+      if (url) {
+        setPendingImageDeletes(prev => [...prev, { productId: productForm.id, url }]);
+      }
+      setProductForm(prev => ({ ...prev, [field]: '' }));
+      setDeleteConfirm({ open: false, type: null, id: '', name: '' });
+    } else if (deleteConfirm.type === 'product') {
       executeDeleteProduct(deleteConfirm.id);
     } else if (deleteConfirm.type === 'category') {
       executeDeleteCategory(deleteConfirm.id);
@@ -344,7 +437,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
   const fetchData = async () => {
     try {
       setLoading(true);
-      await Promise.all([fetchCategories(), fetchProducts(), fetchVariants(), fetchTerritories(), fetchTaxMasters()]);
+      await Promise.all([fetchCategories(), fetchProducts(), fetchVariants(), fetchTerritories(), fetchTaxMasters(), prefetchAllProductUnits()]);
     } catch (error) {
       console.error('Error fetching data:', error);
       toast.error('Failed to fetch data');
@@ -376,6 +469,26 @@ const [productForm, setProductForm] = useState(emptyProductForm());
   // Generate QR code content
   const generateQRCode = (type: 'product' | 'variant', sku: string, name: string) => {
     return `${type}:${sku}:${name}`;
+  };
+
+  // `products.unit` is a legacy column the app stopped writing to (both here
+  // and in the bulk importer) once product_uom_mapping became the source of
+  // truth -- it just sits at its DB default ("piece") forever, so the list
+  // view must resolve the real selling unit from the UOM mapping instead.
+  const getProductDisplayUnit = (product: Product): string => {
+    const units = getCachedProductUnits(product.id);
+    const match = units?.find((u) => u.isDefaultSales) || units?.find((u) => u.isPriceBasis) || units?.find((u) => u.isBase);
+    return match?.code || product.base_unit || 'kg';
+  };
+
+  // `product.rate` is stored per price_basis_unit, not per base_unit -- the
+  // "Rate per KG" column previously labeled it "per {base_unit}" (e.g. GRAM),
+  // which reads as if the number needed dividing by the base/price-basis
+  // conversion factor when it's already the correct price-basis-unit price.
+  const getProductPriceBasisUnit = (product: Product): string => {
+    const units = getCachedProductUnits(product.id);
+    const match = units?.find((u) => u.isPriceBasis) || units?.find((u) => u.isBase);
+    return match?.code || product.base_unit || 'kg';
   };
 
   const fetchCategories = async () => {
@@ -651,6 +764,117 @@ const [productForm, setProductForm] = useState(emptyProductForm());
   // Legacy CSV export/import removed. Use ProductExportDialog +
   // ProductBulkImportDialog for the validated XLSX round-trip flow.
 
+  // Shared by the instant (possibly-stale, from the in-memory `products`
+  // list) open and the fresh-row correction below — keeps the two in sync
+  // instead of two field lists silently drifting apart over time.
+  const mapProductToForm = (product: any) => ({
+    ...emptyProductForm(),
+    id: product.id,
+    sku: product.sku,
+    product_number: product.product_number || '',
+    name: product.name,
+    description: product.description || '',
+    category_id: product.category_id || '',
+    is_focused_product: product.is_focused_product || false,
+    focused_type: product.focused_type || undefined,
+    focused_due_date: product.focused_due_date || '',
+    focused_target_quantity: product.focused_target_quantity || 0,
+    focused_territories: product.focused_territories || [],
+    focused_recurring_config: product.focused_recurring_config || undefined,
+    rate: product.rate,
+    unit: product.unit,
+    base_unit: product.base_unit || 'kg',
+    conversion_factor: product.conversion_factor || 1,
+    closing_stock: product.closing_stock,
+    is_active: product.is_active,
+    sku_image_url: product.sku_image_url || '',
+    barcode: product.barcode || '',
+    barcode_image_url: product.barcode_image_url || '',
+    qr_code: product.qr_code || '',
+    hsn_code: product.hsn_code || '',
+    tax_master_id: product.tax_master_id ?? null,
+    gst_percentage: product.gst_percentage ?? null,
+    product_type: product.product_type || 'Finished Good',
+    gross_weight_g: product.gross_weight_g ?? null,
+    packaging_weight_g: product.packaging_weight_g ?? null,
+    standard_cost: product.standard_cost ?? null,
+    cost_currency: product.cost_currency || 'INR',
+    reorder_quantity: product.reorder_quantity ?? null,
+    last_cost_update: product.last_cost_update ?? null,
+    primary_supplier_id: product.primary_supplier_id ?? null,
+    manufacturer: product.manufacturer || '',
+    country_of_origin: product.country_of_origin || '',
+    is_discontinued: product.is_discontinued || false,
+    discontinued_date: product.discontinued_date ?? null,
+    discontinuation_reason: product.discontinuation_reason || '',
+    created_by: product.created_by ?? null,
+    updated_by: product.updated_by ?? null,
+  });
+
+  // Opens the edit dialog instantly from the (possibly stale — the product
+  // list is only refetched after this session's own writes) in-memory row,
+  // then silently swaps in a freshly-fetched copy once it lands. Without
+  // this, saving any unrelated field (closing stock, active flag, HSN...)
+  // resubmits the whole form including a `rate` that could be hours or
+  // days out of date, quietly reverting a price someone else changed since.
+  const openEditProductDialog = (product: any) => {
+    setProductForm(mapProductToForm(product));
+    setOriginalRateForAudit(product.rate);
+    setUnitsValue(emptyProductUnitsEditorValue());
+    setPendingImageDeletes([]);
+    setIsProductDialogOpen(true);
+    hydrateUnitsEditorFromProduct(product.id)
+      .then((v) => { if (v) setUnitsValue(v); })
+      .catch((e) => console.error('Hydrate UoM editor failed:', e));
+
+    supabase
+      .from('products')
+      .select('*')
+      .eq('id', product.id)
+      .single()
+      .then(({ data, error }) => {
+        if (error || !data) return;
+        // Guard against a race: only apply if the dialog is still open for
+        // this same product (user didn't close it / switch to another row
+        // before the fetch resolved).
+        setProductForm(prev => {
+          if (prev.id !== product.id) return prev;
+          setOriginalRateForAudit(data.rate);
+          return mapProductToForm(data);
+        });
+      });
+  };
+
+  const handlePriceUnlockConfirm = async () => {
+    if (!priceUnlockPassword) {
+      toast.error('Enter your password to unlock price editing');
+      return;
+    }
+    setVerifyingPriceUnlock(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user?.email) {
+        toast.error('Unable to verify current session');
+        return;
+      }
+      // signInWithPassword re-verifies the current user's password without
+      // disrupting the existing session (same pattern as PasswordChangeSection).
+      const { error } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: priceUnlockPassword,
+      });
+      if (error) {
+        toast.error('Incorrect password');
+        return;
+      }
+      setPriceEditUnlocked(true);
+      setShowPriceUnlockDialog(false);
+      setPriceUnlockPassword('');
+      toast.success('Price editing unlocked for this session');
+    } finally {
+      setVerifyingPriceUnlock(false);
+    }
+  };
 
   const handleProductSubmit = async () => {
     setSavingProduct(true);
@@ -658,6 +882,8 @@ const [productForm, setProductForm] = useState(emptyProductForm());
       // Generate QR code if not exists
       const qrCode = productForm.qr_code || generateQRCode('product', productForm.sku, productForm.name);
       const baseUnitCategory = normalizeProductBaseUnitCategory(unitsValue.baseCategory || productForm.base_unit);
+
+      const rateChanged = !!productForm.id && originalRateForAudit !== null && productForm.rate !== originalRateForAudit;
 
       let savedProductId = productForm.id;
 
@@ -683,6 +909,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
             focused_target_quantity: productForm.focused_target_quantity || 0,
             focused_territories: productForm.focused_territories || [],
             barcode: productForm.barcode || null,
+            barcode_image_url: productForm.barcode_image_url || null,
             qr_code: qrCode,
             hsn_code: productForm.hsn_code || null,
             tax_master_id: productForm.tax_master_id || null,
@@ -703,6 +930,28 @@ const [productForm, setProductForm] = useState(emptyProductForm());
           .eq('id', productForm.id);
 
         if (error) throw error;
+
+        if (rateChanged) {
+          try {
+            const { data: { user } } = await supabase.auth.getUser();
+            const { error: auditError } = await supabase
+              .from('product_price_change_log' as any)
+              .insert({
+                product_id: productForm.id,
+                sku: productForm.sku,
+                product_name: productForm.name,
+                old_rate: originalRateForAudit,
+                new_rate: productForm.rate,
+                changed_by: user?.id ?? null,
+              });
+            if (auditError) console.warn('Price change audit failed:', auditError);
+          } catch (auditError) {
+            console.warn('Price change audit failed:', auditError);
+          }
+          // Re-lock immediately after a price change so the next edit needs
+          // a fresh password confirmation.
+          setPriceEditUnlocked(false);
+        }
       } else {
         const { data: inserted, error } = await supabase
           .from('products')
@@ -725,6 +974,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
             focused_target_quantity: productForm.focused_target_quantity || 0,
             focused_territories: productForm.focused_territories || [],
             barcode: productForm.barcode || null,
+            barcode_image_url: productForm.barcode_image_url || null,
             qr_code: qrCode,
             hsn_code: productForm.hsn_code || null,
             tax_master_id: productForm.tax_master_id || null,
@@ -774,8 +1024,18 @@ const [productForm, setProductForm] = useState(emptyProductForm());
 
       toast.success(productForm.id ? 'Product updated successfully' : 'Product created successfully');
 
+      // The row is committed and no longer points at the old images, so the
+      // files can go now. Only those marked against this product.
+      for (const pending of pendingImageDeletes) {
+        if (pending.productId === productForm.id) {
+          await deleteOrphanedImageFile(pending.url, savedProductId);
+        }
+      }
+      setPendingImageDeletes([]);
+
       setIsProductDialogOpen(false);
       setProductForm(emptyProductForm());
+      setOriginalRateForAudit(null);
       setUnitsValue(emptyProductUnitsEditorValue());
       fetchProducts();
     } catch (error: any) {
@@ -964,6 +1224,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
   });
 
   const productsPagination = usePagination(filteredProducts, { pageSize: 50 });
+  const categoriesPagination = usePagination(categories, { pageSize: 10 });
 
   useEffect(() => {
     productsPagination.goToPage(1);
@@ -1053,6 +1314,21 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                   </Select>
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    variant={priceEditUnlocked ? 'default' : 'outline'}
+                    onClick={() => {
+                      if (priceEditUnlocked) {
+                        setPriceEditUnlocked(false);
+                        toast.success('Price editing locked');
+                      } else {
+                        setPriceUnlockPassword('');
+                        setShowPriceUnlockDialog(true);
+                      }
+                    }}
+                  >
+                    {priceEditUnlocked ? <LockOpen className="h-4 w-4 mr-2" /> : <Lock className="h-4 w-4 mr-2" />}
+                    {priceEditUnlocked ? 'Price Unlocked' : 'Edit Price'}
+                  </Button>
                   <Button variant="outline" onClick={() => navigate('/admin/uom-master')}>
                     <SlidersHorizontal className="h-4 w-4 mr-2" />
                     UoM Master
@@ -1092,11 +1368,20 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                     <Trash2 className="h-4 w-4 mr-2" />
                     Deactivate All
                   </Button>
-                  <Dialog open={isProductDialogOpen} onOpenChange={setIsProductDialogOpen}>
+                  <Dialog
+                    open={isProductDialogOpen}
+                    onOpenChange={(open) => {
+                      setIsProductDialogOpen(open);
+                      // Closing without saving drops any marked-for-deletion
+                      // image — the file is left untouched.
+                      if (!open) setPendingImageDeletes([]);
+                    }}
+                  >
                     <DialogTrigger asChild>
                       <Button onClick={() => {
                         setUnitsValue(emptyProductUnitsEditorValue());
                         setProductForm(emptyProductForm());
+                        setOriginalRateForAudit(null);
                       }}>
                       <Plus className="h-4 w-4 mr-2" />
                       Add Product
@@ -1117,6 +1402,19 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                           territories={territories}
                           taxMasters={taxMasters}
                           onFormChange={(updates) => setProductForm({ ...productForm, ...updates })}
+                          priceLocked={!priceEditUnlocked}
+                          onRequestImageRemove={() => setDeleteConfirm({
+                            open: true,
+                            type: 'product-image-barcode',
+                            id: productForm.id,
+                            name: productForm.name || 'this product',
+                          })}
+                          onRequestProductImageRemove={() => setDeleteConfirm({
+                            open: true,
+                            type: 'product-image-sku',
+                            id: productForm.id,
+                            name: productForm.name || 'this product',
+                          })}
                         />
                         <ProductExtendedFields
                           form={productForm}
@@ -1142,6 +1440,38 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                     </DialogFooter>
                   </DialogContent>
                   </Dialog>
+
+                  <Dialog open={showPriceUnlockDialog} onOpenChange={(open) => { setShowPriceUnlockDialog(open); if (!open) setPriceUnlockPassword(''); }}>
+                    <DialogContent className="max-w-sm">
+                      <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                          <Lock className="h-4 w-4" /> Confirm Your Password
+                        </DialogTitle>
+                        <DialogDescription>
+                          Enter your account password to unlock price editing. This is logged so we know who changed a product's price and when.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <div className="space-y-2">
+                        <Label htmlFor="price-unlock-password">Password</Label>
+                        <Input
+                          id="price-unlock-password"
+                          type="password"
+                          value={priceUnlockPassword}
+                          onChange={(e) => setPriceUnlockPassword(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') handlePriceUnlockConfirm(); }}
+                          autoFocus
+                        />
+                      </div>
+                      <DialogFooter>
+                        <Button variant="outline" onClick={() => { setShowPriceUnlockDialog(false); setPriceUnlockPassword(''); }}>
+                          Cancel
+                        </Button>
+                        <Button onClick={handlePriceUnlockConfirm} disabled={verifyingPriceUnlock}>
+                          {verifyingPriceUnlock ? 'Verifying…' : 'Unlock'}
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
                 </div>
               </div>
 
@@ -1159,7 +1489,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
               )}
 
               <div className="h-[400px] rounded-md border overflow-auto">
-                <Table className="min-w-[1100px]">
+                <Table className="min-w-[1180px]">
 
                   <TableHeader>
                     <TableRow>
@@ -1173,7 +1503,8 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                           }}
                         />
                       </TableHead>
-                      <TableHead>Image</TableHead>
+                      <TableHead>Product Image</TableHead>
+                      <TableHead>Barcode</TableHead>
                       <TableHead>SKU</TableHead>
                       <TableHead>Name</TableHead>
                       <TableHead>Category</TableHead>
@@ -1199,26 +1530,42 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                             }}
                           />
                         </TableCell>
+                        {/* Product Image and Barcode each read one column only —
+                            no fallback between them, so an empty box means that
+                            picture really is missing. */}
                         <TableCell>
                           {(product as any).sku_image_url ? (
-                            <img 
-                              src={(product as any).sku_image_url} 
-                              alt={product.name}
+                            <img
+                              src={(product as any).sku_image_url}
+                              alt={`${product.name} product image`}
                               className="w-12 h-12 object-cover rounded border cursor-pointer hover:opacity-80 transition-opacity"
-                              onClick={() => {
-                                setProductForm(emptyProductForm());
-                                setIsProductDialogOpen(true);
-                              }}
+                              onClick={() => openEditProductDialog(product)}
                             />
                           ) : (
-                            <div 
+                            <div
                               className="w-12 h-12 bg-muted rounded border flex items-center justify-center cursor-pointer hover:bg-muted/80 transition-colors"
-                              onClick={() => {
-                                setProductForm(emptyProductForm());
-                                setIsProductDialogOpen(true);
-                              }}
+                              title="No product image"
+                              onClick={() => openEditProductDialog(product)}
                             >
                               <Package className="h-6 w-6 text-muted-foreground" />
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {(product as any).barcode_image_url ? (
+                            <img
+                              src={(product as any).barcode_image_url}
+                              alt={`${product.name} barcode`}
+                              className="w-12 h-12 object-contain rounded border bg-white cursor-pointer hover:opacity-80 transition-opacity"
+                              onClick={() => openEditProductDialog(product)}
+                            />
+                          ) : (
+                            <div
+                              className="w-12 h-12 bg-muted rounded border flex items-center justify-center cursor-pointer hover:bg-muted/80 transition-colors"
+                              title="No barcode image"
+                              onClick={() => openEditProductDialog(product)}
+                            >
+                              <Barcode className="h-6 w-6 text-muted-foreground" />
                             </div>
                           )}
                         </TableCell>
@@ -1237,16 +1584,16 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                         <TableCell>
                           <div>
                             <div className="font-medium">₹{(product.rate * (product.conversion_factor || 1)).toFixed(2)}</div>
-                            <div className="text-xs text-muted-foreground">per {product.unit}</div>
+                            <div className="text-xs text-muted-foreground">per {getProductDisplayUnit(product)}</div>
                           </div>
                         </TableCell>
                         <TableCell>
                           <div>
                             <div className="font-medium">₹{product.rate.toFixed(2)}</div>
-                            <div className="text-xs text-muted-foreground">per {product.base_unit || 'kg'}</div>
+                            <div className="text-xs text-muted-foreground">per {getProductPriceBasisUnit(product)}</div>
                           </div>
                         </TableCell>
-                        <TableCell>{product.unit}</TableCell>
+                        <TableCell>{getProductDisplayUnit(product)}</TableCell>
                         <TableCell className="font-mono text-sm">{(product as any).hsn_code || '-'}</TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
@@ -1275,56 +1622,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                             <Button
                               variant="outline"
                               size="sm"
-                              onClick={() => {
-                                setProductForm({
-                                  ...emptyProductForm(),
-                                  id: product.id,
-                                  sku: product.sku,
-                                  product_number: product.product_number || '',
-                                  name: product.name,
-                                  description: product.description || '',
-                                  category_id: product.category_id || '',
-                                  is_focused_product: product.is_focused_product || false,
-                                  focused_type: (product as any).focused_type || undefined,
-                                  focused_due_date: product.focused_due_date || '',
-                                  focused_target_quantity: product.focused_target_quantity || 0,
-                                  focused_territories: product.focused_territories || [],
-                                  focused_recurring_config: (product as any).focused_recurring_config || undefined,
-                                  rate: product.rate,
-                                  unit: product.unit,
-                                  base_unit: (product as any).base_unit || 'kg',
-                                  conversion_factor: (product as any).conversion_factor || 1,
-                                  closing_stock: product.closing_stock,
-                                  is_active: product.is_active,
-                                  sku_image_url: (product as any).sku_image_url || '',
-                                  barcode: (product as any).barcode || '',
-                                  barcode_image_url: (product as any).barcode_image_url || '',
-                                  qr_code: (product as any).qr_code || '',
-                                  hsn_code: (product as any).hsn_code || '',
-                                  tax_master_id: (product as any).tax_master_id ?? null,
-                                  gst_percentage: (product as any).gst_percentage ?? null,
-                                  product_type: (product as any).product_type || 'Finished Good',
-                                  gross_weight_g: (product as any).gross_weight_g ?? null,
-                                  packaging_weight_g: (product as any).packaging_weight_g ?? null,
-                                  standard_cost: (product as any).standard_cost ?? null,
-                                  cost_currency: (product as any).cost_currency || 'INR',
-                                  reorder_quantity: (product as any).reorder_quantity ?? null,
-                                  last_cost_update: (product as any).last_cost_update ?? null,
-                                  primary_supplier_id: (product as any).primary_supplier_id ?? null,
-                                  manufacturer: (product as any).manufacturer || '',
-                                  country_of_origin: (product as any).country_of_origin || '',
-                                  is_discontinued: (product as any).is_discontinued || false,
-                                  discontinued_date: (product as any).discontinued_date ?? null,
-                                  discontinuation_reason: (product as any).discontinuation_reason || '',
-                                  created_by: (product as any).created_by ?? null,
-                                  updated_by: (product as any).updated_by ?? null,
-                                });
-                                setUnitsValue(emptyProductUnitsEditorValue());
-                                setIsProductDialogOpen(true);
-                                hydrateUnitsEditorFromProduct(product.id)
-                                  .then((v) => { if (v) setUnitsValue(v); })
-                                  .catch((e) => console.error('Hydrate UoM editor failed:', e));
-                              }}
+                              onClick={() => openEditProductDialog(product)}
                             >
                               <Edit2 className="h-4 w-4" />
                             </Button>
@@ -1418,7 +1716,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                 </Dialog>
               </div>
 
-              <ScrollArea className="h-[400px] rounded-md border">
+              <div className="rounded-md border overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1429,7 +1727,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {categories.map((category) => (
+                    {categoriesPagination.paginatedItems.map((category) => (
                       <TableRow key={category.id}>
                         <TableCell className="font-medium">{category.name}</TableCell>
                         <TableCell>{category.description}</TableCell>
@@ -1492,8 +1790,33 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                       </TableRow>
                     ))}
                   </TableBody>
+                  <TableFooter>
+                    <TableRow>
+                      <TableCell className="font-semibold">
+                        Total: {categories.length} {categories.length === 1 ? 'category' : 'categories'}
+                      </TableCell>
+                      <TableCell />
+                      <TableCell className="font-semibold">
+                        {products.filter(p => categories.some(c => c.id === p.category_id)).length} products
+                      </TableCell>
+                      <TableCell />
+                    </TableRow>
+                  </TableFooter>
                 </Table>
-              </ScrollArea>
+              </div>
+
+              <PaginationControls
+                currentPage={categoriesPagination.currentPage}
+                totalPages={categoriesPagination.totalPages}
+                startIndex={categoriesPagination.startIndex}
+                endIndex={categoriesPagination.endIndex}
+                totalItems={categoriesPagination.totalItems}
+                hasNextPage={categoriesPagination.hasNextPage}
+                hasPrevPage={categoriesPagination.hasPrevPage}
+                onNextPage={categoriesPagination.nextPage}
+                onPrevPage={categoriesPagination.prevPage}
+                onGoToPage={categoriesPagination.goToPage}
+              />
             </TabsContent>
 
           </Tabs>
@@ -1667,7 +1990,10 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                     {/* Price and Stock in 2 columns */}
                     <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <Label htmlFor="variantPrice">Rate (₹) *</Label>
+                        <Label htmlFor="variantPrice" className="flex items-center gap-1.5">
+                          Rate (₹) *
+                          {!priceEditUnlocked && <Lock className="h-3 w-3 text-muted-foreground" />}
+                        </Label>
                         <Input
                           id="variantPrice"
                           type="number"
@@ -1676,14 +2002,21 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                           onChange={(e) => {
                             const price = parseFloat(e.target.value) || 0;
                             const discountAmount = (price * variantForm.discount_percentage) / 100;
-                            setVariantForm({ 
-                              ...variantForm, 
+                            setVariantForm({
+                              ...variantForm,
                               price,
                               discount_amount: Number(discountAmount.toFixed(2))
                             });
                           }}
                           placeholder="0.00"
+                          disabled={!priceEditUnlocked}
+                          className={!priceEditUnlocked ? 'bg-muted text-muted-foreground cursor-not-allowed' : ''}
                         />
+                        {!priceEditUnlocked && (
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Locked — click "Edit Price" above and confirm your password to change.
+                          </p>
+                        )}
                       </div>
                       <div>
                         <Label htmlFor="variantStock">Closing Stock</Label>
@@ -1801,6 +2134,7 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                     {(() => {
                       const parent: any = products.find((p) => p.id === variantForm.product_id) || {};
                       const overrideValues: VariantOverrideValues = {
+                        mrp: (variantForm as any).mrp ?? null,
                         tax_master_id: (variantForm as any).tax_master_id ?? null,
                         gst_percentage: (variantForm as any).gst_percentage ?? null,
                         category_id: (variantForm as any).category_id ?? null,
@@ -1894,48 +2228,69 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => {
+                            onClick={async () => {
+                              // The `variant` here comes from local state, last
+                              // refreshed whenever this page/list happened to load
+                              // or re-fetch -- it can be stale if someone else
+                              // edited this variant since. Saving this form later
+                              // writes EVERY field in it back, price included, even
+                              // if the admin only touched something unrelated (a
+                              // toggle, stock qty, barcode) -- so a stale price
+                              // silently overwrites whatever the real current price
+                              // is. Re-fetch the row fresh right before editing so
+                              // the form starts from the true current state.
+                              let freshVariant: any = variant;
+                              try {
+                                const { data, error } = await supabase
+                                  .from('product_variants')
+                                  .select('*')
+                                  .eq('id', variant.id)
+                                  .single();
+                                if (!error && data) freshVariant = data;
+                              } catch (e) {
+                                console.warn('Failed to refresh variant before edit, using cached data:', e);
+                              }
                               setVariantForm({
-                                ...variant,
-                                product_number: (variant as any).product_number || '',
+                                ...freshVariant,
+                                product_number: (freshVariant as any).product_number || '',
                                 // Keep DB nulls as nulls so the override editor reads "Inherited" correctly.
-                                description: (variant as any).description ?? null,
-                                base_unit: (variant as any).base_unit ?? null,
-                                unit: (variant as any).unit || 'piece',
-                                conversion_factor: (variant as any).conversion_factor || 1,
-                                hsn_code: (variant as any).hsn_code ?? null,
-                                is_focused_product: variant.is_focused_product || false,
-                                focused_type: (variant as any).focused_type || undefined,
-                                focused_due_date: variant.focused_due_date || '',
-                                focused_target_quantity: variant.focused_target_quantity || 0,
-                                focused_territories: variant.focused_territories || [],
-                                focused_recurring_config: (variant as any).focused_recurring_config || undefined,
-                                barcode: variant.barcode || '',
-                                qr_code: variant.qr_code || '',
-                                barcode_image_url: (variant as any).barcode_image_url || null,
-                                variant_type: (variant as any).variant_type || 'Other',
-                                uom_id: (variant as any).uom_id || null,
-                                variant_weight_g: (variant as any).variant_weight_g ?? null,
-                                variant_cost: (variant as any).variant_cost ?? null,
-                                variant_tax_rate: (variant as any).variant_tax_rate ?? null,
-                                is_discontinued: !!(variant as any).is_discontinued,
-                                discontinued_date: (variant as any).discontinued_date || null,
+                                description: (freshVariant as any).description ?? null,
+                                base_unit: (freshVariant as any).base_unit ?? null,
+                                unit: (freshVariant as any).unit || 'piece',
+                                conversion_factor: (freshVariant as any).conversion_factor || 1,
+                                hsn_code: (freshVariant as any).hsn_code ?? null,
+                                is_focused_product: freshVariant.is_focused_product || false,
+                                focused_type: (freshVariant as any).focused_type || undefined,
+                                focused_due_date: freshVariant.focused_due_date || '',
+                                focused_target_quantity: freshVariant.focused_target_quantity || 0,
+                                focused_territories: freshVariant.focused_territories || [],
+                                focused_recurring_config: (freshVariant as any).focused_recurring_config || undefined,
+                                barcode: freshVariant.barcode || '',
+                                qr_code: freshVariant.qr_code || '',
+                                barcode_image_url: (freshVariant as any).barcode_image_url || null,
+                                variant_type: (freshVariant as any).variant_type || 'Other',
+                                uom_id: (freshVariant as any).uom_id || null,
+                                variant_weight_g: (freshVariant as any).variant_weight_g ?? null,
+                                variant_cost: (freshVariant as any).variant_cost ?? null,
+                                variant_tax_rate: (freshVariant as any).variant_tax_rate ?? null,
+                                is_discontinued: !!(freshVariant as any).is_discontinued,
+                                discontinued_date: (freshVariant as any).discontinued_date || null,
                                 // Phase-4 override columns: preserve NULL = inherit.
-                                tax_master_id: (variant as any).tax_master_id ?? null,
-                                gst_percentage: (variant as any).gst_percentage ?? null,
-                                category_id: (variant as any).category_id ?? null,
-                                brand: (variant as any).brand ?? null,
-                                product_type: (variant as any).product_type ?? null,
-                                default_sales_uom_id: (variant as any).default_sales_uom_id ?? null,
-                                price_basis_uom_id: (variant as any).price_basis_uom_id ?? null,
-                                net_weight_g: (variant as any).net_weight_g ?? null,
-                                net_volume_ml: (variant as any).net_volume_ml ?? null,
-                                standard_cost: (variant as any).standard_cost ?? null,
-                                sku_image_url: (variant as any).sku_image_url ?? null,
-                                reorder_level: (variant as any).reorder_level ?? null,
-                                reorder_quantity: (variant as any).reorder_quantity ?? null,
-                                manufacturer: (variant as any).manufacturer ?? null,
-                                country_of_origin: (variant as any).country_of_origin ?? null,
+                                tax_master_id: (freshVariant as any).tax_master_id ?? null,
+                                gst_percentage: (freshVariant as any).gst_percentage ?? null,
+                                category_id: (freshVariant as any).category_id ?? null,
+                                brand: (freshVariant as any).brand ?? null,
+                                product_type: (freshVariant as any).product_type ?? null,
+                                default_sales_uom_id: (freshVariant as any).default_sales_uom_id ?? null,
+                                price_basis_uom_id: (freshVariant as any).price_basis_uom_id ?? null,
+                                net_weight_g: (freshVariant as any).net_weight_g ?? null,
+                                net_volume_ml: (freshVariant as any).net_volume_ml ?? null,
+                                standard_cost: (freshVariant as any).standard_cost ?? null,
+                                sku_image_url: (freshVariant as any).sku_image_url ?? null,
+                                reorder_level: (freshVariant as any).reorder_level ?? null,
+                                reorder_quantity: (freshVariant as any).reorder_quantity ?? null,
+                                manufacturer: (freshVariant as any).manufacturer ?? null,
+                                country_of_origin: (freshVariant as any).country_of_origin ?? null,
                               });
                               setIsVariantDialogOpen(true);
                             }}
@@ -1991,14 +2346,18 @@ const [productForm, setProductForm] = useState(emptyProductForm());
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {deleteConfirm.type === 'category-deactivate'
-                ? `Inactivate category "${deleteConfirm.name}"?`
-                : deleteConfirm.type === 'category-activate'
-                  ? `Activate category "${deleteConfirm.name}"?`
-                  : 'Are you absolutely sure?'}
+              {deleteConfirm.type === 'product-image-sku' || deleteConfirm.type === 'product-image-barcode'
+                ? 'Do you want to remove the image?'
+                : deleteConfirm.type === 'category-deactivate'
+                  ? `Inactivate category "${deleteConfirm.name}"?`
+                  : deleteConfirm.type === 'category-activate'
+                    ? `Activate category "${deleteConfirm.name}"?`
+                    : 'Are you absolutely sure?'}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteConfirm.type === 'category-deactivate' ? (
+              {deleteConfirm.type === 'product-image-sku' || deleteConfirm.type === 'product-image-barcode' ? (
+                <>The {deleteConfirm.type === 'product-image-sku' ? 'product image' : 'barcode image'} will be removed from this product, and the uploaded file will be permanently deleted from storage when you press <strong>Update</strong>. Press <strong>Cancel</strong> on the product afterwards and nothing is changed.</>
+              ) : deleteConfirm.type === 'category-deactivate' ? (
                 <>This will set <strong>ALL products linked to "{deleteConfirm.name}"</strong> — and their variants — to inactive. They will no longer appear in order entry, search, or the offline cache until reactivated. Order history and inventory are preserved. Do you wish to proceed?</>
               ) : deleteConfirm.type === 'category-activate' ? (
                 <>This will set <strong>ALL products linked to "{deleteConfirm.name}"</strong> — and their variants — back to active. They will reappear in order entry, search, and the offline cache. Do you wish to proceed?</>
@@ -2021,7 +2380,9 @@ const [productForm, setProductForm] = useState(emptyProductForm());
                 ? 'bg-green-600 text-white hover:bg-green-700'
                 : 'bg-destructive text-destructive-foreground hover:bg-destructive/90'}
             >
-              {deleteConfirm.type === 'category-deactivate'
+              {deleteConfirm.type === 'product-image-sku' || deleteConfirm.type === 'product-image-barcode'
+                ? 'Yes, remove'
+                : deleteConfirm.type === 'category-deactivate'
                 ? 'Yes, inactivate all'
                 : deleteConfirm.type === 'category-activate'
                   ? 'Yes, activate all'

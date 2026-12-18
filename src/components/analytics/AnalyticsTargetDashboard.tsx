@@ -4,13 +4,38 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Users, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronRight, Network } from 'lucide-react';
+import { Users, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronRight, Network, Search, ArrowUpDown, X } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useTeamTargetProgress, PeriodType, TargetBasis, TeamMemberProgress } from '@/hooks/useTeamTargetProgress';
 import { useHierarchyTeamStructure, HierarchyGroup } from '@/hooks/useHierarchyTeamProgress';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+
+type SortKey =
+  | 'hierarchy'
+  | 'achievement_desc' | 'achievement_asc'
+  | 'target_desc' | 'actual_desc' | 'gap_desc'
+  | 'name';
+
+const SORT_OPTIONS: { value: SortKey; label: string }[] = [
+  { value: 'hierarchy',        label: 'Team hierarchy' },
+  { value: 'achievement_asc',  label: 'Achievement — lowest first' },
+  { value: 'achievement_desc', label: 'Achievement — highest first' },
+  { value: 'gap_desc',         label: 'Biggest shortfall first' },
+  { value: 'target_desc',      label: 'Largest target first' },
+  { value: 'actual_desc',      label: 'Highest actual first' },
+  { value: 'name',             label: 'Name (A–Z)' },
+];
+
+const PERIOD_OPTIONS: { value: 'auto' | PeriodType; label: string }[] = [
+  { value: 'auto',    label: 'Match date filter' },
+  { value: 'week',    label: 'This week' },
+  { value: 'month',   label: 'This month' },
+  { value: 'quarter', label: 'This quarter' },
+  { value: 'year',    label: 'This year' },
+];
 
 interface AnalyticsTargetDashboardProps {
   selectedUserIds: string[];
@@ -33,22 +58,56 @@ export function AnalyticsTargetDashboard({ selectedUserIds, dateRange, periodFil
   const [statusFilter, setStatusFilter] = useState<'all' | 'not_started' | 'in_progress' | 'almost_there' | 'good_to_go' | 'achieved'>('all');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [mobileShowValues, setMobileShowValues] = useState(false);
+  const [search, setSearch] = useState('');
+  /** 'hierarchy' keeps the manager tree; any other sort flattens it, because a
+   *  tree cannot be ordered by a leaf's number without breaking the tree. */
+  const [sortBy, setSortBy] = useState<SortKey>('hierarchy');
+  /** 'auto' follows the page's date filter; the rest let you check a week or a
+   *  month without disturbing everyone else's view of the page. */
+  const [periodOverride, setPeriodOverride] = useState<'auto' | PeriodType>('auto');
   const isMobile = useIsMobile();
 
-  const { data: allUserIds = [] } = useQuery({
-    queryKey: ['all-user-ids-for-analytics-targets'],
+  /**
+   * Who is still here. A deactivated person keeps their historical targets —
+   * the records are not deleted — but a summary of who is chasing what should
+   * only list people who can still chase anything.
+   *
+   * Fetched whether or not a scope is selected, because the selector is built
+   * on RPCs that deliberately return leavers (report scoping needs their
+   * history), so a chosen scope can carry them in too.
+   */
+  const { data: activeUserIds = [] } = useQuery({
+    queryKey: ['active-user-ids-for-analytics-targets'],
     queryFn: async () => {
-      const { data, error } = await supabase.from('profiles').select('id');
+      // BOTH flags, because they disagree. `is_active` is the deactivation
+      // switch; `user_status` is set elsewhere in user management, and a person
+      // can be is_active = true while user_status = 'inactive'. Checking only
+      // one let those people through. This matches gam_eligible_points, which
+      // has always tested both.
+      // The or() keeps rows whose status is null — absent is not inactive.
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('is_active', true)
+        .or('user_status.is.null,user_status.neq.inactive');
       if (error) throw error;
       return (data || []).map((p: { id: string }) => p.id);
     },
-    enabled: selectedUserIds.length === 0 && isScopeReady,
+    enabled: isScopeReady,
     staleTime: 5 * 60 * 1000,
   });
 
-  const effectiveUserIds = selectedUserIds.length > 0 ? selectedUserIds : allUserIds;
+  const effectiveUserIds = useMemo(() => {
+    if (!activeUserIds.length) return [];
+    if (selectedUserIds.length === 0) return activeUserIds;
+    const stillHere = new Set(activeUserIds);
+    return selectedUserIds.filter((id) => stillHere.has(id));
+  }, [selectedUserIds, activeUserIds]);
 
   const periodType = useMemo((): PeriodType => {
+    // An explicit choice beats the derived one, so "how are we doing this week"
+    // can be answered without changing the page's date filter for everything else.
+    if (periodOverride !== 'auto') return periodOverride;
     if (periodFilter) {
       switch (periodFilter) {
         case 'today': case 'yesterday': return 'day';
@@ -64,7 +123,7 @@ export function AnalyticsTargetDashboard({ selectedUserIds, dateRange, periodFil
     if (diffDays <= 31) return 'month';
     if (diffDays <= 92) return 'quarter';
     return 'year';
-  }, [dateRange, periodFilter]);
+  }, [dateRange, periodFilter, periodOverride]);
 
   const { data: teamProgress, isLoading } = useTeamTargetProgress({
     userIds: effectiveUserIds,
@@ -88,9 +147,28 @@ export function AnalyticsTargetDashboard({ selectedUserIds, dateRange, periodFil
   }, [teamProgress]);
 
   const filteredTeamProgress = useMemo(() => {
-    if (!teamProgress?.length || statusFilter === 'all') return teamProgress;
-    return teamProgress.filter(m => m.status === statusFilter);
-  }, [teamProgress, statusFilter]);
+    if (!teamProgress?.length) return teamProgress;
+    const term = search.trim().toLowerCase();
+    return teamProgress.filter(m =>
+      (statusFilter === 'all' || m.status === statusFilter) &&
+      (!term || m.fullName.toLowerCase().includes(term))
+    );
+  }, [teamProgress, statusFilter, search]);
+
+  /** The flat, sorted view used whenever the sort is not 'hierarchy'. */
+  const sortedMembers = useMemo(() => {
+    const rows = [...(filteredTeamProgress ?? [])];
+    switch (sortBy) {
+      case 'achievement_asc':  return rows.sort((a, b) => a.achievementPercentage - b.achievementPercentage);
+      case 'achievement_desc': return rows.sort((a, b) => b.achievementPercentage - a.achievementPercentage);
+      // gap is target minus actual, so the biggest shortfall is the largest gap
+      case 'gap_desc':         return rows.sort((a, b) => b.gap - a.gap);
+      case 'target_desc':      return rows.sort((a, b) => b.target - a.target);
+      case 'actual_desc':      return rows.sort((a, b) => b.actual - a.actual);
+      case 'name':             return rows.sort((a, b) => a.fullName.localeCompare(b.fullName));
+      default:                 return rows;
+    }
+  }, [filteredTeamProgress, sortBy]);
 
   const progressMap = useMemo(() => {
     const map = new Map<string, TeamMemberProgress>();
@@ -438,6 +516,59 @@ export function AnalyticsTargetDashboard({ selectedUserIds, dateRange, periodFil
               </Button>
             )}
           </div>
+
+          {/* Row controls. Period sits here rather than with the page filter so
+              a week can be checked without changing what the rest of the page
+              is showing. */}
+          <div className="flex flex-wrap items-center gap-2 pt-3">
+            <div className="relative min-w-[180px] flex-1">
+              <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Find a person"
+                className="h-8 pl-8 text-sm"
+                aria-label="Find a person in the target summary"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <Select value={sortBy} onValueChange={(v) => setSortBy(v as SortKey)}>
+              <SelectTrigger className="h-8 w-[200px] text-sm">
+                <ArrowUpDown className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SORT_OPTIONS.map(o => (
+                  <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select value={periodOverride} onValueChange={(v) => setPeriodOverride(v as 'auto' | PeriodType)}>
+              <SelectTrigger className="h-8 w-[160px] text-sm"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {PERIOD_OPTIONS.map(o => (
+                  <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <span className="ml-auto text-[11px] text-muted-foreground">
+              {filteredTeamProgress?.length ?? 0}
+              {teamProgress && filteredTeamProgress && filteredTeamProgress.length !== teamProgress.length
+                ? ` of ${teamProgress.length}` : ''} shown
+            </span>
+          </div>
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -451,14 +582,14 @@ export function AnalyticsTargetDashboard({ selectedUserIds, dateRange, periodFil
                 <Button variant="link" onClick={() => setStatusFilter('all')} className="mt-2">Clear filter</Button>
               )}
             </div>
-          ) : visibleEntries.length > 0 ? (
+          ) : sortBy === 'hierarchy' && visibleEntries.length > 0 ? (
             <div className="rounded-lg overflow-hidden border divide-y divide-border/50">
               {visibleEntries.map((entry, idx) => renderFlatRow(entry, idx))}
             </div>
           ) : (
             // Fallback flat list
             <div className="rounded-lg overflow-hidden border divide-y divide-border/50">
-              {filteredTeamProgress.map((member, idx) => (
+              {sortedMembers.map((member, idx) => (
                 <div
                   key={member.userId}
                   className={cn(

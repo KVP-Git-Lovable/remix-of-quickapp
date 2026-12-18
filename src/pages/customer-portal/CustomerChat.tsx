@@ -3,6 +3,7 @@ import { useOutletContext } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Send, Loader2, Bot, ShoppingCart, X } from 'lucide-react';
+import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
 import { supabase } from '@/integrations/supabase/client';
 import ReactMarkdown from 'react-markdown';
 import { CustomerPortalUser } from '@/hooks/useCustomerPortalAuth';
@@ -60,7 +61,8 @@ const CustomerChat = () => {
         if (data.length < pageSize) break;
         from += pageSize;
       }
-      setProducts(all.map((p: any) => ({
+      const book = await loadOrderCatalogue({ retailerId: retailer.id });
+        setProducts(applyCatalogue(all, book).map((p: any) => ({
         id: p.id,
         name: p.name,
         rate: p.rate || 0,

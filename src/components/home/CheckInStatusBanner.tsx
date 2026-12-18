@@ -103,22 +103,46 @@ export const CheckInStatusBanner = ({ attendance, onStartDay, onEndDay }: CheckI
   }
 
   if (isCheckedIn) {
+    // A finished day reads as its own state, not as a day still running with
+    // an extra line underneath -- the card used to stay on "Day Start" after
+    // check-out, which is what made the stale "End My Day" button look right.
     return (
-      <Card className="bg-gradient-to-r from-success/10 to-success/5 border-success/20">
+      <Card
+        className={
+          isCheckedOut
+            ? 'bg-gradient-to-r from-blue-500/10 to-blue-500/5 border-blue-500/20'
+            : 'bg-gradient-to-r from-success/10 to-success/5 border-success/20'
+        }
+      >
         <div className="p-4">
           <div className="flex items-center justify-between gap-3 mb-2">
             <div className="flex items-center gap-3 flex-1">
-              <div className="w-10 h-10 rounded-full bg-success/20 flex items-center justify-center">
-                <CheckCircle2 className="h-5 w-5 text-success" />
+              <div
+                className={
+                  'w-10 h-10 rounded-full flex items-center justify-center ' +
+                  (isCheckedOut ? 'bg-blue-500/20' : 'bg-success/20')
+                }
+              >
+                {isCheckedOut ? (
+                  <LogOut className="h-5 w-5 text-blue-500" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5 text-success" />
+                )}
               </div>
               <div className="flex-1">
-                <p className="text-sm font-semibold text-success">{t('home.dayStart')}</p>
+                <p
+                  className={
+                    'text-sm font-semibold ' + (isCheckedOut ? 'text-blue-500' : 'text-success')
+                  }
+                >
+                  {isCheckedOut ? t('home.dayEnded') : t('home.dayStart')}
+                </p>
                 <p className="text-xs text-muted-foreground">
-                  {format(new Date(attendance.check_in_time), 'h:mm a')}
+                  {t('home.in')}: {format(new Date(attendance.check_in_time), 'h:mm a')}
                 </p>
               </div>
             </div>
-            
+
             {!isCheckedOut && onEndDay && (
               <Button 
                 onClick={onEndDay}

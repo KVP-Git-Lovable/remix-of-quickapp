@@ -1,5 +1,5 @@
 // QuickApp AI Workflows — simulation runner.
-// Deterministic SQL-derived facts first; Together.ai only narrates them.
+// Deterministic SQL-derived facts first; the AI gateway only narrates them.
 // Read-only apart from logging one row in public.workflow_executions.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
@@ -8,6 +8,7 @@ import {
   type ChatMessage,
 } from "../_shared/together/togetherClient.ts";
 import { parseWorkflowConfig, runCustomWorkflow } from "./customWorkflow.ts";
+import { routeKm, scoreStop, sequenceStops, validCoord } from "./visitOptimiser.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -214,11 +215,15 @@ async function fetchTopProductNames(
 function newcomerFallbackLine(n: Newcomer, topProducts: string[], idx: number): string {
   const age = n.daysOld === 0 ? "today" : `${n.daysOld} day${n.daysOld === 1 ? "" : "s"} ago`;
   const opener = topProducts.length ? topProducts[0] : "";
+  // Don't double the word "beat" when the beat's name already ends with it
+  // (e.g. "Surathkal Beat" → "your Surathkal Beat", not "Surathkal Beat beat").
+  const beatName = String(n.beat ?? "").trim();
+  const beatLabel = /beat$/i.test(beatName) ? beatName : `${beatName} beat`;
   // Rotating variants so fallback wording doesn't read identically card to card.
   const variants = [
-    `Fresh face on your ${n.beat} beat — they joined ${age}! A warm first pitch sets the tone${opener ? `, and ${opener} makes a great opener` : ""}.`,
-    `Just joined ${n.beat} ${age} — perfect time to introduce yourself and learn what this store sells best${opener ? `. Try leading with ${opener}!` : "!"}`,
-    `Brand-new on ${n.beat} (added ${age})! First impressions count — bring your friendliest pitch${opener ? ` and a sample of ${opener}` : ""}.`,
+    `Fresh face on your ${beatLabel} — they joined ${age}! A warm first pitch sets the tone${opener ? `, and ${opener} makes a great opener` : ""}.`,
+    `Just joined ${beatName} ${age} — perfect time to introduce yourself and learn what this store sells best${opener ? `. Try leading with ${opener}!` : "!"}`,
+    `Brand-new on ${beatName} (added ${age})! First impressions count — bring your friendliest pitch${opener ? ` and a sample of ${opener}` : ""}.`,
   ];
   return variants[idx % variants.length];
 }
@@ -232,7 +237,7 @@ async function generateNewcomerLines(newcomers: Newcomer[], topProducts: string[
   newcomers.forEach((n, i) => {
     n.line = newcomerFallbackLine(n, topProducts, i);
   });
-  const apiKey = Deno.env.get("TOGETHER_API_KEY");
+  const apiKey = Deno.env.get("LOVABLE_API_KEY");
   if (!apiKey || !newcomers.length) return;
   try {
     const payload = {
@@ -254,6 +259,7 @@ async function generateNewcomerLines(newcomers: Newcomer[], topProducts: string[
           "(c) mention at most two product names, ONLY from yourTopProducts — never invent products, prices or facts. Under 35 words, warm and encouraging, an exclamation mark where natural, no pressure language. " +
           "STYLE: simple, everyday Indian English a field salesperson understands at first read — short sentences, common words only, no idioms or fancy phrases (avoid wording like 'pencilled in', 'swing by', 'leads the way'). " +
           'CRITICAL: make each line feel personally written — no two lines may open with the same words, and never open with "New retailer" or "New store". ' +
+          'Use the beat name exactly as given — if it already ends with "Beat" (e.g. "Surathkal Beat"), never add another "beat" after it. ' +
           'Return STRICT JSON only — an array like [{"retailerId":"...","line":"..."}] covering every retailer. No markdown, no extra keys, no commentary.',
       },
       { role: "user", content: JSON.stringify(payload) },
@@ -346,7 +352,7 @@ async function aiOrderStops<
         return (
           `${i + 1}. ${s.name} — near-tie group ${comp[i]}, ` +
           `${s.typicalOrderTime ? `usually orders around ${s.typicalOrderTime}` : "no typical order time"}, ` +
-          `score ${s.score}, pending ${inr(s.pending)}, ${s.productivityPct}% strike rate, ${dPrev}`
+          `score ${s.score}, ${s.productivityPct}% strike rate, ${dPrev}`
         );
       })
       .join("\n");
@@ -364,7 +370,7 @@ async function aiOrderStops<
           "lines[0] describes stop 1, lines[1] describes stop 2, and so on, REGARDLESS of the visiting order you chose. Each line must be " +
           "about that one store ONLY: never mention any other stop's name, and never describe the route sequence (no 'next', 'then', " +
           "'start with', 'finish with', 'head to'). Each line MUST include at least two of that stop's stated facts WITH their numbers " +
-          "(its typical order time, last visit, pending amount or strike rate — never invented details), plus one small concrete " +
+          "(its typical order time, last visit, strike rate or 30-day order value — never invented details), plus one small concrete " +
           "suggestion, an exclamation mark where it feels natural, under 32 words. STYLE: simple, everyday Indian English a field " +
           "salesperson understands at first read — short sentences, common words only, no idioms or fancy phrases (avoid wording like " +
           "'pencilled in', 'swing by', 'make it count'). " +
@@ -606,82 +612,39 @@ async function runVisitOptimiser(supabase: any, userId: string) {
     return sorted[Math.floor((sorted.length - 1) / 2)];
   };
 
+  // 4-factor model: recency + conversion + 30d value score; GPS proximity and
+  // typical order time drive the sequence. Pending dues / priority are display-only.
   const scored = (retailers ?? []).map((r: any) => {
     const rid = String(r.id);
     const visits = visitCount.get(rid) ?? 0;
     const orders = orderCount.get(rid) ?? 0;
-    const productivity = visits ? orders / visits : 0;
+    const productivity = visits ? Math.min(1, orders / visits) : 0;
     const daysSince = r.last_visit_date
       ? Math.max(0, Math.round((now.getTime() - new Date(r.last_visit_date).getTime()) / DAY_MS))
       : null;
-    const pending = num(r.pending_amount);
-    const priority = String(r.priority ?? "").toUpperCase();
-
-    // Deterministic weighting: recency + dues + productivity + priority flag.
-    const score =
-      Math.min(30, (daysSince ?? 45) * 0.6) +
-      Math.min(25, pending / 2000) +
-      productivity * 25 +
-      Math.min(10, num(orderValue.get(rid)) / 50000) +
-      (priority === "A" ? 10 : priority === "B" ? 5 : 0);
-
+    const value30 = num(orderValue.get(rid));
     const tHour = typicalHour(rid);
+    const coord = validCoord(r.latitude, r.longitude);
     return {
       retailerId: rid,
       name: String(r.name ?? "Retailer"),
       beat: r.beat_name ?? null,
       priority: r.priority ?? null,
-      pending,
+      pending: num(r.pending_amount),
       daysSinceLastVisit: daysSince,
       visits,
       orders,
+      orderValue30d: Math.round(value30),
       productivityPct: Math.round(productivity * 100),
-      score: Math.round(score * 10) / 10,
+      score: scoreStop(daysSince, productivity, value30),
       typicalOrderHour: tHour,
       typicalOrderTime: tHour != null ? hourLabel(tHour) : null,
-      lat: r.latitude != null ? Number(r.latitude) : null,
-      lng: r.longitude != null ? Number(r.longitude) : null,
+      lat: coord?.lat ?? null,
+      lng: coord?.lng ?? null,
     };
   });
 
-  // Highest-scoring stop first, then nearest-neighbour geo ordering to cut
-  // travel. Among the strongest candidates, the route STARTS at the store
-  // whose order history says it buys earliest in the day.
-  scored.sort((a, b) => b.score - a.score);
-  const ordered: typeof scored = [];
-  const pool = [...scored];
-  let startIdx = 0;
-  let earliest = Infinity;
-  pool.slice(0, 5).forEach((s, i) => {
-    if (s.typicalOrderHour != null && s.typicalOrderHour < earliest) {
-      earliest = s.typicalOrderHour;
-      startIdx = i;
-    }
-  });
-  let current = pool.length ? pool.splice(startIdx, 1)[0] : undefined;
-  let totalKm = 0;
-  while (current) {
-    ordered.push(current);
-    if (!pool.length) break;
-    if (current.lat != null && current.lng != null) {
-      let bestIdx = 0;
-      let bestKm = Infinity;
-      pool.forEach((p, i) => {
-        if (p.lat == null || p.lng == null) return;
-        const km = haversineKm([current!.lat!, current!.lng!], [p.lat, p.lng]);
-        if (km < bestKm) {
-          bestKm = km;
-          bestIdx = i;
-        }
-      });
-      if (Number.isFinite(bestKm)) totalKm += bestKm;
-      current = pool.splice(bestIdx, 1)[0];
-    } else {
-      current = pool.shift();
-    }
-  }
-
-  const stops = ordered.map((s, i) => ({ ...s, sequence: i + 1 }));
+  const stops = sequenceStops(scored).map((s, i) => ({ ...s, sequence: i + 1 }));
 
   // AI-selected day ordering (additive; see aiOrderStops). The deterministic
   // route above stays the baseline and the fallback; the AI only chooses an
@@ -690,7 +653,7 @@ async function runVisitOptimiser(supabase: any, userId: string) {
   let finalStops = stops;
   let routeNote = "";
   let aiAccepted = false;
-  const orderApiKey = Deno.env.get("TOGETHER_API_KEY");
+  const orderApiKey = Deno.env.get("LOVABLE_API_KEY");
   if (orderApiKey && stops.length >= 2 && stops.length <= 20) {
     const aiOrdered = await aiOrderStops(stops, orderApiKey);
     if (aiOrdered) {
@@ -702,31 +665,22 @@ async function runVisitOptimiser(supabase: any, userId: string) {
   // Every stop carries insightLine (possibly "") so consumers can detect the
   // wording-capable schema; "" means the client uses its fallback wording.
   finalStops = finalStops.map((s) => ({ ...s, insightLine: (s as any).insightLine ?? "" }));
-  let finalKm = Math.round(totalKm * 10) / 10;
-  if (aiAccepted) {
-    let km = 0;
-    for (let i = 1; i < finalStops.length; i++) {
-      const a = finalStops[i - 1];
-      const b = finalStops[i];
-      if (a.lat != null && a.lng != null && b.lat != null && b.lng != null) {
-        km += haversineKm([a.lat, a.lng], [b.lat, b.lng]);
-      }
-    }
-    finalKm = Math.round(km * 10) / 10;
-  }
+  // Distance always recomputed from the final sequence.
+  void aiAccepted;
+  const finalKm = Math.round(routeKm(finalStops) * 10) / 10;
 
   const facts = [
     `Today: ${today}`,
     `Planned stops: ${finalStops.length}. Estimated route distance after optimisation: ${finalKm.toFixed(1)} km.`,
     "",
-    "### Optimised stop order (score = recency + pending dues + productivity + priority)",
+    "### Optimised stop order (score = visit recency + order strike rate + 30-day order value; sequence = GPS proximity + typical order time)",
     finalStops
       .slice(0, 12)
       .map(
         (s) =>
           `${s.sequence}. ${s.name}${s.beat ? ` (${s.beat})` : ""} — score ${s.score}, ` +
           `last visited ${s.daysSinceLastVisit ?? "never"}${s.daysSinceLastVisit != null ? "d ago" : ""}, ` +
-          `pending ${inr(s.pending)}, ${s.orders}/${s.visits} visits productive (${s.productivityPct}%)` +
+          `${s.orders}/${s.visits} visits productive (${s.productivityPct}%), 30d orders ${inr(s.orderValue30d)}` +
           `${s.typicalOrderTime ? `, usually orders around ${s.typicalOrderTime}` : ""}`,
       )
       .join("\n"),
@@ -1094,7 +1048,7 @@ async function handleCustomWorkflow(
 
     // Narration only — never calculation (mirrors the agent path).
     let summary = "";
-    const apiKey = Deno.env.get("TOGETHER_API_KEY");
+    const apiKey = Deno.env.get("LOVABLE_API_KEY");
     if (apiKey) {
       try {
         const messages: ChatMessage[] = [
@@ -1221,7 +1175,7 @@ Deno.serve(async (req) => {
 
     // Narration only — never calculation.
     let summary = "";
-    const apiKey = Deno.env.get("TOGETHER_API_KEY");
+    const apiKey = Deno.env.get("LOVABLE_API_KEY");
     if (apiKey) {
       try {
         const messages: ChatMessage[] = [

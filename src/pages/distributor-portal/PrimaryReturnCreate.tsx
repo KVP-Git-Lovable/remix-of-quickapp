@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import {
+  prefetchAllProductUnits,
+  getCachedProductUnits,
+  type ProductUnit,
+} from '@/lib/uomEngine';
+import { firstUnresolvable } from '@/lib/entryUnits';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -76,8 +82,44 @@ const PrimaryReturnCreate = () => {
     setItems(prev => prev.filter(i => i.id !== id));
   };
 
+  const [productUnits, setProductUnits] = useState<Record<string, ProductUnit[]>>({});
+
+  useEffect(() => {
+    if (items.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      await prefetchAllProductUnits();
+      if (cancelled) return;
+      const map: Record<string, ProductUnit[]> = {};
+      for (const it of items) {
+        const units = getCachedProductUnits(it.product_id);
+        if (units && units.length > 0) map[it.product_id] = units;
+      }
+      setProductUnits(map);
+    })();
+    return () => { cancelled = true; };
+  }, [items]);
+
   const handleSubmit = async () => {
     if (items.length === 0) { toast.error('Add at least one item'); return; }
+
+    // This screen records the return document; the stock movement happens when
+    // it is processed. The unit is still checked here, because a line written
+    // in a unit the product does not have cannot be converted later either,
+    // and the error is far cheaper to see now than at posting time.
+    const blocked = firstUnresolvable(
+      items.map(i => ({
+        product_id: i.product_id,
+        product_name: i.product_name,
+        entryUnit: i.unit,
+      })),
+      productUnits,
+    );
+    if (blocked) {
+      toast.error(blocked.message, { duration: 10000 });
+      return;
+    }
+
     setSaving(true);
 
     try {
@@ -123,7 +165,7 @@ const PrimaryReturnCreate = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-3">
+      <div className="dms-page-header flex items-center gap-3">
         <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/company-returns')}>
           <ArrowLeft className="w-5 h-5" />
         </Button>

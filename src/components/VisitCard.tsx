@@ -18,6 +18,8 @@ import { supabase } from "@/integrations/supabase/client";
 import BrandingRequestModal from "./BrandingRequestModal";
 import { JointSalesFeedbackModal } from "./JointSalesFeedbackModal";
 import { JointSalesFeedbackViewModal } from "./JointSalesFeedbackViewModal";
+import { CustomFeedbackTiles, type CustomFeedbackType } from "@/modules/feedback/CustomFeedbackTiles";
+import { CustomFeedbackModal } from "@/modules/feedback/CustomFeedbackModal";
 import { StockCycleModal } from "./StockCycleModal";
 import { AnalyticsModal } from "./AnalyticsModal";
 import { StockDataModal } from "./StockDataModal";
@@ -38,7 +40,7 @@ import { useCheckInMandatory } from "@/hooks/useCheckInMandatory";
 import { useLocationFeature } from "@/hooks/useLocationFeature";
 import { useRetailerVisitTracking } from "@/hooks/useRetailerVisitTracking";
 import { RetailerVisitDetailsModal } from "./RetailerVisitDetailsModal";
-import { CreditScoreDisplay } from "./CreditScoreDisplay";
+
 import { CollectionTalkingPoints } from "./credit/CollectionTalkingPoints";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { visitStatusCache } from "@/lib/visitStatusCache";
@@ -49,8 +51,8 @@ import { useAuth } from "@/hooks/useAuth";
 import { RetailerDetailModal } from "./RetailerDetailModal";
 import { FeedbackListView } from "./FeedbackListView";
 import { getLocalTodayDate, toLocalISODate } from "@/utils/dateUtils";
-import { LoyaltyScoreBadge } from "./loyalty/LoyaltyScoreBadge";
 import { VisitTrackingIndicator } from "./VisitTrackingIndicator";
+import { RetailerROCRBadge } from "./RetailerROCRBadge";
 import { VisitPointsDisplay, type VisitPointsBreakdown } from "./VisitPointsDisplay";
 import { CancelOrderDialog } from "./CancelOrderDialog";
 import { useActivityEvents, formatActivityDuration, type ActivityEvent } from "@/hooks/useActivityEvents";
@@ -60,6 +62,7 @@ import { openAppSettings } from "@/utils/permissions";
 import { Capacitor } from "@capacitor/core";
 import { reverseGeocode } from "@/utils/reverseGeocode";
 import { useOrderSyncStatuses, OrderSyncBadge, OrderSyncDetails } from "@/components/order/OrderSyncStatus";
+import { useCurrency } from "@/contexts/CurrencyContext";
 interface Visit {
   id: string;
   retailerId?: string;
@@ -95,15 +98,16 @@ interface Visit {
   rescheduledFromDate?: string;
   coveredForUserId?: string;
   coveredForUserName?: string;
+  pendingSync?: boolean;
   /** One AI insight line for this retailer, from the stored agent runs. */
   aiInsight?: VisitAiInsight;
 }
 
 /** Display-only AI nudge attached to a visit retailer card. `kind` picks the
- * styling: new retailer (Visit Optimiser), churn (Churn Detector), route
+ * styling: new retailer (Visit Optimiser), retailer (Overview & Payments), route
  * (today's Visit Optimiser stop), coach (Sales Coach product mix). */
 export interface VisitAiInsight {
-  kind: "new" | "churn" | "route" | "coach";
+  kind: "new" | "retailer" | "route" | "coach";
   line: string;
 }
 
@@ -117,11 +121,11 @@ const AI_INSIGHT_STYLE: Record<
     text: "text-emerald-950 dark:text-emerald-100",
     title: "From AI Visit Optimiser — newly added retailer",
   },
-  churn: {
+  retailer: {
     wrap: "border-amber-200/70 bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-100 dark:border-amber-900/40 dark:from-amber-950/40 dark:via-yellow-950/30 dark:to-orange-950/30",
     icon: "text-amber-700 dark:text-amber-400",
     text: "text-amber-950 dark:text-amber-100",
-    title: "From AI Churn Risk — computed from your order history",
+    title: "AI Retailer Insight — from Retailer Overview & Payments",
   },
   route: {
     wrap: "border-violet-200/70 bg-gradient-to-r from-violet-50 via-purple-50 to-fuchsia-100 dark:border-violet-900/40 dark:from-violet-950/40 dark:via-purple-950/30 dark:to-fuchsia-950/30",
@@ -136,7 +140,6 @@ const AI_INSIGHT_STYLE: Record<
     title: "From AI Sales Coach — your 30-day product mix here",
   },
 };
-
 interface VisitCardProps {
   visit: Visit;
   onViewDetails: (visitId: string) => void;
@@ -158,10 +161,13 @@ export const VisitCard = ({
   pointsBreakdown
 }: VisitCardProps) => {
   const navigate = useNavigate();
+  const { format } = useCurrency();
   const [showNoOrderModal, setShowNoOrderModal] = useState(false);
   const [noOrderReason, setNoOrderReason] = useState<string>(visit.noOrderReason || "");
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [feedbackActiveTab, setFeedbackActiveTab] = useState("menu");
+  // an admin-created feedback type, opened from the options menu
+  const [customFeedbackType, setCustomFeedbackType] = useState<CustomFeedbackType | null>(null);
   const [showStockCycleModal, setShowStockCycleModal] = useState(false);
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
   const [hasViewedAnalytics, setHasViewedAnalytics] = useState(false);
@@ -342,12 +348,13 @@ export const VisitCard = ({
   const { can } = usePermissions();
   const editPolicy = useOrderEditPolicy();
   const canEditPerm = can('order_edit', 'edit');
+  const canCancelPerm = can('action_order_cancel', 'edit');
 
   // Ask the DB per-order whether editing is currently allowed under policy
   // (edit_who / lock point / max edits). Only runs when the policy is on and
   // the user has the permission, so the picker/button reflect true state.
   useEffect(() => {
-    if (!editPolicy.edit_enabled || !canEditPerm) {
+    if (!editPolicy.edit_enabled || !editPolicy.edit_visible_in_visit_card || !canEditPerm) {
       setEditableOrderIds(new Set());
       return;
     }
@@ -379,7 +386,7 @@ export const VisitCard = ({
     return () => {
       cancelled = true;
     };
-  }, [editPolicy.edit_enabled, canEditPerm, ordersTodayList]);
+  }, [editPolicy.edit_enabled, editPolicy.edit_visible_in_visit_card, canEditPerm, ordersTodayList]);
 
 
   const canCheckIn = can('action_attendance_check_in', 'read');
@@ -635,6 +642,12 @@ export const VisitCard = ({
     } catch { return false; }
   })();
   const isTodaysVisit = selectedDate === localTodayString || isBackdatedOrderAllowed;
+  // The business date this card's actions must stamp on visits/orders: the
+  // selected past day during a validated backdate session, otherwise today.
+  // Using plain "today" while backdating created a today-dated visit whose
+  // date mismatched the backdate context, making the cart drop the context
+  // (orders then lost the past date and skipped the reason prompt).
+  const effectiveVisitDate = isBackdatedOrderAllowed ? selectedDate : localTodayString;
 
   // Ensure visit tracking ends when this card unmounts or user navigates away
   // REMOVED: Do NOT call endTracking on unmount - it was incorrectly updating end_time to "now"
@@ -724,7 +737,11 @@ export const VisitCard = ({
                       rate: item.rate,
                       original_rate: item.original_rate || item.rate,
                       unit: item.unit || 'piece',
-                      order_id: order.id
+                      order_id: order.id,
+                      tax_rate_snapshot: item.tax_rate_snapshot,
+                      cgst_rate: item.cgst_rate,
+                      sgst_rate: item.sgst_rate,
+                      igst_rate: item.igst_rate
                     });
                   });
                 }
@@ -738,11 +755,13 @@ export const VisitCard = ({
                   const key = hasMultiOrders ? `${it.order_id}::${it.product_name}` : it.product_name;
                   const existing = grouped.get(key);
                   const qty = Number(it.quantity || 0);
-                  const rate = Number(it.rate || 0);
-                  const originalRate = Number(it.original_rate || it.rate || 0);
+                  // rate/original_rate are stored tax-exclusive — show GST-inclusive prices here.
+                  const gstMultiplier = 1 + (Number(it.tax_rate_snapshot) || (Number(it.cgst_rate || 0) + Number(it.sgst_rate || 0) + Number(it.igst_rate || 0))) / 100;
+                  const rate = Number(it.rate || 0) * gstMultiplier;
+                  const originalRate = Number(it.original_rate || it.rate || 0) * gstMultiplier;
                   const unit = it.unit || 'piece';
                   const unitLower = unit.toLowerCase().trim();
-                  
+
                   let displayQty = qty;
                   let displayUnit = unit;
                   let displayRate = originalRate || rate;
@@ -1638,7 +1657,7 @@ export const VisitCard = ({
     switch (status) {
       case "productive":
         // Show order value if available (rounded), otherwise just "Productive"
-        return actualOrderValue > 0 ? `₹${Math.round(actualOrderValue).toLocaleString()}` : "Productive";
+        return actualOrderValue > 0 ? format(Math.round(actualOrderValue)) : "Productive";
       case "in-progress":
         return "In Progress";
       case "planned":
@@ -2028,7 +2047,8 @@ export const VisitCard = ({
             await awardPointsForVisitCompletion({
               userId,
               retailerId: prevVisit.retailer_id,
-              hasOrder: true
+              hasOrder: true,
+              visitId: prevVisit.id
             });
           }
         }
@@ -2581,7 +2601,7 @@ export const VisitCard = ({
 
           const { data, error } = await supabase
             .from('orders')
-            .select('id, user_id, created_at, total_amount, is_credit_order, credit_paid_amount, credit_pending_amount, invoice_number, idempotency_key, invoice_generated_at, dispatched_at, order_items!order_items_order_id_fkey(product_name, quantity, rate, original_rate, total, unit)')
+            .select('id, user_id, created_at, total_amount, is_credit_order, credit_paid_amount, credit_pending_amount, invoice_number, idempotency_key, invoice_generated_at, dispatched_at, order_items!order_items_order_id_fkey(product_name, quantity, rate, original_rate, total, unit, tax_rate_snapshot, cgst_rate, sgst_rate, igst_rate)')
             .eq('retailer_id', retailerId)
             .in('status', ['confirmed', 'delivered'])
             .eq('order_date', selectedDate || toLocalISODate(targetDate))
@@ -2730,7 +2750,11 @@ export const VisitCard = ({
                 original_rate: item.original_rate || item.rate,
                 total: item.total || (item.quantity * item.rate),
                 order_id: order.id,
-                unit: item.unit || 'piece'
+                unit: item.unit || 'piece',
+                tax_rate_snapshot: item.tax_rate_snapshot,
+                cgst_rate: item.cgst_rate,
+                sgst_rate: item.sgst_rate,
+                igst_rate: item.igst_rate
               });
             });
           }
@@ -2744,7 +2768,7 @@ export const VisitCard = ({
             const allOrderIds = mergedOrders.map((o: any) => o.id).filter(Boolean);
             const { data: items } = await supabase
               .from('order_items')
-              .select('product_name, quantity, rate, original_rate, total, order_id, unit')
+              .select('product_name, quantity, rate, original_rate, total, order_id, unit, tax_rate_snapshot, cgst_rate, sgst_rate, igst_rate')
               .in('order_id', allOrderIds);
             if (items && items.length > 0) {
               allItems = items;
@@ -2774,7 +2798,11 @@ export const VisitCard = ({
                   original_rate: item.original_rate || item.rate,
                   total: item.total || (item.quantity * item.rate),
                   order_id: matchingOrder.id,
-                  unit: item.unit || 'piece'
+                  unit: item.unit || 'piece',
+                  tax_rate_snapshot: item.tax_rate_snapshot,
+                  cgst_rate: item.cgst_rate,
+                  sgst_rate: item.sgst_rate,
+                  igst_rate: item.igst_rate
                 });
               });
             }
@@ -2812,11 +2840,13 @@ export const VisitCard = ({
           const key = hasMultipleOrders ? `${it.order_id}::${it.product_name}` : it.product_name;
           const existing = grouped.get(key);
           const qty = Number(it.quantity || 0);
-          const rate = Number(it.rate || 0);
-          const originalRate = Number(it.original_rate || it.rate || 0);
-          const total = Number(it.total || 0);
+          // rate/original_rate/total are stored tax-exclusive — show GST-inclusive prices here.
+          const gstMultiplier = 1 + (Number((it as any).tax_rate_snapshot) || (Number((it as any).cgst_rate || 0) + Number((it as any).sgst_rate || 0) + Number((it as any).igst_rate || 0))) / 100;
+          const rate = Number(it.rate || 0) * gstMultiplier;
+          const originalRate = Number(it.original_rate || it.rate || 0) * gstMultiplier;
+          const total = Number(it.total || 0) * gstMultiplier;
           const unit = it.unit || 'piece';
-          
+
           const { displayQty, displayUnit, displayRate } = getDisplayValues(qty, rate, originalRate, total, unit);
           
           if (existing) {
@@ -2858,7 +2888,7 @@ export const VisitCard = ({
             <span className="truncate">
               <span className="font-semibold">{visit.teammateActivity.name}</span>{' '}
               {visit.teammateActivity.hasOrder
-                ? `placed an order${visit.teammateActivity.orderValue ? ` of ₹${Math.round(visit.teammateActivity.orderValue).toLocaleString('en-IN')}` : ''} here`
+                ? `placed an order${visit.teammateActivity.orderValue ? ` of ${format(Math.round(visit.teammateActivity.orderValue))}` : ''} here`
                 : 'visited this retailer'}
               {visit.teammateActivity.visitTime &&
                 ` · ${new Date(visit.teammateActivity.visitTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`}
@@ -2879,6 +2909,13 @@ export const VisitCard = ({
                   </button>
                 </h3>
                 
+                {/* Pending offline sync indicator */}
+                {visit.pendingSync && (
+                  <Badge variant="outline" className="text-[10px] border-amber-400/60 bg-amber-500/10 text-amber-700 dark:text-amber-400" title="Created offline. Will sync when back online.">
+                    Pending sync
+                  </Badge>
+                )}
+
                 {/* Carried-over indicator */}
                 {visit.isCarryForward && (
                   <Badge variant="outline" className="text-[10px] border-warning/40 bg-warning/10 text-warning-foreground" title={visit.carriedFromDate ? `Carried from ${visit.carriedFromDate}` : "Carried over"}>
@@ -2932,6 +2969,44 @@ export const VisitCard = ({
                 >
                   <Phone size={16} />
                 </a>
+                <button
+                  type="button"
+                  className="text-primary hover:text-primary/80 cursor-pointer p-1 rounded-full hover:bg-primary/10 transition-colors"
+                  onClick={async e => {
+                    e.stopPropagation();
+                    try {
+                      const {
+                        data: { user }
+                      } = await supabase.auth.getUser();
+                      if (!user) {
+                        toast({
+                          title: 'Login required',
+                          description: 'Please sign in first.',
+                          variant: 'destructive'
+                        });
+                        return;
+                      }
+                      const today = getLocalTodayDate();
+                      const retailerId = (visit.retailerId || visit.id) as string;
+                      const visitId = await ensureVisit(user.id, retailerId, today);
+                      setCurrentVisitId(visitId);
+
+                      // Record action for time tracking (offline-first, device time)
+                      await recordAction('ai');
+                      setShowAIInsights(true);
+                    } catch (err: any) {
+                      console.error('Open AI insights error', err);
+                      toast({
+                        title: 'Unable to open',
+                        description: err.message || 'Try again.',
+                        variant: 'destructive'
+                      });
+                    }
+                  }}
+                  title="AI Insights - Get personalized visit recommendations"
+                >
+                  <Sparkles size={20} strokeWidth={2.25} />
+                </button>
               </div>
             </div>
             
@@ -2946,13 +3021,17 @@ export const VisitCard = ({
                 />
               </div>
             )}
-            
+
+            {/* Retailer Outlet Conversion Rate (ROCR) - rolling 30 days, additive only */}
             {visit.retailerId && (
-              <div className="mt-2 flex items-center gap-2 flex-wrap">
-                <CreditScoreDisplay retailerId={visit.retailerId} variant="compact" />
-                <LoyaltyScoreBadge retailerId={visit.retailerId} />
+              <div className="mt-2">
+                <RetailerROCRBadge
+                  retailerId={visit.retailerId}
+                  userId={viewingUserId || userId}
+                />
               </div>
             )}
+
           </div>
           <div className="flex flex-col items-start sm:items-end gap-1">
             <div className="flex flex-wrap gap-1">
@@ -3023,7 +3102,7 @@ export const VisitCard = ({
                 <div className="flex flex-col gap-0.5">
                   <p className="text-xs sm:text-sm font-medium text-warning flex items-center gap-1">
                     <span>⚠️</span>
-                    Pending Amount: ₹{pendingAmount.toLocaleString()}
+                    Pending Amount: {format(pendingAmount)}
                   </p>
                   {pendingSinceDate && (
                     <p className="text-[10px] sm:text-xs text-warning/70">
@@ -3070,7 +3149,7 @@ export const VisitCard = ({
           const style = AI_INSIGHT_STYLE[visit.aiInsight.kind] ?? AI_INSIGHT_STYLE.coach;
           const Icon =
             visit.aiInsight.kind === 'new' ? Sparkles
-            : visit.aiInsight.kind === 'churn' ? TrendingDown
+            : visit.aiInsight.kind === 'retailer' ? Sparkles
             : visit.aiInsight.kind === 'route' ? Navigation
             : Target;
           return (
@@ -3087,7 +3166,7 @@ export const VisitCard = ({
         })()}
 
         <div className="space-y-2">
-          {/* First row - Check In, Order, Feedback, AI */}
+          {/* First row - Check In, Order, No Order, Feedback (AI moved up next to location/phone) */}
           <div className={`grid gap-1.5 sm:gap-2 ${!locationFeatureLoading && isCheckInEnabled && canCheckIn ? 'grid-cols-4' : 'grid-cols-3'}`}>
             {!locationFeatureLoading && isCheckInEnabled && canCheckIn && (
               <Button
@@ -3174,7 +3253,7 @@ export const VisitCard = ({
                       return;
                     }
 
-                    const today = new Date().toISOString().split("T")[0];
+                    const today = effectiveVisitDate;
                     const cachedVisitKey = `visit_${userId}_${retailerId}_${today}`;
 
                     // If already cached, no need to hit Supabase again
@@ -3204,7 +3283,7 @@ export const VisitCard = ({
                   ? "Check in first to place order"
                   : `Order${
                       visit.orderValue || hasOrderToday
-                        ? ` (₹${visit.orderValue ? visit.orderValue.toLocaleString() : "Order Placed"})`
+                        ? ` (${visit.orderValue ? format(visit.orderValue) : "Order Placed"})`
                         : ""
                     }`
               }
@@ -3213,8 +3292,29 @@ export const VisitCard = ({
               <span className="text-xs">Order</span>
             </Button>
 
-            <Button 
-              variant={(hasRetailerFeedback || hasCompetitionData) ? "default" : "outline"} 
+            <Button
+              variant={isNoOrderMarked ? "default" : "outline"}
+              size="sm"
+              className={`p-1.5 sm:p-2 h-8 sm:h-10 text-xs sm:text-sm flex flex-col items-center gap-0.5 ${
+                isNoOrderMarked ? "bg-destructive/10 text-destructive border-destructive/30" : ""
+              } ${
+                (isCheckInMandatory && !isCheckedIn && !proceedWithoutCheckIn && isCheckInEnabled) || !isTodaysVisit
+                  ? "opacity-50 cursor-not-allowed"
+                  : ""
+              }`}
+              onClick={handleNoOrderClick}
+              title={
+                isNoOrderMarked
+                  ? `No Order (${noOrderReason.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')})`
+                  : "No Order - Mark this visit as unproductive"
+              }
+            >
+              <Ban size={12} className="sm:size-3.5" />
+              <span className="text-xs">No Order</span>
+            </Button>
+
+            <Button
+              variant={(hasRetailerFeedback || hasCompetitionData) ? "default" : "outline"}
               size="sm" 
               className={`p-1.5 sm:p-2 h-8 sm:h-10 text-xs sm:text-sm flex flex-col items-center gap-0.5 ${
                 (hasRetailerFeedback || hasCompetitionData) ? "bg-success text-success-foreground" : ""
@@ -3229,42 +3329,6 @@ export const VisitCard = ({
             >
               <MessageSquare size={12} className="sm:size-3.5" />
               <span className="text-xs">Feedback</span>
-            </Button>
-
-            <Button variant="outline" size="sm" className="p-1.5 sm:p-2 h-8 sm:h-10 text-xs sm:text-sm flex flex-col items-center gap-0.5 border-primary/50 hover:bg-primary/10" onClick={async () => {
-            try {
-              const {
-                data: {
-                  user
-                }
-              } = await supabase.auth.getUser();
-              if (!user) {
-                toast({
-                  title: 'Login required',
-                  description: 'Please sign in first.',
-                  variant: 'destructive'
-                });
-                return;
-              }
-              const today = getLocalTodayDate();
-              const retailerId = (visit.retailerId || visit.id) as string;
-              const visitId = await ensureVisit(user.id, retailerId, today);
-              setCurrentVisitId(visitId);
-
-              // Record action for time tracking (offline-first, device time)
-              await recordAction('ai');
-              setShowAIInsights(true);
-            } catch (err: any) {
-              console.error('Open AI insights error', err);
-              toast({
-                title: 'Unable to open',
-                description: err.message || 'Try again.',
-                variant: 'destructive'
-              });
-            }
-          }} title="AI Insights - Get personalized visit recommendations">
-              <Sparkles size={12} className="sm:size-3.5 text-primary" />
-              <span className="text-xs">AI</span>
             </Button>
           </div>
 
@@ -3318,33 +3382,60 @@ export const VisitCard = ({
                     )}
                     <div className="flex justify-between items-center text-xs">
                       <span className="text-muted-foreground">Total Amount:</span>
-                      <span className="font-semibold">₹{Math.round(actualOrderValue).toLocaleString()}</span>
+                      <span className="font-semibold">{format(Math.round(actualOrderValue))}</span>
                     </div>
                     <div className="flex justify-between items-center text-xs">
                       <span className="text-success">Paid Amount:</span>
-                      <span className="font-medium text-success">₹{Math.round(paidTodayAmount).toLocaleString()}</span>
+                      <span className="font-medium text-success">{format(Math.round(paidTodayAmount))}</span>
                     </div>
                     <div className="flex justify-between items-center text-xs">
                       <span className="text-warning">Pending Amount:</span>
-                      <span className="font-medium text-warning">₹{Math.round(creditPendingAmount).toLocaleString()}</span>
+                      <span className="font-medium text-warning">{format(Math.round(creditPendingAmount))}</span>
                     </div>
-                    {oldPaymentsCleared.amount > 0 && (
-                      <div className="flex justify-between items-start text-xs pt-1 mt-1 border-t border-amber-200 dark:border-amber-700">
-                        <span className="text-muted-foreground">
-                          Old payment cleared (FIFO):
-                          {oldPaymentsCleared.lastDate && (
-                            <span className="block text-[10px] text-muted-foreground/80">
-                              on {new Date(oldPaymentsCleared.lastDate).toLocaleDateString('en-IN', {
-                                day: '2-digit', month: 'short', year: 'numeric',
-                              })}
+                    {(() => {
+                      // Prefer per-order previous_pending_cleared (authoritative on orders table)
+                      // and only fall back to the payment-allocations lookup when the orders
+                      // column is empty. Show a per-order breakdown when >1 order in the day
+                      // and more than one contributed to clearing old dues.
+                      const perOrderContribs = ordersTodayList
+                        .map((o: any) => ({
+                          inv: o.invoice_number || `#${String(o.id).slice(0, 6)}`,
+                          amt: Number(o.previous_pending_cleared || 0),
+                        }))
+                        .filter(x => x.amt > 0);
+                      const sumFromOrders = perOrderContribs.reduce((s, x) => s + x.amt, 0);
+                      const displayAmount = sumFromOrders > 0 ? sumFromOrders : oldPaymentsCleared.amount;
+                      if (displayAmount <= 0) return null;
+                      return (
+                        <div className="pt-1 mt-1 border-t border-amber-200 dark:border-amber-700 space-y-1">
+                          <div className="flex justify-between items-start text-xs">
+                            <span className="text-muted-foreground">
+                              Old payment cleared (FIFO):
+                              {oldPaymentsCleared.lastDate && (
+                                <span className="block text-[10px] text-muted-foreground/80">
+                                  on {new Date(oldPaymentsCleared.lastDate).toLocaleDateString('en-IN', {
+                                    day: '2-digit', month: 'short', year: 'numeric',
+                                  })}
+                                </span>
+                              )}
                             </span>
+                            <span className="font-medium text-success">
+                              {format(Math.round(displayAmount))}
+                            </span>
+                          </div>
+                          {perOrderContribs.length > 1 && (
+                            <div className="pl-2 space-y-0.5">
+                              {perOrderContribs.map((c) => (
+                                <div key={c.inv} className="flex justify-between text-[10px] text-muted-foreground">
+                                  <span>via {c.inv}</span>
+                                  <span>{format(Math.round(c.amt))}</span>
+                                </div>
+                              ))}
+                            </div>
                           )}
-                        </span>
-                        <span className="font-medium text-success">
-                          ₹{Math.round(oldPaymentsCleared.amount).toLocaleString()}
-                        </span>
-                      </div>
-                    )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   
                   
@@ -3384,7 +3475,7 @@ export const VisitCard = ({
                                 )}
                               </div>
                               <div className="flex items-center gap-2">
-                                <span className="font-semibold">₹{Math.round(order.total_amount).toLocaleString()}</span>
+                                <span className="font-semibold">{format(Math.round(order.total_amount))}</span>
                                 <OrderSyncBadge status={orderSyncStatuses[order.id]} />
                                 <span className="text-muted-foreground">{isExpanded ? '▲' : '▼'}</span>
                               </div>
@@ -3426,9 +3517,9 @@ export const VisitCard = ({
                           <div key={idx} className="flex justify-between items-start gap-2 text-xs py-1">
                             <span className="flex-1 min-w-0 break-words">{it.product_name}</span>
                             <div className="flex-shrink-0 text-right">
-                              <span className="font-medium">{qtyDisplay} × ₹{it.actualRate.toFixed(2)}</span>
+                              <span className="font-medium">{qtyDisplay} × {format(it.actualRate)}</span>
                               {it.actualRate.toFixed(2) !== it.rate.toFixed(2) && it.rate > 0 && (
-                                <div className="text-[10px] text-muted-foreground line-through">₹{it.rate.toFixed(2)}</div>
+                                <div className="text-[10px] text-muted-foreground line-through">{format(it.rate)}</div>
                               )}
                             </div>
                           </div>
@@ -3454,19 +3545,21 @@ export const VisitCard = ({
                         created_at: o.created_at
                       }))} customerPhone={visit.phone} className="w-full" />
                       
-                      {/* Cancel Order Button */}
-                      <Button 
-                        variant="outline"
-                        size="sm"
-                        className="w-full text-destructive border-destructive/30 hover:bg-destructive/10"
-                        onClick={() => setShowCancelOrderDialog(true)}
-                      >
-                        <Ban size={14} className="mr-2" />
-                        Cancel Order
-                      </Button>
+                      {/* Cancel Order Button — gated by the Order cancel policy switch + action_order_cancel */}
+                      {editPolicy.cancel_enabled && canCancelPerm && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="w-full text-destructive border-destructive/30 hover:bg-destructive/10"
+                          onClick={() => setShowCancelOrderDialog(true)}
+                        >
+                          <Ban size={14} className="mr-2" />
+                          Cancel Order
+                        </Button>
+                      )}
 
                       {/* Edit Order Button (Phase 2b-3b) — gated by operations_config + can_edit_order RPC */}
-                      {editPolicy.edit_enabled && canEditPerm && (() => {
+                      {editPolicy.edit_enabled && editPolicy.edit_visible_in_visit_card && canEditPerm && (() => {
                         const editable = ordersTodayList.filter(
                           (o: any) => editableOrderIds.has(o.id),
                         );
@@ -3528,7 +3621,7 @@ export const VisitCard = ({
                           <span className="font-medium">
                             {o.invoice_number ? `Invoice ${o.invoice_number}` : `Order ${o.id.slice(0, 8)}`}
                           </span>
-                          <span className="text-muted-foreground">₹{Number(o.total_amount || 0).toLocaleString('en-IN')}</span>
+                          <span className="text-muted-foreground">{format(Number(o.total_amount || 0))}</span>
                         </div>
                         {o.distributor_name && (
                           <div className="text-xs text-muted-foreground mt-0.5">{o.distributor_name}</div>
@@ -3587,7 +3680,7 @@ export const VisitCard = ({
                     }
                   } = await supabase.auth.getUser();
                   if (user) {
-                    const today = getLocalTodayDate();
+                    const today = effectiveVisitDate;
                     const retailerId = visit.retailerId || visit.id;
 
                     // Auto check-out any previous in-progress visit before phone order
@@ -3782,7 +3875,7 @@ export const VisitCard = ({
                           }
                         } = await supabase.auth.getUser();
                         if (user) {
-                          const today = getLocalTodayDate();
+                          const today = effectiveVisitDate;
                           const retailerId = visit.retailerId || visit.id;
 
                           // Auto check-out any previous in-progress visit before proceeding
@@ -4045,9 +4138,33 @@ export const VisitCard = ({
                   <div className="text-xs text-muted-foreground">{hasCompetitionData ? 'View or update data' : 'Record competitor information'}</div>
                 </div>
               </Button>
+
+              {/* Feedback types an admin added. Rendered from configuration; the
+                  tiles above own their tables and screens, these do not. */}
+              <CustomFeedbackTiles
+                onPick={(t) => {
+                  recordAction('feedback').catch(() => {});
+                  setCustomFeedbackType(t);
+                  setShowFeedbackModal(false);
+                }}
+              />
             </div>
           </DialogContent>
         </Dialog>
+
+        {/* Rendered here rather than inside the options menu, which unmounts
+            when a tile is picked. */}
+        {customFeedbackType && (
+          <CustomFeedbackModal
+            open={!!customFeedbackType}
+            onClose={() => setCustomFeedbackType(null)}
+            module={customFeedbackType.module}
+            moduleLabel={customFeedbackType.label}
+            retailerId={(visit.retailerId || visit.id) as string}
+            retailerName={visit.retailerName}
+            visitId={currentVisitId || visit.id}
+          />
+        )}
 
         <StockCycleModal isOpen={showStockCycleModal} onClose={() => setShowStockCycleModal(false)} visitId={currentVisitId || visit.id} retailerId={(visit.retailerId || visit.id) as string} retailerName={visit.retailerName} />
 

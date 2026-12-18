@@ -46,15 +46,19 @@ export function CompetencyFrameworkDialog() {
               <div className="space-y-2 text-sm text-muted-foreground">
                 <div className="flex items-start gap-2 bg-muted/50 p-3 rounded-lg">
                   <CheckCircle2 className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-                  <p><strong>Your Average:</strong> We look at your last 3 months to understand your normal performance level.</p>
+                  <p><strong>Once a month:</strong> On the 1st, every score is calculated for the month that just ended.</p>
                 </div>
                 <div className="flex items-start gap-2 bg-muted/50 p-3 rounded-lg">
                   <CheckCircle2 className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-                  <p><strong>Daily Rate:</strong> We measure visits per day, sales per visit - so early month doesn't hurt your score.</p>
+                  <p><strong>Points per part:</strong> Each area is split into parts (for example "visits completed" or "photo taken"). You earn points on each part; your score is points earned ÷ points available.</p>
                 </div>
                 <div className="flex items-start gap-2 bg-muted/50 p-3 rounded-lg">
                   <CheckCircle2 className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-                  <p><strong>Improvement:</strong> Are you getting better? Staying same? That affects your score.</p>
+                  <p><strong>Your own history:</strong> Some parts compare you with your own average of the previous 3 months.</p>
+                </div>
+                <div className="flex items-start gap-2 bg-muted/50 p-3 rounded-lg">
+                  <CheckCircle2 className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
+                  <p><strong>Fair when data is missing:</strong> If a part has no data that month (for example no credit orders), it is left out instead of counted against you.</p>
                 </div>
               </div>
             </section>
@@ -63,17 +67,17 @@ export function CompetencyFrameworkDialog() {
             <section className="space-y-3">
               <h3 className="font-semibold text-base flex items-center gap-2">
                 <Award className="h-4 w-4 text-amber-500" />
-                The 7 Areas We Measure
+                The Areas We Measure
               </h3>
               <div className="grid gap-2 text-sm">
-                <CompetencyItem emoji="🗺️" name="Territory Coverage" desc="How well you cover all your assigned areas" />
-                <CompetencyItem emoji="⚡" name="Productivity" desc="Orders placed per visit" />
-                <CompetencyItem emoji="💰" name="Revenue Generation" desc="Sales value you bring in" />
-                <CompetencyItem emoji="⏰" name="Discipline" desc="Attendance and working hours" />
-                <CompetencyItem emoji="🏪" name="Retailer Development" desc="Growing relationships with shops" />
-                <CompetencyItem emoji="📦" name="Product Mix" desc="Selling variety of products" />
-                <CompetencyItem emoji="💳" name="Collection" desc="Timely payment collection" />
+                <CompetencyItem emoji="🗺️" name="Visit Discipline" desc="Completing planned visits with check-in photo and check-out" />
+                <CompetencyItem emoji="⚡" name="Order Conversion" desc="Visits that end in an order, and order value" />
+                <CompetencyItem emoji="📈" name="Productivity" desc="Store calls and productive calls per working day" />
+                <CompetencyItem emoji="🏪" name="Coverage" desc="Your retailers and planned beats visited" />
+                <CompetencyItem emoji="⏰" name="Attendance" desc="Days present, on-time start, day closed properly" />
+                <CompetencyItem emoji="💳" name="Collection" desc="Credit collected and orders paid upfront" />
               </div>
+              <p className="text-xs text-muted-foreground">Managers are scored on their team's results, coaching, planning and coverage.</p>
             </section>
 
             {/* Score Meaning */}
@@ -85,9 +89,8 @@ export function CompetencyFrameworkDialog() {
               <div className="grid grid-cols-2 gap-2 text-sm">
                 <ScoreBand color="bg-emerald-500" range="85-100" label="Exceptional" />
                 <ScoreBand color="bg-green-500" range="70-84" label="Strong" />
-                <ScoreBand color="bg-yellow-500" range="50-69" label="Developing" />
-                <ScoreBand color="bg-orange-500" range="30-49" label="Needs Support" />
-                <ScoreBand color="bg-red-500" range="0-29" label="Critical" />
+                <ScoreBand color="bg-yellow-500" range="55-69" label="Developing" />
+                <ScoreBand color="bg-red-500" range="0-54" label="Needs Improvement" />
               </div>
             </section>
 

@@ -1,8 +1,12 @@
 import { useState, useEffect, useRef } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { compressImageFile, compressToTargetSize } from "@/utils/imageCompression";
 import { useTranslation } from "react-i18next";
 import { Layout } from "@/components/Layout";
-import { Plus, MapPin, Phone, Store, Camera, Tag, X, ScanLine, Check, ChevronsUpDown, WifiOff, ChevronDown, Pencil, ArrowLeft, User, MessageCircle, MessageSquare } from "lucide-react";
+import { Plus, MapPin, Phone, Store, Camera, Tag, X, ScanLine, Check, ChevronsUpDown, WifiOff, ChevronDown, Pencil, ArrowLeft, User, MessageCircle, MessageSquare, Loader2 } from "lucide-react";
+import { StateSelect } from "@/components/common/StateSelect";
+import { usePincodeLookup } from "@/hooks/usePincodeLookup";
+import { partsFromNominatim } from "@/lib/geocodeAddress";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,14 +24,18 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { OptionPicker } from "@/components/retailer/OptionPicker";
+import { useRetailerFormConfig } from "@/hooks/useRetailerFormConfig";
+import { missingRequired, type RequiredKey } from "@/lib/retailerFormConfig";
 import { useOfflineRetailers } from "@/hooks/useOfflineRetailers";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { useConnectivity } from "@/hooks/useConnectivity";
 import { useCompanyData } from "@/hooks/useCompanyData";
 import { AddressSearch } from "@/components/common/AddressSearch";
-import { AddressRegionFields } from "@/components/common/AddressRegionFields";
-import { DEFAULT_COUNTRY, regionFromNominatim, type AddressSuggestion } from "@/lib/addressLookup";
+import { DEFAULT_COUNTRY, type AddressSuggestion } from "@/lib/addressLookup";
+import { RetailerCurrencyField } from "@/components/retailer/RetailerCurrencyField";
+import { useRetailerCurrencyConfig, useDistributorCurrency } from "@/hooks/useRetailerCurrency";
 
 export const AddRetailer = () => {
   const { t } = useTranslation();
@@ -72,7 +80,9 @@ export const AddRetailer = () => {
         manual_credit_score: editingRetailer.manual_credit_score?.toString() || "",
         state: editingRetailer.state || "",
         pincode: editingRetailer.pincode || "",
-        country: editingRetailer.country || ""
+        city: editingRetailer.city || "",
+        country: editingRetailer.country || "",
+        district: editingRetailer.district || ""
       };
     }
     return {
@@ -99,14 +109,31 @@ export const AddRetailer = () => {
       manual_credit_score: "",
       state: "",
       pincode: "",
-      country: DEFAULT_COUNTRY
+      city: "",
+      country: DEFAULT_COUNTRY,
+      district: ""
     };
   });
   
+  // Transaction currency (multi-currency onboarding). null = inherit default.
+  const [currency, setCurrency] = useState<string | null>(editingRetailer?.currency ?? null);
+  const [currencyTouched, setCurrencyTouched] = useState(false);
+
   // State to track the scanned board photo URL
   const [scannedBoardPhotoUrl, setScannedBoardPhotoUrl] = useState<string | null>(null);
   
-  const contactTitles = ["Shop owner", "Support staff", "Family member", "Others"];
+  // Default currency for NEW retailers: distributor's currency, else company base currency.
+  const primaryDistributorId = retailerData.selectedDistributors?.[0] || null;
+  const { data: currencyConfig } = useRetailerCurrencyConfig();
+  const { data: distributorCurrency } = useDistributorCurrency(primaryDistributorId);
+  useEffect(() => {
+    if (isEditMode || currencyTouched || !currencyConfig?.multiEnabled) return;
+    setCurrency(distributorCurrency || currencyConfig.baseCurrency || null);
+  }, [isEditMode, currencyTouched, currencyConfig, distributorCurrency]);
+
+  // Lists and mandatory fields come from Retailer Management > Form & Lists.
+  const { config: formConfig } = useRetailerFormConfig();
+  const star = (key: RequiredKey) => (formConfig.required.includes(key) ? ' *' : '');
 
   const [isSaving, setIsSaving] = useState(false);
   const [validationErrors, setValidationErrors] = useState<{[key: string]: string}>({});
@@ -140,9 +167,7 @@ export const AddRetailer = () => {
   const [contactSending, setContactSending] = useState<null | 'whatsapp' | 'call'>(null);
 
 
-  const categories = ["Category A", "Category B", "Category C"];
   const parentTypes = ["Company", "Super Stockist", "Distributor"];
-  const retailTypes = ["Individual stall", "Kirana store", "Super market", "Bakery", "Milk Parlour", "Hotel", "Restaurants", "Catering Services", "Business Office", "Others"];
   const potentials = ["High", "Medium", "Low"];
   
   // All Indian states and union territories
@@ -156,7 +181,8 @@ export const AddRetailer = () => {
     "Andaman and Nicobar Islands", "Chandigarh", "Dadra and Nagar Haveli and Daman and Diu",
     "Delhi", "Jammu and Kashmir", "Ladakh", "Lakshadweep", "Puducherry"
   ];
-  const [customRetailType, setCustomRetailType] = useState("");
+  const fieldError = (field: string) =>
+    validationErrors[field] ? <p className="text-sm text-destructive">{validationErrors[field]}</p> : null;
 
   // Load all distributors from distributors table (cache-fallback when offline)
   const loadDistributors = async () => {
@@ -182,17 +208,26 @@ export const AddRetailer = () => {
       return;
     }
 
-    const { data, error } = await supabase
-      .from('distributors')
-      .select('id, name')
-      .eq('status', 'active')
-      .order('name');
+    // Only the distributors this user serves. Someone with no assignment is
+    // unrestricted and still gets all of them, so this cannot empty the
+    // dropdown for a rep who has not been assigned yet.
+    const { data: me } = await supabase.auth.getUser();
+    const { data, error } = await supabase.rpc('distributors_for_user', {
+      p_user_id: me?.user?.id,
+    });
 
     if (error) {
       console.error('Failed to load distributors, falling back to cache:', error);
       await loadFromCache();
     } else {
-      setDistributors(data || []);
+      const rows = (data as any[]) || [];
+      setDistributors(rows.map((d) => ({ id: d.id, name: d.name })));
+      // Their primary distributor is pre-selected, which is the whole point of
+      // marking one.
+      const primary = rows.find((d) => d.is_primary);
+      if (primary && !isEditMode && !retailerData.selectedDistributors?.length) {
+        handleInputChange("selectedDistributors", [primary.id]);
+      }
     }
   };
 
@@ -479,7 +514,7 @@ export const AddRetailer = () => {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name')
+        .select('id, full_name').match(ACTIVE_PROFILE)
         .order('full_name');
 
       if (error) throw error;
@@ -626,6 +661,8 @@ export const AddRetailer = () => {
           state: r.state ?? prev.state,
           pincode: r.pincode ?? prev.pincode,
           country: r.country ?? prev.country,
+          city: r.city ?? prev.city,
+          district: r.district ?? prev.district,
         }));
         savedRegionLoadedRef.current = true;
         if (r.photo_url) setCapturedPhotoPreview(r.photo_url);
@@ -685,6 +722,9 @@ export const AddRetailer = () => {
       pincode: s.pincode,
       state: s.state,
       country: s.country || prev.country,
+      // They belong to the old address; the PIN code lookup fills them again.
+      city: '',
+      district: '',
     }));
     setValidationErrors(prev => ({ ...prev, address: '' }));
     const missing = [!s.pincode && 'PIN code', !s.state && 'state'].filter(Boolean).join(' and ');
@@ -694,6 +734,27 @@ export const AddRetailer = () => {
       duration: 3000,
     });
   };
+
+  const { place: pinPlace, loading: pinLoading } = usePincodeLookup(retailerData.pincode);
+
+  /* Fill State / Country / City from the pincode, once per pincode. Running it
+     again on every render would undo a correction -- which matters on the 52
+     pincodes that straddle a state border. City is taken from the taluka only,
+     never the district: for 110025 the district is "South East", which is a
+     division of Delhi rather than anywhere you would address a parcel. */
+  const pinFilledFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pinPlace || pinFilledFor.current === pinPlace.pincode) return;
+    pinFilledFor.current = pinPlace.pincode;
+    setRetailerData((prev: any) => {
+      const next = { ...prev };
+      if (pinPlace.state) next.state = pinPlace.state;
+      if (!String(prev.country || '').trim()) next.country = pinPlace.country;
+      if (!String(prev.city || '').trim() && pinPlace.taluka) next.city = pinPlace.taluka;
+      if (pinPlace.district) next.district = pinPlace.district;
+      return next;
+    });
+  }, [pinPlace]);
 
   const handleDistributorToggle = (distributorId: string, distributorName: string) => {
     setRetailerData(prev => {
@@ -1053,7 +1114,7 @@ export const AddRetailer = () => {
       contact_name: retailerData.contactName || null,
       contact_title: retailerData.contactTitle || null,
       gst_number: retailerData.gstNumber || null,
-      phone: retailerData.phone,
+      phone: retailerData.phone || null,
       address: retailerData.address,
       category: retailerData.category || null,
       beat_id: beatId,
@@ -1071,10 +1132,13 @@ export const AddRetailer = () => {
       longitude: retailerData.longitude ? parseFloat(retailerData.longitude) : null,
       manual_credit_score: retailerData.manual_credit_score ? parseFloat(retailerData.manual_credit_score) : null,
       state: retailerData.state || null,
-      pincode: retailerData.pincode.trim() || null,
-      country: retailerData.country.trim() || null,
+      pincode: retailerData.pincode || null,
+      city: retailerData.city || null,
+      country: retailerData.country || null,
+      district: retailerData.district || null,
       owner_id: selectedOwnerId || null,
       owner_name: selectedOwnerName || null,
+      ...(currencyConfig?.multiEnabled ? { currency: currency || null } : {}),
     };
 
     if (isEditMode && editingRetailer?.id) {
@@ -1082,6 +1146,8 @@ export const AddRetailer = () => {
       if (!savedRegionLoadedRef.current) {
         if (!payload.pincode) delete payload.pincode;
         if (!payload.country) delete payload.country;
+        if (!payload.city) delete payload.city;
+        if (!payload.district) delete payload.district;
       }
       try {
         const { error } = await supabase
@@ -1138,8 +1204,18 @@ export const AddRetailer = () => {
       // Note: Welcome message no longer auto-sent. User chooses WhatsApp/SMS/Call from post-save dialog.
 
       if (result.success) {
+        if (result.data?.id && !result.offline) {
+          const { awardRetailerCreated } = await import('@/utils/gamificationEventDispatcher');
+          awardRetailerCreated({
+            id: result.data.id,
+            latitude: payload.latitude,
+            longitude: payload.longitude,
+            source: 'add_retailer',
+          });
+        }
         let title = 'Retailer Created';
         let description = `${retailerData.name} created successfully.`;
+
 
         if (result.offline) {
           title = 'Retailer Saved Offline';
@@ -1212,18 +1288,16 @@ export const AddRetailer = () => {
     const errors: {[key: string]: string} = {};
     
     if (!retailerData.name) errors.name = "Retailer name is required";
-    if (!retailerData.phone) errors.phone = "Phone number is required";
     if (!retailerData.address) errors.address = "Address is required";
-    if (!retailerData.retailType) errors.retailType = "Retailer type is required";
-    if (!retailerData.category) errors.category = "Category is required";
     if (!selectedBeat || selectedBeat === 'unassigned') errors.beat = "Beat selection is required";
-    if (!retailerData.parentType) errors.parentType = "Parent type is required";
     if (retailerData.parentType === "Distributor" && (!retailerData.selectedDistributors || retailerData.selectedDistributors.length === 0)) {
       errors.distributor = "Distributor selection is required";
     }
-    if (!retailerData.latitude || !retailerData.longitude) {
-      errors.location = "GPS location is required - please tap 'Get Location' button";
-    }
+    Object.assign(errors, missingRequired(
+      formConfig,
+      { ...retailerData, territory: selectedTerritoryId },
+      { offline: connectivityStatus === 'offline' },
+    ));
     
     return errors;
   };
@@ -1253,6 +1327,9 @@ export const AddRetailer = () => {
         parentType: 'beat',
         retailType: 'name',
         category: 'name',
+        contactTitle: 'contactName',
+        state: 'retailer-state',
+        territory: 'beat',
       };
       const targetId = idMap[firstKey] || firstKey;
       requestAnimationFrame(() => {
@@ -1343,7 +1420,8 @@ export const AddRetailer = () => {
                   {/* Retailer Photo */}
                   <div className="flex flex-col items-center text-center p-3 bg-background rounded-lg border border-border min-h-[180px]">
                     <Camera className="h-8 w-8 text-muted-foreground mb-1 flex-shrink-0" />
-                    <Label className="text-xs font-semibold mb-0.5">{t('retailer.retailerPhoto')}</Label>
+                    <Label className="text-xs font-semibold mb-0.5">{t('retailer.retailerPhoto')}{star('photo')}</Label>
+                    {fieldError('photo_url')}
                     <p className="text-[10px] text-muted-foreground mb-2 flex-1 leading-tight">
                       {t('retailer.photoDesc')}
                     </p>
@@ -1435,12 +1513,13 @@ export const AddRetailer = () => {
                   onChange={(e) => handleInputChange("name", e.target.value)}
                   className="bg-background"
                 />
+                {fieldError('name')}
               </div>
 
               {/* Contact Name and Title - Under Retailer Name */}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="contactName">Contact Name</Label>
+                  <Label htmlFor="contactName">Contact Name{star('contact_name')}</Label>
                   <Input
                     id="contactName"
                     placeholder="Enter contact person name"
@@ -1448,27 +1527,23 @@ export const AddRetailer = () => {
                     onChange={(e) => handleInputChange("contactName", e.target.value)}
                     className="bg-background"
                   />
+                  {fieldError('contactName')}
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="contactTitle">Title</Label>
-                  <Select 
-                    value={retailerData.contactTitle} 
-                    onValueChange={(value) => handleInputChange("contactTitle", value)}
-                  >
-                    <SelectTrigger className="bg-background">
-                      <SelectValue placeholder="Select title" />
-                    </SelectTrigger>
-                    <SelectContent className="bg-background border z-50">
-                      {contactTitles.map((title) => (
-                        <SelectItem key={title} value={title}>{title}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Label htmlFor="contactTitle">Title{star('contact_title')}</Label>
+                  <OptionPicker
+                    value={retailerData.contactTitle}
+                    options={formConfig.contactTitles}
+                    onChange={(value) => handleInputChange("contactTitle", value)}
+                    placeholder="Select title"
+                    triggerClassName="bg-background"
+                  />
+                  {fieldError('contactTitle')}
                 </div>
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="gstNumber">{t('retailer.gstNumber')}</Label>
+                <Label htmlFor="gstNumber">{t('retailer.gstNumber')}{star('gst_number')}</Label>
                 <Input
                   id="gstNumber"
                   placeholder={t('retailer.enterGstNumber')}
@@ -1476,10 +1551,20 @@ export const AddRetailer = () => {
                   onChange={(e) => handleInputChange("gstNumber", e.target.value)}
                   className="bg-background"
                 />
+                {fieldError('gstNumber')}
               </div>
 
+              <RetailerCurrencyField
+                className="space-y-1"
+                value={currency}
+                onChange={(v) => { setCurrencyTouched(true); setCurrency(v); }}
+                retailerId={isEditMode ? editingRetailer?.id : null}
+              />
+
+
+
               <div className="space-y-2">
-                <Label htmlFor="phone">{t('retailer.phone')} *</Label>
+                <Label htmlFor="phone">{t('retailer.phone')}{star('phone')}</Label>
                 <Input
                   id="phone"
                   data-testid="retailer-phone-input"
@@ -1489,6 +1574,7 @@ export const AddRetailer = () => {
                   onChange={(e) => handleInputChange("phone", e.target.value)}
                   className="bg-background"
                 />
+                {fieldError('phone')}
               </div>
 
               <div className="space-y-2">
@@ -1781,17 +1867,21 @@ export const AddRetailer = () => {
                           if (address.state) parts.push(address.state);
                           if (address.postcode) parts.push(address.postcode);
                           const formattedAddress = parts.length > 0 ? parts.join(', ') : data.display_name || `${lat}, ${lon}`;
-                          handleInputChange('address', formattedAddress);
-                          {
-                            // The located address also tells PIN code, state and country.
-                            const region = regionFromNominatim(data);
-                            setRetailerData(prev => ({
-                              ...prev,
-                              pincode: region.pincode || prev.pincode,
-                              state: region.state || prev.state,
-                              country: region.country || prev.country,
-                            }));
-                          }
+                          /* Keep the structured fields the geocoder already
+                             returned, instead of only the joined string. Set
+                             together with the address so one GPS tap fills the
+                             whole block; the pincode then refines State via
+                             pincode_master, which is authoritative. */
+                          const geo = partsFromNominatim(address);
+                          setRetailerData((prev: any) => ({
+                            ...prev,
+                            address: formattedAddress,
+                            ...(geo.pincode ? { pincode: geo.pincode } : {}),
+                            ...(geo.city ? { city: geo.city } : {}),
+                            ...(geo.state ? { state: geo.state } : {}),
+                            ...(geo.district ? { district: geo.district } : {}),
+                            ...(geo.country ? { country: geo.country } : {}),
+                          }));
                           toast({ title: '✓ Address Found', description: 'Location fetched successfully', duration: 2000 });
                         } catch (geocodeError) {
                           console.error('Geocoding error:', geocodeError);
@@ -1845,11 +1935,6 @@ export const AddRetailer = () => {
                     <MapPin size={16} />
                   </Button>
                 </div>
-                <AddressRegionFields
-                  idPrefix="retailer"
-                  value={{ pincode: retailerData.pincode, state: retailerData.state, country: retailerData.country }}
-                  onChange={(patch) => setRetailerData(prev => ({ ...prev, ...patch }))}
-                />
                 <p className="text-xs text-muted-foreground">{t('retailer.gpsButton')} *</p>
                 {validationErrors.location && (
                   <p className="text-xs text-destructive mt-1">{validationErrors.location}</p>
@@ -1884,6 +1969,80 @@ export const AddRetailer = () => {
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground">Enter manually or use the GPS button above to auto-fill</p>
+
+                  {/* Pincode -> State / Country.
+                      `retailers` has carried pincode, city, state, country and
+                      district all along; this form only ever wrote `state`, and
+                      only from GPS or an external lookup, so the rest sat empty.
+                      The pincode resolves the others from pincode_master, which
+                      is local -- no network, so it still works in the field. */}
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="pincode" className="flex items-center gap-1.5">
+                        Pincode{star('pincode')}
+                        {pinLoading && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
+                      </Label>
+                      <Input
+                        id="pincode"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={retailerData.pincode}
+                        onChange={(e) => handleInputChange("pincode", e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        className="bg-background"
+                        placeholder="6 digits"
+                      />
+                      {fieldError('pincode')}
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="city">City / Town{star('city')}</Label>
+                      <Input
+                        id="city"
+                        value={retailerData.city}
+                        onChange={(e) => handleInputChange("city", e.target.value)}
+                        className="bg-background"
+                        placeholder="Town"
+                      />
+                      {fieldError('city')}
+                    </div>
+                  </div>
+
+                  {pinPlace && (
+                    <p className="text-xs flex items-start gap-1 text-muted-foreground -mt-1">
+                      <MapPin className="h-3 w-3 mt-0.5 shrink-0" />
+                      <span>
+                        {[pinPlace.taluka, pinPlace.district].filter(Boolean).join(', ')}
+                        {pinPlace.district || pinPlace.taluka ? ' · ' : ''}
+                        <span className="font-medium text-foreground">{pinPlace.state}</span>
+                        {pinPlace.confidence === 'ambiguous' && pinPlace.otherStates.length > 0 && (
+                          <span className="block text-amber-600 dark:text-amber-500">
+                            This pincode also covers {pinPlace.otherStates.join(', ')} — check the state.
+                          </span>
+                        )}
+                      </span>
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="retailer-state">State{star('state')}</Label>
+                      <StateSelect
+                        value={retailerData.state || ''}
+                        onChange={(next) => handleInputChange("state", next)}
+                      />
+                      {fieldError('state')}
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="country">Country{star('country')}</Label>
+                      <Input
+                        id="country"
+                        value={retailerData.country}
+                        onChange={(e) => handleInputChange("country", e.target.value)}
+                        className="bg-background"
+                        placeholder="India"
+                      />
+                      {fieldError('country')}
+                    </div>
+                  </div>
                     
                   {/* Google Maps Style Coordinate Display */}
                   {retailerData.latitude && retailerData.longitude && (
@@ -1948,64 +2107,30 @@ export const AddRetailer = () => {
               )}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Retail Type *</Label>
-                  <Select 
-                    value={retailerData.retailType === "Other" ? "Other" : retailerData.retailType} 
-                    onValueChange={(value) => {
-                      handleInputChange("retailType", value);
-                      if (value !== "Other") {
-                        setCustomRetailType("");
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="bg-background" data-testid="retailer-retail-type-select">
-                      <SelectValue placeholder="Select type" />
-                    </SelectTrigger>
-                    <SelectContent className="bg-background border z-50">
-                      {(() => {
-                        const list = [...retailTypes];
-                        const v = retailerData.retailType;
-                        if (v && v !== "Other" && !list.some(t => t.toLowerCase() === v.toLowerCase())) {
-                          list.unshift(v);
-                        }
-                        return list.map((type) => (
-                          <SelectItem key={type} value={type}>{type}</SelectItem>
-                        ));
-                      })()}
-                    </SelectContent>
-                  </Select>
-                  {retailerData.retailType === "Other" && (
-                    <Input
-                      placeholder="Enter custom retail type"
-                      value={customRetailType}
-                      onChange={(e) => {
-                        setCustomRetailType(e.target.value);
-                        handleInputChange("retailType", e.target.value);
-                      }}
-                      className="bg-background mt-2"
-                    />
-                  )}
+                  <Label>Retail Type{star('retail_type')}</Label>
+                  <OptionPicker
+                    value={retailerData.retailType}
+                    options={formConfig.retailTypes}
+                    allowCustom={formConfig.allowCustomType}
+                    onChange={(value) => handleInputChange("retailType", value)}
+                    placeholder="Select type"
+                    triggerClassName="bg-background"
+                    testId="retailer-retail-type-select"
+                  />
+                  {fieldError('retailType')}
                 </div>
 
                 <div className="space-y-2">
-                  <Label>{t('retailer.category')} *</Label>
-                  <Select value={retailerData.category} onValueChange={(value) => handleInputChange("category", value)}>
-                    <SelectTrigger className="bg-background" data-testid="retailer-category-select">
-                      <SelectValue placeholder={t('retailer.selectCategory')} />
-                    </SelectTrigger>
-                    <SelectContent className="bg-background border z-50">
-                      {(() => {
-                        const list = [...categories];
-                        const v = retailerData.category;
-                        if (v && !list.some(c => c.toLowerCase() === v.toLowerCase())) {
-                          list.unshift(v);
-                        }
-                        return list.map((category) => (
-                          <SelectItem key={category} value={category}>{category}</SelectItem>
-                        ));
-                      })()}
-                    </SelectContent>
-                  </Select>
+                  <Label>{t('retailer.category')}{star('category')}</Label>
+                  <OptionPicker
+                    value={retailerData.category}
+                    options={formConfig.categories}
+                    onChange={(value) => handleInputChange("category", value)}
+                    placeholder={t('retailer.selectCategory')}
+                    triggerClassName="bg-background"
+                    testId="retailer-category-select"
+                  />
+                  {fieldError('category')}
                 </div>
               </div>
 
@@ -2074,7 +2199,7 @@ export const AddRetailer = () => {
 
                 {/* Territory Selection */}
                 <div className="space-y-2">
-                  <Label className="font-semibold">Assign to Territory</Label>
+                  <Label className="font-semibold">Assign to Territory{star('territory')}</Label>
                   <Popover open={territoryComboOpen} onOpenChange={setTerritoryComboOpen}>
                     <PopoverTrigger asChild>
                       <Button
@@ -2114,6 +2239,7 @@ export const AddRetailer = () => {
                                 key={territory.id}
                                 onSelect={() => {
                                   setSelectedTerritoryId(territory.id);
+                                  setValidationErrors(prev => ({ ...prev, territory: '' }));
                                   setTerritoryComboOpen(false);
                                 }}
                               >
@@ -2134,14 +2260,15 @@ export const AddRetailer = () => {
                       </Command>
                     </PopoverContent>
                   </Popover>
-                  <p className="text-xs text-muted-foreground">Optionally assign to a sales territory</p>
+                  {fieldError('territory')}
+                  {!star('territory') && <p className="text-xs text-muted-foreground">Optionally assign to a sales territory</p>}
                 </div>
               </div>
 
               {/* Distributor Selection */}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label className="font-semibold">Parent Type *</Label>
+                  <Label className="font-semibold">Parent Type{star('parent_type')}</Label>
                   <Select 
                     value={retailerData.parentType} 
                     onValueChange={(value) => {

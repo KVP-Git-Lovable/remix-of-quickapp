@@ -36,6 +36,7 @@ import { useAttendanceCache } from '@/hooks/useAttendanceCache';
 import { useWorkingDaysConfig } from '@/hooks/useWorkingDaysConfig';
 import { getSignedStorageUrl } from '@/utils/storageUtils';
 import { AttendanceCalendarView } from '@/components/attendance/AttendanceCalendarView';
+import { ProfilePictureUpload } from '@/components/ProfilePictureUpload';
 import { useQuery } from '@tanstack/react-query';
 
 // Processing steps for attendance
@@ -144,6 +145,8 @@ const Attendance = () => {
   const [showAbsentDaysDialog, setShowAbsentDaysDialog] = useState(false);
   const [isMarkingAttendance, setIsMarkingAttendance] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
+  // Profile photo gate: attendance is face-verified against the profile photo, so it must exist first.
+  const [profilePhotoGate, setProfilePhotoGate] = useState<{ userId: string; fullName: string; type: 'check-in' | 'check-out' } | null>(null);
   const [location, setLocation] = useState(null);
   const [leaveRefreshTrigger, setLeaveRefreshTrigger] = useState(0);
   const [selectedDateForMap, setSelectedDateForMap] = useState<Date | null>(null);
@@ -217,7 +220,7 @@ const Attendance = () => {
 
   const confirmStopTracking = async () => {
     if (!stopReason) {
-      toast({ title: 'Please select a reason', variant: 'destructive' });
+      toast({ title: t('attendance.selectReason'), variant: 'destructive' });
       return;
     }
 
@@ -235,7 +238,7 @@ const Attendance = () => {
       setStopReason('');
     } catch (error) {
       console.error('Error saving stop reason:', error);
-      toast({ title: 'Failed to save stop reason', variant: 'destructive' });
+      toast({ title: t('attendance.stopReasonFailed'), variant: 'destructive' });
     }
   };
 
@@ -506,31 +509,15 @@ const Attendance = () => {
         setFaceVerificationAttempts(0);
         // Continue to record attendance below without blocking
       } else if (confidence < 50) {
-        const newAttemptCount = faceVerificationAttempts + 1;
-        setFaceVerificationAttempts(newAttemptCount);
-        setProcessingState({ isProcessing: false, currentStep: null, stepMessage: '' });
-        
-        if (newAttemptCount < 2) {
-          // First attempt failed - ask to retry
-          toast({
-            title: `Face Verification Failed (Attempt ${newAttemptCount}/1) ❌`,
-            description: `Match confidence ${Math.round(confidence)}% is below 50%. Please try again with better lighting.`,
-            variant: "destructive"
-          });
-          setShowCamera(false);
-          setAttendanceType(null);
-          setIsMarkingAttendance(false);
-          return; // Do NOT record attendance, user can retry
-        } else {
-          // 2nd attempt - allow with warning
-          toast({
-            title: "Face Verification Bypassed ⚠️",
-            description: `After 1 failed attempt, attendance is allowed. Please update your profile photo if this persists.`,
-            variant: "default"
-          });
-          setFaceVerificationAttempts(0);
-          // Continue to record attendance below
-        }
+        // Low-confidence match — do NOT block. Record attendance on the first
+        // attempt with the computed matchStatus ('nomatch'), same insert path
+        // as a successful match.
+        setFaceVerificationAttempts(0);
+        toast({
+          title: "Face Verification Low Match ⚠️",
+          description: `Match confidence ${Math.round(confidence)}% is below 50%. Attendance recorded anyway — please update your profile photo if this persists.`,
+          variant: "default"
+        });
       } else {
         // Successful match - reset attempts counter
         setFaceVerificationAttempts(0);
@@ -677,6 +664,27 @@ const Attendance = () => {
         
         console.log('Check-out recorded successfully');
 
+        // Tell the home dashboard the day has ended. Only check-in used to
+        // announce itself, so the home card kept serving its check-in
+        // snapshot and went on offering "End My Day" after the day was over.
+        try {
+          await offlineStorage.init();
+          const endedRecord = {
+            ...(todaysAttendance || {}),
+            user_id: user.id,
+            date: today,
+            check_out_time: timestamp,
+            check_out_location: freshLocation,
+            check_out_address: `${freshLocation.latitude}, ${freshLocation.longitude}`,
+            check_out_photo_url: photoPath,
+            cached_at: new Date().toISOString(),
+          };
+          await offlineStorage.save(STORES.ATTENDANCE, endedRecord);
+          window.dispatchEvent(new CustomEvent('attendanceMarked', { detail: endedRecord }));
+        } catch (err) {
+          console.log('Check-out broadcast failed (non-critical):', err);
+        }
+
         // Mark all remaining planned visits as cancelled
         const { error: cancelError } = await supabase
           .from('visits')
@@ -797,7 +805,7 @@ const Attendance = () => {
               timestamp: new Date().toISOString(),
               freshLocation: location || { latitude: 0, longitude: 0 },
               photoPath: '',
-              matchStatus: 'override',
+              matchStatus: 'error', // must be one of match/partial/nomatch/error (DB check constraint)
               confidence: 0
             });
             setShowOverrideReasonDialog(true);
@@ -830,6 +838,25 @@ const Attendance = () => {
   };
 
   const markAttendance = async (type: 'check-in' | 'check-out') => {
+    // No profile photo yet: ask for it before anything else, then continue with attendance.
+    // If the lookup itself fails (e.g. offline) the existing flow carries on unchanged.
+    try {
+      const { data: { user: gateUser } } = await supabase.auth.getUser();
+      if (gateUser) {
+        const { data: gateProfile, error: gateError } = await supabase
+          .from('profiles')
+          .select('profile_picture_url, full_name')
+          .eq('id', gateUser.id)
+          .maybeSingle();
+        if (!gateError && gateProfile && !gateProfile.profile_picture_url) {
+          setProfilePhotoGate({ userId: gateUser.id, fullName: gateProfile.full_name || '', type });
+          return;
+        }
+      }
+    } catch {
+      // fall through to the normal flow
+    }
+
     // For check-out (End My Day), validate closing GRN if van sales is enabled
     if (type === 'check-out' && isVanSalesEnabled) {
       try {
@@ -1105,11 +1132,11 @@ const Attendance = () => {
                     })}
                   </div>
                   <div className="flex justify-between text-[10px] text-muted-foreground px-1">
-                    <span className="w-10 text-center">Location</span>
-                    <span className="w-10 text-center">Photo</span>
-                    <span className="w-10 text-center">Face</span>
-                    <span className="w-10 text-center">Save</span>
-                    <span className="w-10 text-center">Done</span>
+                    <span className="w-10 text-center">{t('attendance.stepLocation')}</span>
+                    <span className="w-10 text-center">{t('attendance.stepPhoto')}</span>
+                    <span className="w-10 text-center">{t('attendance.stepFace')}</span>
+                    <span className="w-10 text-center">{t('attendance.stepSave')}</span>
+                    <span className="w-10 text-center">{t('attendance.stepDone')}</span>
                   </div>
                 </div>
               </div>
@@ -1131,7 +1158,7 @@ const Attendance = () => {
             <Dialog open={showStopReasonDialog} onOpenChange={setShowStopReasonDialog}>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Why are you stopping tracking?</DialogTitle>
+                  <DialogTitle>{t('attendance.whyStopTracking')}</DialogTitle>
                 </DialogHeader>
                 <div className="space-y-4 pt-4">
                   <div className="space-y-2">
@@ -1255,12 +1282,12 @@ const Attendance = () => {
                   <div className="bg-green-100 dark:bg-green-900 p-4 rounded-lg border border-green-200 dark:border-green-800">
                     <div className="text-center">
                       <CheckCircle className="h-5 w-5 mx-auto mb-2 text-green-600" />
-                      <div className="font-semibold text-green-800 dark:text-green-200 text-sm">First Check In</div>
+                      <div className="font-semibold text-green-800 dark:text-green-200 text-sm">{t('attendance.firstCheckIn')}</div>
                       <div className="text-sm text-green-600 dark:text-green-400 mt-1">
                         {format(new Date(todaysAttendance.check_in_time), 'hh:mm a')}
                       </div>
                       <div className="text-xs text-green-500 mt-1">
-                        {todaysVisits.length === 0 ? 'No visits today' : `${todaysVisits.length} visit${todaysVisits.length === 1 ? '' : 's'} today`}
+                        {todaysVisits.length === 0 ? t('attendance.noVisitsToday') : `${todaysVisits.length} visit${todaysVisits.length === 1 ? '' : 's'} today`}
                       </div>
                     </div>
                   </div>
@@ -1268,8 +1295,8 @@ const Attendance = () => {
                   <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-lg border">
                     <div className="text-center text-gray-500 dark:text-gray-400">
                       <CheckCircle className="h-5 w-5 mx-auto mb-2" />
-                      <div className="font-semibold text-sm">First Check In</div>
-                      <div className="text-xs mt-1">Not started</div>
+                      <div className="font-semibold text-sm">{t('attendance.firstCheckIn')}</div>
+                      <div className="text-xs mt-1">{t('attendance.notStarted')}</div>
                     </div>
                   </div>
                 )}
@@ -1305,12 +1332,12 @@ const Attendance = () => {
                   <div className="bg-orange-100 dark:bg-orange-900 p-4 rounded-lg border border-orange-200 dark:border-orange-800">
                     <div className="text-center">
                       <LogOut className="h-5 w-5 mx-auto mb-2 text-orange-600" />
-                      <div className="font-semibold text-orange-800 dark:text-orange-200 text-sm">Last Check Out</div>
+                      <div className="font-semibold text-orange-800 dark:text-orange-200 text-sm">{t('attendance.lastCheckOut')}</div>
                       <div className="text-sm text-orange-600 dark:text-orange-400 mt-1">
                         {format(new Date(todaysAttendance.check_out_time), 'hh:mm a')}
                       </div>
                       <div className="text-xs text-orange-500 mt-1">
-                        {todaysVisits.length === 0 ? 'No visits today' : `${todaysVisits.length} visit${todaysVisits.length === 1 ? '' : 's'} today`}
+                        {todaysVisits.length === 0 ? t('attendance.noVisitsToday') : `${todaysVisits.length} visit${todaysVisits.length === 1 ? '' : 's'} today`}
                       </div>
                     </div>
                   </div>
@@ -1318,8 +1345,8 @@ const Attendance = () => {
                   <div className="bg-gray-100 dark:bg-gray-800 p-4 rounded-lg border">
                     <div className="text-center text-gray-500 dark:text-gray-400">
                       <LogOut className="h-5 w-5 mx-auto mb-2" />
-                      <div className="font-semibold text-sm">Last Check Out</div>
-                      <div className="text-xs mt-1">Not ended</div>
+                      <div className="font-semibold text-sm">{t('attendance.lastCheckOut')}</div>
+                      <div className="text-xs mt-1">{t('attendance.notEnded')}</div>
                     </div>
                   </div>
                 )}
@@ -1439,20 +1466,20 @@ const Attendance = () => {
                                   )}
                                   
                                   {isAbsent && !hasPendingRequest && !hasRejectedRequest && (
-                                    <Badge variant="destructive">Absent</Badge>
+                                    <Badge variant="destructive">{t('attendance.absent')}</Badge>
                                   )}
                                   
                                   {isRegularized && (
-                                    <Badge className="bg-purple-500 hover:bg-purple-600">Regularized</Badge>
+                                    <Badge className="bg-purple-500 hover:bg-purple-600">{t('attendance.regularized')}</Badge>
                                   )}
                                   
                                   {hasPendingRequest && (
-                                    <Badge className="bg-yellow-500 hover:bg-yellow-600">Pending Approval</Badge>
+                                    <Badge className="bg-yellow-500 hover:bg-yellow-600">{t('attendance.pendingApproval')}</Badge>
                                   )}
                                   
                                   {hasRejectedRequest && (
                                     <Badge variant="destructive" className="text-xs">
-                                      Rejected - Resubmit
+                                      {t('attendance.rejectedResubmit')}
                                     </Badge>
                                   )}
                                 </div>
@@ -1487,7 +1514,7 @@ const Attendance = () => {
                                           setSelectedDateForMap(new Date(record.date));
                                           await loadGPSPositionsForDate(recordDate);
                                         }}
-                                        title="Travel Heat Map"
+                                        title={t('attendance.travelHeatMap')}
                                       >
                                         <Route className="h-4 w-4" />
                                       </Button>
@@ -1527,7 +1554,7 @@ const Attendance = () => {
                                     onClick={() => {
                                       navigate(`/visits/retailers?date=${recordDate}&timeline=true`);
                                     }}
-                                    title="Timeline View"
+                                    title={t('visits.timelineView')}
                                   >
                                     <CalendarDays className="h-4 w-4" />
                                   </Button>
@@ -1537,7 +1564,7 @@ const Attendance = () => {
                                     variant={record.status === 'present' || isRegularized ? 'default' : 'destructive'}
                                     className="h-8 w-8"
                                     onClick={() => navigate(`/today-summary?date=${recordDate}`)}
-                                    title="Productivity Report"
+                                    title={t('attendance.productivityReport')}
                                   >
                                     <FileText className="h-4 w-4" />
                                   </Button>
@@ -1550,7 +1577,7 @@ const Attendance = () => {
                     ) : (
                       <div className="text-center text-muted-foreground py-8">
                         <Clock className="h-12 w-12 mx-auto mb-4 text-muted-foreground/50" />
-                        <p>No attendance records found for the selected period</p>
+                        <p>{t('attendance.noRecords')}</p>
                       </div>
                     )}
                   </div>
@@ -1580,6 +1607,33 @@ const Attendance = () => {
 
 
       {/* Camera Capture Component */}
+      <Dialog open={!!profilePhotoGate} onOpenChange={(open) => { if (!open) setProfilePhotoGate(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Add your profile photo first</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Attendance is verified against your profile photo. Add a clear photo of your face, then your{' '}
+            {profilePhotoGate?.type === 'check-out' ? 'check-out' : 'check-in'} will continue.
+          </p>
+          {profilePhotoGate && (
+            <div className="flex justify-center py-2">
+              <ProfilePictureUpload
+                userId={profilePhotoGate.userId}
+                fullName={profilePhotoGate.fullName}
+                size="lg"
+                onPhotoUpdate={() => {
+                  const pendingType = profilePhotoGate.type;
+                  setProfilePhotoGate(null);
+                  setTimeout(() => { markAttendance(pendingType); }, 300);
+                }}
+              />
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground text-center">Tap the camera button on the picture to take a photo or choose one.</p>
+        </DialogContent>
+      </Dialog>
+
       <CameraCapture
         isOpen={showCamera}
         onClose={() => {
@@ -1588,8 +1642,8 @@ const Attendance = () => {
           setAttendanceType(null);
         }}
         onCapture={handleCameraCapture}
-        title="Capture Photo for Attendance"
-        description="Position yourself in the frame and capture your photo"
+        title={t('attendance.capturePhotoTitle')}
+        description={t('attendance.capturePhotoDesc')}
       />
 
       {/* Regularization Request Modal */}
@@ -1623,7 +1677,7 @@ const Attendance = () => {
               check_in_location: freshLocation,
               check_in_address: `${freshLocation.latitude}, ${freshLocation.longitude}`,
               status: 'present',
-              face_verification_status: 'override',
+              face_verification_status: 'error', // DB check constraint allows only match/partial/nomatch/error; manual_override_reason records the override
               face_match_confidence: 0,
               manual_override_reason: reason
             } as any);
@@ -1648,8 +1702,8 @@ const Attendance = () => {
             description: "Attendance recorded with manual override reason.",
           });
         }}
-        title="Provide Override Reason"
-        description="After multiple failed attempts, please provide a reason to manually mark your attendance."
+        title={t('attendance.overrideReasonTitle')}
+        description={t('attendance.overrideReasonDesc')}
       />
     </Layout>
   );

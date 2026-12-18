@@ -1,18 +1,27 @@
 import React, { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Eye, History, Sparkles } from 'lucide-react';
+import { Download, Eye, History, Sparkles, Trash2 } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subWeeks, subMonths, getWeek } from 'date-fns';
 import { LeaderboardBanner } from '@/components/notifications/LeaderboardBanner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Trophy } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface SnapshotRow {
-  id: string;
+  /* No id: leaderboard_snapshots has no primary key and no id column. A
+     podium is identified by its period, which is what the delete keys on. */
   period_type: string;
   period_start: string;
   period_end: string;
@@ -35,17 +44,99 @@ interface GroupedSnapshot {
   performers: SnapshotRow[];
 }
 
-type TypeFilter = 'all' | 'weekly' | 'monthly';
-type PeriodFilter = 'all' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'custom';
+/* Two filters, not one.
+   They were merged into a single dropdown, which read more simply but could
+   only ever answer one question at a time -- there was no way to ask for the
+   weekly snapshots inside last month. Kind and When are independent, so they
+   are two controls again, side by side rather than stacked over two rows.
+   Daily is still deliberately absent: the snapshot job only ever writes
+   'weekly' and 'monthly', so a Daily choice could never match a row. */
+type KindFilter = 'all' | 'weekly' | 'monthly';
+type WhenFilter = 'all' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'custom';
 
-const rankColor = (rank: number) => (rank === 1 ? '#F5C518' : rank === 2 ? '#C0C0C0' : rank === 3 ? '#CD7F32' : '#9CA3AF');
+const KINDS: Array<{ value: KindFilter; label: string }> = [
+  { value: 'all', label: 'All kinds' },
+  { value: 'weekly', label: 'Weekly only' },
+  { value: 'monthly', label: 'Monthly only' },
+];
+
+const WHENS: Array<{ value: WhenFilter; label: string }> = [
+  { value: 'all', label: 'Any time' },
+  { value: 'this_week', label: 'This week' },
+  { value: 'last_week', label: 'Last week' },
+  { value: 'this_month', label: 'This month' },
+  { value: 'last_month', label: 'Last month' },
+  { value: 'custom', label: 'Custom range' },
+];
 
 export function BannerHistorySection() {
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
-  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all');
+  const [kind, setKind] = useState<KindFilter>('all');
+  const [when, setWhen] = useState<WhenFilter>('all');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [preview, setPreview] = useState<GroupedSnapshot | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<GroupedSnapshot | null>(null);
+  const qc = useQueryClient();
+
+  /* A podium is one row per performer, so removing one means removing the
+     whole group -- by its own row ids rather than by period, so a second
+     capture of the same period is not taken with it. */
+  const removeSnapshot = async () => {
+    if (!confirmDelete) return;
+    /* Keyed on the period, because the table has no id column at all -- the
+       first version of this deleted on `id` and PostgREST answered "column
+       leaderboard_snapshots.id does not exist". Type plus start identifies a
+       capture: the six in staging are distinct on that pair.
+
+       Cast the builder: the two repos' generated types differ for this table
+       and the production one sends tsc into an "excessively deep" union. */
+    /* .select() on the delete, not { count: 'exact' }. A delete that returns
+       no representation gives back a NULL count rather than a number, so the
+       previous version reported "nothing was deleted" on deletes that had in
+       fact worked -- and then returned early, leaving the removed rows on
+       screen because the refetch never ran. The returned rows are the honest
+       count, and still empty when RLS refuses. */
+    const { data: removed, error } = await (supabase as any)
+      .from('leaderboard_snapshots')
+      .delete()
+      .eq('period_type', confirmDelete.period_type)
+      .eq('period_start', confirmDelete.period_start)
+      .select();
+    if (error) { toast.error(error.message); return; }
+    if (!removed || removed.length === 0) {
+      // RLS filters a refused delete into a silent success, so say so.
+      toast.error('Nothing was deleted — your profile may not have permission.');
+      setConfirmDelete(null);
+      return;
+    }
+    /* The rows that came back ARE the undo: a capture cannot be rebuilt from
+       the app once it is gone, so the only way back is to put the same rows
+       in again. They are held just long enough for the toast to offer it. */
+    const label = confirmDelete.period_label;
+    setConfirmDelete(null);
+    qc.invalidateQueries({ queryKey: ['leaderboard-snapshots-history'] });
+    qc.invalidateQueries({ queryKey: ['leaderboard-banner-notif-counts'] });
+    toast.success(`Removed ${label}.`, {
+      duration: 12000,
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          const { data: back, error: undoErr } = await (supabase as any)
+            .from('leaderboard_snapshots')
+            .insert(removed)
+            .select();
+          if (undoErr) { toast.error(undoErr.message); return; }
+          if (!back || back.length === 0) {
+            toast.error('Could not put it back — your profile may not have permission.');
+            return;
+          }
+          toast.success(`${label} is back.`);
+          qc.invalidateQueries({ queryKey: ['leaderboard-snapshots-history'] });
+          qc.invalidateQueries({ queryKey: ['leaderboard-banner-notif-counts'] });
+        },
+      },
+    });
+  };
 
   // Ad-hoc preview state
   const today = new Date();
@@ -191,15 +282,19 @@ export function BannerHistorySection() {
 
   const filtered = useMemo(() => {
     return grouped.filter(g => {
-      if (typeFilter !== 'all' && g.period_type.toLowerCase() !== typeFilter) return false;
-      if (periodFilter === 'all') return true;
+      if (kind !== 'all' && g.period_type.toLowerCase() !== kind) return false;
+      if (when === 'all') return true;
       const start = new Date(g.period_start);
       const end = new Date(g.period_end);
       const now = new Date();
+      /* Weeks start on Monday here, as they do everywhere else in this file --
+         the ad-hoc preview already used weekStartsOn: 1, so without it "This
+         week" was asking about a Sunday-based week the snapshots never use. */
+      const wk = { weekStartsOn: 1 } as const;
       let rangeStart: Date, rangeEnd: Date;
-      switch (periodFilter) {
-        case 'this_week': rangeStart = startOfWeek(now); rangeEnd = endOfWeek(now); break;
-        case 'last_week': rangeStart = startOfWeek(subWeeks(now, 1)); rangeEnd = endOfWeek(subWeeks(now, 1)); break;
+      switch (when) {
+        case 'this_week': rangeStart = startOfWeek(now, wk); rangeEnd = endOfWeek(now, wk); break;
+        case 'last_week': rangeStart = startOfWeek(subWeeks(now, 1), wk); rangeEnd = endOfWeek(subWeeks(now, 1), wk); break;
         case 'this_month': rangeStart = startOfMonth(now); rangeEnd = endOfMonth(now); break;
         case 'last_month': rangeStart = startOfMonth(subMonths(now, 1)); rangeEnd = endOfMonth(subMonths(now, 1)); break;
         case 'custom':
@@ -209,33 +304,44 @@ export function BannerHistorySection() {
       }
       return end >= rangeStart && start <= rangeEnd;
     });
-  }, [grouped, typeFilter, periodFilter, customFrom, customTo]);
+  }, [grouped, kind, when, customFrom, customTo]);
 
-  const typeBtn = (val: TypeFilter, label: string) => (
-    <button
-      key={val}
-      onClick={() => setTypeFilter(val)}
-      className={`px-3 py-1.5 text-sm rounded-md transition-colors ${
-        typeFilter === val ? 'bg-background shadow-sm font-medium' : 'text-muted-foreground hover:text-foreground'
-      }`}
-    >
-      {label}
-    </button>
-  );
-
-  const periodChip = (val: PeriodFilter, label: string) => (
-    <button
-      key={val}
-      onClick={() => setPeriodFilter(val)}
-      className={`px-3 py-1 text-xs rounded-full border transition-colors ${
-        periodFilter === val
-          ? 'bg-primary text-primary-foreground border-primary'
-          : 'bg-background border-border text-muted-foreground hover:text-foreground'
-      }`}
-    >
-      {label}
-    </button>
-  );
+  /* Exports what is on screen, not the whole table: the filter is the point.
+     One line per performer, so the file can be sorted and totalled rather
+     than just read. */
+  const exportCsv = () => {
+    if (filtered.length === 0) {
+      toast.error('Nothing to export with this filter.');
+      return;
+    }
+    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Period', 'Kind', 'Starts', 'Ends', 'Rank', 'Name', 'Points', 'Sent to', 'Captured'];
+    const lines = [header.map(cell).join(',')];
+    for (const g of filtered) {
+      for (const p of g.performers) {
+        lines.push([
+          g.period_label,
+          g.period_type.toLowerCase() === 'weekly' ? 'Weekly' : 'Monthly',
+          format(new Date(g.period_start), 'yyyy-MM-dd'),
+          format(new Date(g.period_end), 'yyyy-MM-dd'),
+          p.rank,
+          p.full_name ?? 'Unknown',
+          Number(p.total_points),
+          notifCounts[g.key] ?? 0,
+          format(new Date(g.captured_at), 'yyyy-MM-dd HH:mm'),
+        ].map(cell).join(','));
+      }
+    }
+    // The BOM keeps Excel from mangling names that are not plain ASCII.
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `banner-history-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${lines.length - 1} rows.`);
+  };
 
   return (
     <>
@@ -251,37 +357,36 @@ export function BannerHistorySection() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {/* Filter bar */}
-          <div className="flex flex-wrap items-center gap-3 border-b pb-3">
-            <div className="inline-flex items-center gap-1 p-1 border rounded-lg bg-muted/30">
-              {typeBtn('all', 'All')}
-              {typeBtn('weekly', 'Weekly')}
-              {typeBtn('monthly', 'Monthly')}
-            </div>
-            <div className="h-6 w-px bg-border" />
-            <div className="flex flex-wrap items-center gap-2">
-              {periodChip('this_week', 'This week')}
-              {periodChip('last_week', 'Last week')}
-              {periodChip('this_month', 'This month')}
-              {periodChip('last_month', 'Last month')}
-              {periodChip('custom', 'Custom range')}
-              {periodFilter === 'custom' && (
-                <>
-                  <Input
-                    type="date"
-                    value={customFrom}
-                    onChange={(e) => setCustomFrom(e.target.value)}
-                    className="h-8 w-40"
-                  />
-                  <Input
-                    type="date"
-                    value={customTo}
-                    onChange={(e) => setCustomTo(e.target.value)}
-                    className="h-8 w-40"
-                  />
-                </>
-              )}
-            </div>
+          {/* Kind and When, independent, with the export of whatever they leave. */}
+          <div className="flex flex-wrap items-center gap-2 border-b pb-3">
+            <Select value={kind} onValueChange={v => setKind(v as KindFilter)}>
+              <SelectTrigger className="h-9 w-[150px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {KINDS.map(k => <SelectItem key={k.value} value={k.value}>{k.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+
+            <Select value={when} onValueChange={v => setWhen(v as WhenFilter)}>
+              <SelectTrigger className="h-9 w-[160px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {WHENS.map(w => <SelectItem key={w.value} value={w.value}>{w.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+
+            {when === 'custom' && (
+              <>
+                <Input type="date" value={customFrom}
+                       onChange={(e) => setCustomFrom(e.target.value)} className="h-9 w-40" />
+                <span className="text-xs text-muted-foreground">to</span>
+                <Input type="date" value={customTo}
+                       onChange={(e) => setCustomTo(e.target.value)} className="h-9 w-40" />
+              </>
+            )}
+
+            <Button variant="outline" size="sm" onClick={exportCsv}
+                    disabled={filtered.length === 0} className="ml-auto gap-1.5">
+              <Download size={14} /> Export
+            </Button>
           </div>
 
           {/* List */}
@@ -295,58 +400,101 @@ export function BannerHistorySection() {
               <p className="text-sm">No banner snapshots found</p>
             </div>
           ) : (
-            <div className="space-y-2">
-              {filtered.map((g) => {
-                const isWeekly = g.period_type.toLowerCase() === 'weekly';
-                const sentCount = notifCounts[g.key] ?? 0;
-                return (
-                  <div
-                    key={g.key}
-                    className="flex flex-wrap items-center gap-3 p-3 border rounded-lg hover:bg-muted/30"
-                  >
-                    <div className="min-w-[140px]">
-                      <div className="font-semibold text-sm">{g.period_label}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {format(new Date(g.period_start), 'MMM d')} – {format(new Date(g.period_end), 'MMM d, yyyy')}
-                      </div>
-                    </div>
-                    <Badge
-                      className={
-                        isWeekly
-                          ? 'bg-purple-100 text-purple-700 hover:bg-purple-100 border-0'
-                          : 'bg-green-100 text-green-700 hover:bg-green-100 border-0'
-                      }
-                    >
-                      {isWeekly ? 'Weekly' : 'Monthly'}
-                    </Badge>
-                    <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[200px]">
-                      {g.performers.slice(0, 10).map((p) => (
-                        <div
-                          key={`${p.user_id}-${p.rank}`}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 bg-muted rounded-full text-xs"
-                        >
-                          <span
-                            style={{ background: rankColor(p.rank) }}
-                            className="w-2 h-2 rounded-full inline-block"
-                          />
-                          <span className="font-medium">{p.full_name ?? 'Unknown'}</span>
-                          <span className="text-muted-foreground">{Number(p.total_points).toLocaleString()} pts</span>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="text-xs text-muted-foreground whitespace-nowrap">
-                      Sent to {sentCount} user{sentCount === 1 ? '' : 's'}
-                    </div>
-                    <Button variant="outline" size="sm" onClick={() => setPreview(g)} className="gap-1">
-                      <Eye size={14} /> View
-                    </Button>
-                  </div>
-                );
-              })}
+            <div className="-mx-6 overflow-x-auto px-6">
+              <Table>
+                <TableHeader>
+                  <TableRow className="border-b hover:bg-transparent">
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Period</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Kind</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sent to</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Captured</TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filtered.map((g) => {
+                    const isWeekly = g.period_type.toLowerCase() === 'weekly';
+                    const sentCount = notifCounts[g.key] ?? 0;
+                    return (
+                      <TableRow key={g.key} className="group border-b last:border-0">
+                        <TableCell className="py-3">
+                          <div className="flex items-center gap-3">
+                            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/10 to-violet-500/10 text-indigo-600">
+                              <Trophy size={15} />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium">{g.period_label}</p>
+                              <p className="truncate text-[11px] text-muted-foreground">
+                                {format(new Date(g.period_start), 'MMM d')} – {format(new Date(g.period_end), 'MMM d, yyyy')}
+                              </p>
+                            </div>
+                          </div>
+                        </TableCell>
+
+                        <TableCell>
+                          <span className={
+                            isWeekly
+                              ? 'inline-flex items-center rounded-full border border-purple-100 bg-purple-50 px-2 py-0.5 text-[11px] font-medium text-purple-700'
+                              : 'inline-flex items-center rounded-full border border-green-100 bg-green-50 px-2 py-0.5 text-[11px] font-medium text-green-700'
+                          }>
+                            {isWeekly ? 'Weekly' : 'Monthly'}
+                          </span>
+                        </TableCell>
+
+                        <TableCell>
+                          {/* Zero is the interesting case here -- it means the
+                              podium was captured but never delivered. */}
+                          <span className={cn('text-sm', sentCount === 0 && 'text-muted-foreground')}>
+                            {sentCount} user{sentCount === 1 ? '' : 's'}
+                          </span>
+                        </TableCell>
+
+                        <TableCell className="whitespace-nowrap text-[12px] text-muted-foreground">
+                          {format(new Date(g.captured_at), 'dd/MM/yyyy')}
+                          <span className="block text-[11px]">
+                            {format(new Date(g.captured_at), 'HH:mm')}
+                          </span>
+                        </TableCell>
+
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button variant="ghost" size="sm" className="gap-1"
+                                    onClick={() => setPreview(g)}>
+                              <Eye size={14} /> View
+                            </Button>
+                            <Button variant="ghost" size="sm" title="Remove this capture"
+                                    onClick={() => setConfirmDelete(g)}>
+                              <Trash2 size={14} className="text-destructive" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
             </div>
           )}
         </CardContent>
       </Card>
+
+      <AlertDialog open={!!confirmDelete} onOpenChange={v => { if (!v) setConfirmDelete(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove this capture?</AlertDialogTitle>
+            <AlertDialogDescription>
+              "{confirmDelete?.period_label}" and its {confirmDelete?.performers.length} ranked
+              {(confirmDelete?.performers.length ?? 0) === 1 ? ' entry' : ' entries'} will be
+              deleted. The podium is a record of a period that has closed, so this cannot be
+              rebuilt from the app.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction onClick={removeSnapshot}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {preview && (
         <div

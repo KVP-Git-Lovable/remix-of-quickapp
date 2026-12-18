@@ -1,7 +1,9 @@
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import * as z from "zod/v3";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -40,8 +42,10 @@ export default function CreateInvoiceForm({ onClose }: { onClose: () => void }) 
   const [loading, setLoading] = useState(false);
 
   const form = useForm<z.infer<typeof invoiceSchema>>({
-    resolver: zodResolver(invoiceSchema),
+    resolver: zodResolver(invoiceSchema as any),
     defaultValues: {
+      customer_id: "",
+      company_id: "",
       invoice_date: new Date().toISOString().split('T')[0],
       place_of_supply: "29-Karnataka",
     },

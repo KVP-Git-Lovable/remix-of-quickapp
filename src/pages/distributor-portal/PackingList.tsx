@@ -258,18 +258,18 @@ const PackingList = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background print:bg-white standalone-page">
+    <div className="print:bg-white">
       {/* Admin Impersonation Banner */}
       {isImpersonated && (
         <div className="sticky-header-safe z-[60] bg-amber-500 text-white px-4 py-2 print:hidden">
-          <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <div className="w-full flex items-center justify-between">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4" />
               <span className="text-sm font-medium">
@@ -291,7 +291,7 @@ const PackingList = () => {
 
       {/* Header */}
       <header className={`sticky ${isImpersonated ? 'top-[calc(var(--sat)+40px)]' : 'sticky-header-safe'} z-50 bg-card border-b shadow-sm print:hidden`}>
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+        <div className="dms-page-header w-full px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/secondary-sales')}>
               <ArrowLeft className="w-5 h-5" />
@@ -332,7 +332,7 @@ const PackingList = () => {
       </div>
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 py-4 space-y-4">
+      <main className="w-full px-4 py-4 space-y-4">
         {/* Filters */}
         <div className="flex flex-col sm:flex-row gap-3 print:hidden">
           <Select value={selectedDate} onValueChange={setSelectedDate}>

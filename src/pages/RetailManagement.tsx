@@ -25,12 +25,15 @@ import { PaginationControls } from "@/components/ui/PaginationControls";
 import { ApprovalChecklistDialog } from "@/components/retailer/ApprovalChecklistDialog";
 import { VerifiedTick } from "@/components/retailer/VerifiedTick";
 import { VerificationPolicyCard } from "@/components/retailer/VerificationPolicyCard";
+import { RetailerFormConfigCard } from "@/components/retailer/RetailerFormConfigCard";
 import { RetailerCustomerPortalSection } from "@/components/retailer/RetailerCustomerPortalSection";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuCheckboxItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { RetailerExportDialog } from "@/components/RetailerExportDialog";
 import { MergeRetailerDialog } from "@/components/retailer/MergeRetailerDialog";
 import { GitMerge } from "lucide-react";
+import { ArrowRightLeft } from "lucide-react";
+import { MassRetailerEditModal } from "@/components/MassRetailerEditModal";
 
 type RetailerColKey = 'photo' | 'name' | 'contact_person' | 'phone' | 'address' | 'territory' | 'status' | 'quality' | 'last_visited' | 'added_by' | 'verification' | 'verified_by' | 'actions';
 
@@ -172,6 +175,7 @@ export default function RetailManagement() {
     return new Set<RetailerColKey>(DEFAULT_VISIBLE_COLS);
   });
   const [exportOpen, setExportOpen] = useState(false);
+  const [massEditOpen, setMassEditOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState<Retailer | null>(null);
 
   const toggleColumn = (key: RetailerColKey) => {
@@ -675,17 +679,22 @@ export default function RetailManagement() {
   return (
     <Layout>
       <div className="w-full p-4 space-y-4">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold text-foreground">Retail Management</h1>
             <p className="text-muted-foreground">Verify and manage all retailers across the system</p>
           </div>
+          <Button variant="outline" onClick={() => navigate('/beats/designer')}>
+            <Sparkles className="mr-2 h-4 w-4" />
+            Beat Designer
+          </Button>
         </div>
 
         <Tabs defaultValue="retailers" className="w-full">
           <TabsList>
             <TabsTrigger value="retailers">All Retailers</TabsTrigger>
             <TabsTrigger value="policy">Verification Policy</TabsTrigger>
+            <TabsTrigger value="form">Form & Lists</TabsTrigger>
           </TabsList>
 
           <TabsContent value="retailers" className="space-y-4 mt-4">
@@ -893,8 +902,11 @@ export default function RetailManagement() {
               </Select>
             </div>
 
-            {/* Table actions: column visibility + export */}
+            {/* Table actions: mass edit + column visibility + export */}
             <div className="flex items-center justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setMassEditOpen(true)}>
+                <ArrowRightLeft className="h-4 w-4 mr-2" /> Mass Edit Retailers
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="outline" size="sm">
@@ -1113,6 +1125,11 @@ export default function RetailManagement() {
           <TabsContent value="policy" className="mt-4">
             <VerificationPolicyCard />
           </TabsContent>
+
+          {/* Kept mounted so unsaved changes survive a look at another tab. */}
+          <TabsContent value="form" forceMount className="mt-4 data-[state=inactive]:hidden">
+            <RetailerFormConfigCard />
+          </TabsContent>
         </Tabs>
       </div>
 
@@ -1298,6 +1315,12 @@ export default function RetailManagement() {
         onOpenChange={setExportOpen}
         retailers={filteredRetailers as any}
         filteredCount={filteredRetailers.length}
+      />
+
+      <MassRetailerEditModal
+        open={massEditOpen}
+        onOpenChange={setMassEditOpen}
+        onSuccess={loadData}
       />
 
       <MergeRetailerDialog

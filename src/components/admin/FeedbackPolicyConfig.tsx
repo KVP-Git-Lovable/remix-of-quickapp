@@ -291,9 +291,12 @@ export default function FeedbackPolicyConfig() {
     ACTION_TYPES.find(a => a.value === type)?.label || type;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-lg font-semibold">Feedback Policies</h3>
+    <section className="space-y-4 border-t pt-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h3 className="text-base font-semibold">Feedback policies</h3>
+          <p className="mt-0.5 text-[12.5px] text-muted-foreground">Control when feedback is prompted or required during field work.</p>
+        </div>
         <Button onClick={openAddPolicy} size="sm">
           <Plus className="h-4 w-4 mr-1" /> Add Policy
         </Button>
@@ -302,14 +305,16 @@ export default function FeedbackPolicyConfig() {
       {loading ? (
         <p className="text-center py-8 text-muted-foreground">Loading...</p>
       ) : policies.length === 0 ? (
-        <Card className="p-8 text-center text-muted-foreground">
-          No policies configured. Create one to start enforcing feedback rules.
+        <Card className="border-dashed bg-muted/10 p-10 text-center text-muted-foreground">
+          <Settings2 className="mx-auto mb-3 h-8 w-8 opacity-50" />
+          <p className="text-sm font-medium text-foreground">No policies configured</p>
+          <p className="mt-1 text-xs">Create one to start enforcing feedback rules.</p>
         </Card>
       ) : (
         <div className="space-y-3">
           {policies.map(policy => (
-            <Card key={policy.id} className="overflow-hidden">
-              <div className="p-4 flex items-center justify-between">
+            <Card key={policy.id} className="overflow-hidden shadow-sm">
+              <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3 flex-1 min-w-0">
                   <Button
                     variant="ghost"
@@ -324,7 +329,7 @@ export default function FeedbackPolicyConfig() {
                     )}
                   </Button>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium truncate">{policy.name}</span>
                       <Badge variant="secondary">{policy.module}</Badge>
                       <Badge variant={policy.is_active ? "default" : "outline"}>
@@ -337,7 +342,7 @@ export default function FeedbackPolicyConfig() {
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                   <Switch
                     checked={policy.is_active}
                     onCheckedChange={() => handleTogglePolicyActive(policy.id, policy.is_active)}
@@ -597,6 +602,6 @@ export default function FeedbackPolicyConfig() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </section>
   );
 }

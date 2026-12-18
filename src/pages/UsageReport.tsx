@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { useNavigate } from 'react-router-dom';
 import { Activity, Clock, Users, ChevronRight, Filter, Smartphone, BarChart3, ChevronLeft, ChevronDown } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -12,6 +13,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { Layout } from '@/components/Layout';
 import { format, startOfDay, endOfDay, subDays, startOfMonth, endOfMonth, startOfWeek, endOfWeek, eachDayOfInterval, isSameDay } from 'date-fns';
 import { cn } from '@/lib/utils';
+import { filterActiveSubordinateRows } from '@/lib/activeUserFilter';
 
 const CORE_MODULES = ['Attendance', 'Visit', 'Packing List', 'Delivery', 'My Beat', 'My Retailer', 'Orders'];
 const PERFORMANCE_MODULES = ['Feedback', 'AI Features', 'Analytics', 'Schemes', 'Targets', 'Branding', 'GPS Track', 'Credit Management'];
@@ -99,13 +101,14 @@ export const UsageReport = () => {
       if (isAdmin) {
         const { data: allProfiles } = await supabase
           .from('profiles')
-          .select('id')
+          .select('id').match(ACTIVE_PROFILE)
           .limit(1000);
         userIds = (allProfiles || []).map((p: any) => p.id);
       } else {
         const { data: subordinates } = await supabase
           .rpc('get_all_subordinates', { manager_user_id: user.id });
-        userIds = (subordinates || []).map((s: any) => s.subordinate_user_id);
+        const activeSubordinates = await filterActiveSubordinateRows((subordinates || []) as any[]);
+        userIds = activeSubordinates.map((s: any) => s.subordinate_user_id);
         if (!userIds.includes(user.id)) userIds.push(user.id);
       }
 

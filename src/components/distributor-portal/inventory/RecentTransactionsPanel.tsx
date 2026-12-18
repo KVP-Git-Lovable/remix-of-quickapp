@@ -1,11 +1,11 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { format } from 'date-fns';
 import { ArrowRight } from 'lucide-react';
-import { getDisplayValues } from '@/utils/unitDisplayUtils';
 import {
+  QTY_TONE_CLASS,
+  formatInventoryQuantity,
   getInventoryMovementTarget,
   getInventoryTransactionTypeLabel,
-  isNegativeInventoryTransaction,
   resolveInventoryTransactionType,
 } from './transactionDisplay';
 
@@ -25,9 +25,17 @@ interface Transaction {
 interface RecentTransactionsPanelProps {
   transactions: Transaction[];
   loading?: boolean;
+  /**
+   * Why the list could not be loaded.
+   *
+   * Distinct from an empty list on purpose. A rejected query used to land
+   * here as zero rows and read as "nothing moved today", which is the most
+   * reassuring thing this panel can say and was the opposite of the truth.
+   */
+  error?: string | null;
 }
 
-const RecentTransactionsPanel = ({ transactions, loading }: RecentTransactionsPanelProps) => {
+const RecentTransactionsPanel = ({ transactions, loading, error }: RecentTransactionsPanelProps) => {
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -36,6 +44,11 @@ const RecentTransactionsPanel = ({ transactions, loading }: RecentTransactionsPa
       <CardContent className="p-0">
         {loading ? (
           <div className="py-8 text-center text-muted-foreground">Loading...</div>
+        ) : error ? (
+          <div className="py-8 text-center">
+            <p className="text-sm font-medium text-destructive">Could not load recent transactions</p>
+            <p className="mt-1 text-xs text-muted-foreground">{error}</p>
+          </div>
         ) : transactions.length === 0 ? (
           <div className="py-8 text-center text-muted-foreground">No recent transactions</div>
         ) : (
@@ -53,11 +66,8 @@ const RecentTransactionsPanel = ({ transactions, loading }: RecentTransactionsPa
               <tbody>
                 {transactions.map(txn => {
                   const txnType = resolveInventoryTransactionType(txn);
-                  const neg = isNegativeInventoryTransaction(txnType);
-                  const target = getInventoryMovementTarget(txnType);
-                  const rowUnit = txn.unit || '';
-                  const { displayQty, displayUnit } = getDisplayValues(txn.quantity, 1, 1, rowUnit);
-                  const qtyStr = `${neg ? '-' : '+'}${displayQty.toLocaleString('en-IN')}`;
+                  const target = getInventoryMovementTarget(txnType, txn.quantity);
+                  const qty = formatInventoryQuantity(txn.quantity, txn.unit);
 
                   return (
                     <tr key={txn.id} className="border-b last:border-0 hover:bg-muted/30">
@@ -69,8 +79,8 @@ const RecentTransactionsPanel = ({ transactions, loading }: RecentTransactionsPa
                         {getInventoryTransactionTypeLabel(txnType)}
                       </td>
                       <td className="px-4 py-2.5">
-                        <span className={`font-semibold ${neg ? 'text-red-600' : 'text-green-600'}`}>
-                          {qtyStr}{displayUnit ? ` ${displayUnit}` : ''}
+                        <span className={`font-semibold ${QTY_TONE_CLASS[qty.tone]}`}>
+                          {qty.text}
                         </span>
                       </td>
                       <td className="px-2 py-2.5 text-center text-muted-foreground">

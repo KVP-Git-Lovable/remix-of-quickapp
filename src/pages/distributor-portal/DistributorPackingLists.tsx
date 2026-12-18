@@ -16,10 +16,10 @@ export default function DistributorPackingLists() {
   const [subTab, setSubTab] = useState('view');
 
   return (
-    <div className="min-h-screen bg-background pb-20">
+    <div className="pb-20">
       {/* Header */}
       <div className="bg-card border-b sticky top-0 z-10">
-        <div className="flex items-center justify-between p-4">
+        <div className="dms-page-header flex items-center justify-between p-4">
           <div>
             <h1 className="text-xl font-bold text-foreground">Packing Lists</h1>
             <p className="text-sm text-muted-foreground">Fulfillment workflow management</p>
