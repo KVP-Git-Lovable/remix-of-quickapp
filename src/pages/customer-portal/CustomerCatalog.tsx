@@ -31,7 +31,6 @@ import { resolveProduct } from '@/utils/resolveProduct';
 import { usePortalAvailability, useRetailerStateLookup } from '@/hooks/usePortalAvailability';
 import { buildRetailerContext, filterAvailableProducts } from '@/utils/productAvailability';
 import PaymentMethodsSection from '@/components/customer-portal/PaymentMethodsSection';
-import { hasSelectedPaymentProduct } from '@/lib/paymentMethods';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -977,9 +976,7 @@ const CustomerCatalog = () => {
         Note: All base prices are stored per KG. Rates auto-adjust when selling in grams or other units.
       </p>
 
-      {hasSelectedPaymentProduct(orderRows) && (
-        <PaymentMethodsSection retailerId={retailer.id} className="!mb-14" />
-      )}
+      <PaymentMethodsSection retailerId={retailer.id} className="!mb-14" />
 
       {/* Fixed bottom cart summary */}
       {cartCount > 0 && (

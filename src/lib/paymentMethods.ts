@@ -79,11 +79,6 @@ export function findOption(id: PaymentOptionId | null): PaymentOption | null {
   return PAYMENT_OPTIONS.find((option) => option.id === id) ?? null;
 }
 
-/** Show catalog payment choices only once a product has been selected. */
-export function hasSelectedPaymentProduct(rows: ReadonlyArray<{ product?: { id: string } }>): boolean {
-  return rows.some((row) => Boolean(row.product?.id));
-}
-
 const storageKey = (retailerId: string) => `customer_portal_payment_method:${retailerId}`;
 
 export function loadPreferredPaymentMethod(retailerId: string): PaymentOptionId | null {
