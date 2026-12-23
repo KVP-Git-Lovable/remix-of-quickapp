@@ -1,3 +1,7 @@
+// Keep this import first. In a read-only test session (npm run dev:readonly) it
+// puts the guard in place before any other code can reach the backend; in a
+// normal start it does nothing. See src/lib/readOnlySession.
+import './lib/readOnlySession/install';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 // Import PWA capture FIRST to catch beforeinstallprompt event early
@@ -11,6 +15,7 @@ import { Capacitor } from '@capacitor/core';
 import { offlineStorage } from './lib/offlineStorage';
 import { initCrashlytics } from './utils/crashlytics';
 import { initDownloadNotifications } from './utils/fileDownloader';
+import { isReadOnlySession } from './lib/readOnlySession/flag';
 
 console.log('🚀 App starting...');
 
@@ -31,7 +36,10 @@ const isStandaloneApp =
   (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
 
 const isNativeApp = Capacitor.isNativePlatform();
-const shouldDisableServiceWorker = isPreviewHost || isInIframe || isNativeApp;
+// A read-only test session runs without a service worker: one would answer reads
+// from its cache, and it would stay behind for the next session on this address.
+const isReadOnly = isReadOnlySession();
+const shouldDisableServiceWorker = isPreviewHost || isInIframe || isNativeApp || isReadOnly;
 
 const cleanupServiceWorkersAndCaches = async () => {
   try {
@@ -124,6 +132,7 @@ console.log('✅ App rendered successfully');
         isInIframe,
         isNativeApp,
         isStandaloneApp,
+        isReadOnly,
       });
     } else if ('serviceWorker' in navigator) {
       const { registerSW } = await import('virtual:pwa-register');

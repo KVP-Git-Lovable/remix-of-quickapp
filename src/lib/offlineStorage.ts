@@ -1,4 +1,5 @@
 import { Preferences } from '@capacitor/preferences';
+import { isReadOnlySession } from './readOnlySession/flag';
 
 // Capacitor Preferences for offline storage (works in both PWA and APK)
 // STORAGE STRATEGY: Only cache essential data needed for offline operations
@@ -103,8 +104,11 @@ class OfflineStorage {
   }
 
   // Helper to get store key
+  // A read-only test session keeps its own copy of every offline store. A save
+  // that was held back there stays in that copy, so a later normal session on
+  // the same browser never finds it in its sync queue and never sends it.
   private getStoreKey(storeName: string): string {
-    return `offline_${storeName}`;
+    return `${isReadOnlySession() ? 'readonly_' : ''}offline_${storeName}`;
   }
 
   // Helper to get data from Preferences with memory caching

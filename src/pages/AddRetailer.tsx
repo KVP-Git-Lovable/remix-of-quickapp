@@ -1108,7 +1108,16 @@ export const AddRetailer = () => {
     }
 
     setIsSaving(true);
-    
+
+    // The distributor the form shows as chosen, whether it was picked by hand or
+    // filled in for the user (their primary distributor, or the beat's): it is
+    // saved by id, with its name as the parent name.
+    const chosenDistributorId =
+      retailerData.parentType === 'Distributor' ? retailerData.selectedDistributors?.[0] || null : null;
+    const chosenDistributorName = chosenDistributorId
+      ? [...beatMappedDistributors, ...distributors].find(d => d.id === chosenDistributorId)?.name || null
+      : null;
+
     const payload: any = {
       name: retailerData.name,
       contact_name: retailerData.contactName || null,
@@ -1122,7 +1131,9 @@ export const AddRetailer = () => {
       territory_id: selectedTerritoryId || null,
       notes: retailerData.notes || null,
       parent_type: retailerData.parentType || null,
-      parent_name: retailerData.parentName || null,
+      parent_name: retailerData.parentName || chosenDistributorName || null,
+      // Only when one is chosen: an edit with the list not loaded must not unlink.
+      ...(chosenDistributorId ? { distributor_id: chosenDistributorId } : {}),
       location_tag: retailerData.locationTag || null,
       retail_type: retailerData.retailType || null,
       potential: retailerData.potential ? retailerData.potential.toLowerCase() : null,

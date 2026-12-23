@@ -5,7 +5,19 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist"] },
+  {
+    ignores: [
+      "dist",
+      // The built read-only test app.
+      "dist-readonly",
+      // Build output inside a package, such as the Tally connector's.
+      "**/dist/**",
+      // Claude Code keeps worktrees here: whole copies of the repo.
+      ".claude/**",
+      // Salesforce Lightning components: their decorators need another parser.
+      "lwc/**",
+    ],
+  },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ["**/*.{ts,tsx}"],
