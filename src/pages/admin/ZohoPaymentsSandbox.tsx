@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { CheckCircle2, CircleDashed, FlaskConical, Loader2, PlugZap, Search, Trash2, UserPlus, XCircle } from 'lucide-react';
+import { FlaskConical, Loader2, Search, Trash2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { formatCurrency } from '@/lib/money';
-import { connectionCheckRows, STATUS_LABEL, type ConnectionCheckResult, type OnlinePaymentStatus } from '@/lib/zohoPayments';
+import { STATUS_LABEL, type OnlinePaymentStatus } from '@/lib/zohoPayments';
 
 interface RetailerRow { id: string; name: string | null; phone: string | null }
 interface TestRetailer { retailer_id: string; created_at: string; retailer: RetailerRow | null }
@@ -106,15 +106,6 @@ const ZohoPaymentsSandbox = () => {
     onError: () => toast.error('Could not remove this retailer'),
   });
 
-  const connection = useMutation({
-    mutationFn: async (): Promise<ConnectionCheckResult> => {
-      const { data, error } = await supabase.functions.invoke('zoho-payment-selfcheck', { body: {} });
-      if (error || !data?.ok) throw error ?? new Error('failed');
-      return data as ConnectionCheckResult;
-    },
-    onError: () => toast.error('The connection check could not be completed'),
-  });
-
   const onList = new Set((testRetailers.data ?? []).map((r) => r.retailer_id));
   const shown = (a: Attempt): OnlinePaymentStatus =>
     (a.status === 'created' || a.status === 'pending') && a.session_expires_at && new Date(a.session_expires_at) <= new Date()
@@ -136,35 +127,6 @@ const ZohoPaymentsSandbox = () => {
           </CardContent></Card>
         ) : (
           <>
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-base"><PlugZap size={16} /> Connection to Zoho Sandbox</CardTitle>
-                <CardDescription>Signs in to Zoho and reads the list of test payments. It starts no payment and saves nothing.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <Button variant="outline" className="h-9 gap-1.5" disabled={connection.isPending} onClick={() => connection.mutate()}>
-                  {connection.isPending ? <Loader2 size={14} className="animate-spin" /> : <PlugZap size={14} />} Check connection
-                </Button>
-                {connection.data && (
-                  <ul className="divide-y divide-border/50 rounded-xl border border-border/60" aria-label="Connection check results">
-                    {connectionCheckRows(connection.data).map((row) => (
-                      <li key={row.label} className="flex items-start gap-2 px-3 py-2">
-                        {row.pass === true ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600" />
-                          : row.pass === false ? <XCircle size={16} className="mt-0.5 shrink-0 text-rose-500" />
-                          : <CircleDashed size={16} className="mt-0.5 shrink-0 text-muted-foreground" />}
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium">
-                            {row.pass === true ? 'PASS' : row.pass === false ? 'FAIL' : 'NOT TRIED'} · {row.label}
-                          </p>
-                          <p className="break-words text-xs text-muted-foreground">{row.detail}</p>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
-
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base"><FlaskConical size={16} /> Test retailers</CardTitle>
