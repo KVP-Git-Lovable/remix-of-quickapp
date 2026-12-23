@@ -42,6 +42,31 @@ export async function signIn(page: Page, key: UserKey) {
   await page.waitForLoadState("networkidle").catch(() => undefined);
 }
 
+/** What the app shows and how it sees the network, for the message of a failed check. */
+export async function describe(page: Page): Promise<string> {
+  const state = await page
+    .evaluate(() => {
+      const connection = (navigator as unknown as { connection?: { effectiveType?: string; type?: string; downlink?: number } }).connection;
+      return {
+        path: location.pathname,
+        online: navigator.onLine,
+        connection: connection ? `${connection.type ?? "?"}/${connection.effectiveType ?? "?"}/${connection.downlink ?? "?"}` : "unknown",
+        text: document.body.innerText.replace(/\s+/g, " ").slice(0, 500),
+      };
+    })
+    .catch((error) => ({ error: String(error) }));
+  return JSON.stringify(state);
+}
+
+/** Waits for a text on the page; when it does not come, the failure says what the page shows instead. */
+export async function expectText(page: Page, text: string | RegExp, notes: string[] = []) {
+  try {
+    await expect(page.getByText(text).first()).toBeVisible({ timeout: 90_000 });
+  } catch {
+    throw new Error(`"${text}" did not appear. The page: ${await describe(page)}. The app's network notes: ${notes.slice(-6).join(" | ") || "none"}`);
+  }
+}
+
 /** Opens a page of the app by its address and makes sure the app did not send the user elsewhere. */
 export async function openPage(page: Page, path: string) {
   await page.goto(`${SERVER}${path}`);

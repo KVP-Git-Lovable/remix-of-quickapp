@@ -1,5 +1,5 @@
 import { db, user } from "../e2e/fixtures";
-import { APP, closeApp, expect, network, openApp, openPage, SERVER, signIn, test } from "./fixtures";
+import { APP, closeApp, expect, expectText, network, openApp, openPage, SERVER, signIn, test } from "./fixtures";
 
 // The Android app in an emulator, against the local test backend.
 test.describe.configure({ mode: "serial" });
@@ -15,10 +15,15 @@ test.describe("the Android app", () => {
 
   test("a sign-in survives closing the app (what the app keeps on the device)", async ({ device }) => {
     let page = await openApp(device);
+    // What the app itself says about the network (its console notes start with a signal sign).
+    const notes: string[] = [];
+    page.on("console", (message) => {
+      if (/📶|slow|offline/i.test(message.text())) notes.push(message.text().slice(0, 120));
+    });
     await signIn(page, "rep");
     // Signed in and working: the rep's own list is there.
     await openPage(page, "/my-retailers");
-    await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible({ timeout: 90_000 });
+    await expectText(page, "E2E Retailer Alpha", notes);
     const kept = await page.evaluate(() => Object.keys(localStorage).filter((key) => /auth-token|supabase/i.test(key)).length);
     expect(kept, "the sign-in is written to the device's storage").toBeGreaterThan(0);
     // A person closes the app a moment later, not in the same instant.
