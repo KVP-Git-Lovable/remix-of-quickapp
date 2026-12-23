@@ -141,6 +141,10 @@ jobs:
             grep -E "^(PASS|FAIL|==)|^     " "$RUNNER_TEMP/database-tests.log" || echo "The tests did not run."
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # Each failed test also as an annotation of this run.
+          grep -E "^FAIL " "$RUNNER_TEMP/database-tests.log" | while read -r _ name; do
+            echo "::error title=Database test::${name//[^A-Za-z0-9_.-]/_} failed; its messages are in this job's summary."
+          done || true
 
       - name: Tally security and backend tests
         if: ${{ !cancelled() }}
@@ -289,7 +293,7 @@ jobs:
       # This repository is public and so are these logs: --redact keeps a
       # found secret out of them.
       - name: Scan the files as they are now
-        run: gitleaks dir . --config .gitleaks.toml --redact --no-banner --verbose
+        run: gitleaks dir . --config .gitleaks.toml --redact --no-banner --verbose --report-format json --report-path "$RUNNER_TEMP/gitleaks-files.json"
 
       # A secret that was added and removed again is still in the history.
       - name: Scan the commits this push or pull request adds
@@ -326,4 +330,33 @@ jobs:
             exit 0
           fi
           echo "Scanning $count new commit(s)."
-          gitleaks git --log-opts="$range" --config .gitleaks.toml --redact --no-banner --verbose
+          gitleaks git --log-opts="$range" --config .gitleaks.toml --redact --no-banner --verbose --report-format json --report-path "$RUNNER_TEMP/gitleaks-commits.json"
+
+      # Each finding marked on its file and line, with the rule that found it
+      # and never the value, so it shows on the pull request and in the list
+      # of this run's annotations.
+      - name: Point at the findings
+        if: ${{ failure() }}
+        run: |
+          node - <<'NODE'
+          const fs = require("fs");
+          const seen = new Set();
+          const rows = [];
+          for (const [file, where] of [["gitleaks-files.json", "in the files"], ["gitleaks-commits.json", "in the new commits"]]) {
+            let findings = [];
+            try { findings = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/${file}`, "utf8")) || []; } catch { continue; }
+            for (const f of findings) {
+              const key = `${f.RuleID}|${f.File}|${f.StartLine}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              rows.push({ rule: String(f.RuleID), path: String(f.File).replace(/[\r\n,:%]/g, "_"), line: Number(f.StartLine) || 1, where });
+            }
+          }
+          const clean = (text) => text.replace(/[\r\n%:]/g, "_");
+          for (const r of rows.slice(0, 40)) {
+            console.log(`::error file=${r.path},line=${r.line},title=Secret scan::Rule ${clean(r.rule)} found something here (${r.where}). If it is a real secret, replace it where it is used; removing the line is not enough.`);
+          }
+          const table = ["### Secret scan: " + rows.length + " finding(s)", "", "| Rule | File | Line | Found |", "|---|---|---|---|",
+            ...rows.slice(0, 200).map((r) => `| ${r.rule} | ${r.path} | ${r.line} | ${r.where} |`)];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, table.join("\n") + "\n");
+          NODE

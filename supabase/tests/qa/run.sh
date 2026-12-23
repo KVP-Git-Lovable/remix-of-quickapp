@@ -49,7 +49,12 @@ trap cleanup EXIT
 
 echo "== Building the test database (port $PORT)"
 "$(bin initdb)" -D "$DATA" -U postgres -A trust -E UTF8 --no-locale --no-sync >/dev/null
-"$(bin pg_ctl)" -D "$DATA" -o "-p $PORT -c listen_addresses=127.0.0.1 -c fsync=off" -l "$WORK/server.log" -w start </dev/null >/dev/null 2>&1
+# Reached over 127.0.0.1 only. No Unix socket: on Linux its default folder
+# (/var/run/postgresql) belongs to the system's own PostgreSQL user.
+if ! "$(bin pg_ctl)" -D "$DATA" -o "-p $PORT -c listen_addresses=127.0.0.1 -c fsync=off -c unix_socket_directories=" -l "$WORK/server.log" -w start </dev/null >/dev/null 2>&1; then
+  echo "FAILED to start the test database:"; tail -5 "$WORK/server.log" 2>/dev/null
+  exit 1
+fi
 "${PSQL[@]}" -d postgres -c "CREATE DATABASE $DB" >/dev/null
 
 apply() {
