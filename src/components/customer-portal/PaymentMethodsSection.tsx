@@ -81,9 +81,10 @@ interface PaymentMethodsSectionProps {
   /** In the cart: show the chosen method in one line, with the list behind "Change". */
   collapsible?: boolean;
   className?: string;
+  action?: ReactNode;
 }
 
-const PaymentMethodsSection = ({ retailerId, collapsible = false, className }: PaymentMethodsSectionProps) => {
+const PaymentMethodsSection = ({ retailerId, collapsible = false, className, action }: PaymentMethodsSectionProps) => {
   const { selected, select } = usePreferredPaymentMethod(retailerId);
   const [open, setOpen] = useState(!collapsible);
   const options = availableOptions();
@@ -110,6 +111,7 @@ const PaymentMethodsSection = ({ retailerId, collapsible = false, className }: P
               : 'Choose your preferred payment method for a seamless checkout experience.'}
           </p>
         </div>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
         {collapsible ? (
           <button
             type="button"
@@ -127,6 +129,8 @@ const PaymentMethodsSection = ({ retailerId, collapsible = false, className }: P
             </span>
           )
         )}
+        {action}
+        </div>
       </div>
 
       {open && (

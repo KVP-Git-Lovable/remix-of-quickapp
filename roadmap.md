@@ -23,3 +23,8 @@
 - [ ] Webhook registered in the Zoho Sandbox portal — waits for the user
 - [ ] Test retailers chosen on the admin page — waits for the user
 - [ ] One real Zoho Sandbox transaction tested with the user (success, failure, closed window, webhook)
+
+## Payment checkout presentation
+- [x] Remove the highlighted Zoho Payments card from Admin Controls without removing the protected page
+- [x] Put one Pay Now button beside payment selection, requiring a chosen method
+- [x] Check the selection-first checkout on desktop and mobile with invented data; 12 frontend tests and 9 Sandbox rule tests passed (no actual payment)

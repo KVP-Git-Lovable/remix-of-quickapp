@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import { formatCurrency } from '@/lib/money';
 import { loadPreferredPaymentMethod } from '@/lib/paymentMethods';
+import { usePreferredPaymentMethod } from './PaymentMethodsSection';
 import {
   METHOD_LABEL, PaymentRefusal, STATUS_LABEL, checkPayment, fetchPaymentAccess, openCheckout, startPayment,
   type OnlinePayment, type OnlinePaymentStatus, type PaymentResult,
@@ -46,18 +47,24 @@ interface PayNowProps {
   onPriceChanged?: () => void;
 }
 
-/** Pay Now beside Place Order. Test payments only: no order is created. */
+/** Pay Now beside payment selection. Test payments only: no order is created. */
 export function PayNowButton({ retailer, total, disabled, className, onPriceChanged }: PayNowProps) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const { selected } = usePreferredPaymentMethod(retailer.id);
   const who = { retailerId: retailer.id, phone: retailer.phone };
 
   const pay = useCallback(async () => {
+    const method = loadPreferredPaymentMethod(retailer.id);
+    if (!method) {
+      toast('Choose a payment method first.');
+      return;
+    }
     setBusy(true);
     try {
       const session = await startPayment(who, Math.round(total * 100) / 100);
       const outcome = await openCheckout(
-        session, { name: retailer.name, phone: retailer.phone }, loadPreferredPaymentMethod(retailer.id),
+        session, { name: retailer.name, phone: retailer.phone }, method,
       );
       // Whatever the window reported, only the server's check counts.
       let result: PaymentResult = await checkPayment(who, session.attempt_id, outcome === 'done' ? undefined : outcome);
@@ -94,10 +101,11 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
       variant="outline"
       className={cn('h-12 gap-1.5 border-primary/40 px-2 text-xs font-semibold text-primary', className)}
       onClick={pay}
-      disabled={disabled || busy || !(total > 0)}
+      disabled={disabled || busy || !selected || !(total > 0)}
+      title={!selected ? 'Choose a payment method first' : undefined}
     >
       {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wallet size={16} />}
-      {busy ? 'Opening payment…' : `Pay Now · ${formatCurrency(total, 'INR')}`}
+      {busy ? 'Opening payment…' : 'Pay Now'}
     </Button>
   );
 }

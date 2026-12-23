@@ -72,11 +72,10 @@ const AdminControls = () => {
     { title: t('adminModules.syncHealth.title'), description: t('adminModules.syncHealth.desc'), icon: Activity, color: "red", path: "/admin/sync-health" },
     { title: 'Zoho Books Sync', description: 'Validate and push retailers to Zoho Books as customer contacts', icon: Database, color: "green", path: "/admin/zoho-sync" },
     { title: 'Tally Connector', description: "Pair TallyPrime, map ledgers, and manage bidirectional sync", icon: PlugZap, color: "teal", path: "/admin/connectors" },
-    { title: 'Zoho Payments (Sandbox)', description: 'Choose test retailers for Pay Now and see test payments', icon: CreditCard, color: "violet", path: "/admin/zoho-payments" },
     { title: t('adminModules.dbHealth.title'), description: t('adminModules.dbHealth.desc'), icon: Database, color: "slate", path: "/admin/db-health" },
   ], [t]);
 
-  const ALWAYS_VISIBLE_FOR_ADMIN = new Set(['/admin/uom-master', '/admin/beat-coordinator', '/admin/sync-health', '/admin/zoho-sync', '/admin/connectors', '/admin/zoho-payments']);
+  const ALWAYS_VISIBLE_FOR_ADMIN = new Set(['/admin/uom-master', '/admin/beat-coordinator', '/admin/sync-health', '/admin/zoho-sync', '/admin/connectors']);
 
   const accessibleModules = useMemo(
     () => adminModules.filter(m => permittedAdminPaths.has(m.path) || ALWAYS_VISIBLE_FOR_ADMIN.has(m.path)),

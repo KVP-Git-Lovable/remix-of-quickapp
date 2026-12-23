@@ -633,18 +633,22 @@ const CustomerCart = () => {
             </div>
           </Card>
 
-          <PaymentMethodsSection retailerId={retailer.id} collapsible className="mb-3" />
+          <PaymentMethodsSection
+            retailerId={retailer.id}
+            collapsible
+            className="mb-3"
+            action={payNowOffered ? (
+              <PayNowButton retailer={retailer} total={grandTotal} disabled={submitting} className="h-7 rounded-full px-3" onPriceChanged={() => refetch()} />
+            ) : undefined}
+          />
+          {payNowOffered && <TestPaymentNote className="mb-3" />}
 
-          <div className={payNowOffered ? 'grid grid-cols-2 gap-2' : undefined}>
-            <Button className={`w-full h-12 font-semibold gap-2 ${payNowOffered ? 'px-2 text-xs' : 'text-sm'}`} onClick={submitOrder} disabled={submitting}>
+          <div>
+            <Button className="w-full h-12 font-semibold gap-2 text-sm" onClick={submitOrder} disabled={submitting}>
               {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send size={16} />}
               {submitting ? 'Placing Order...' : `Place Order · ${items.length} item${items.length > 1 ? 's' : ''}`}
             </Button>
-            {payNowOffered && (
-              <PayNowButton retailer={retailer} total={grandTotal} disabled={submitting} onPriceChanged={() => refetch()} />
-            )}
           </div>
-          {payNowOffered && <TestPaymentNote className="mt-2" />}
         </>
       )}
       {!loading && onlinePayments && (
