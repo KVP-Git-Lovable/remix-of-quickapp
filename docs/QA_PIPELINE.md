@@ -188,7 +188,7 @@ How a run works, all on GitHub's runner:
 |---|---|
 | It opens the app from the test server | The shell starts and shows the app; the test build, not the published one. |
 | A sign-in survives closing the app | What the app keeps on the device is still there after it was closed completely and opened again. |
-| An order made in airplane mode is stored exactly once | With the phone's network off, the order is kept on the device; after the network is back it is in the database once. |
+| An order made without a network is stored exactly once | With the phone in airplane mode and the backend out of reach, the order is kept on the device; after the network is back it is in the database once. |
 | The order is still there after the app was closed | Restart and recovery after the sync. |
 
 Not covered yet: the permission questions the phone asks (location, camera, notifications), the camera itself, push notifications, syncing while the app is in the background, and a real phone. An emulator run takes about half an hour, which is why it is not part of every pull request.

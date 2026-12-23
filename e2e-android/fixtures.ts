@@ -1,4 +1,5 @@
 import { _android as android, test as base, expect, type AndroidDevice, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { user, type UserKey } from "../e2e/fixtures";
 
 export { expect };
@@ -38,9 +39,20 @@ export async function signIn(page: Page, key: UserKey) {
   await expect(page).not.toHaveURL(/\/auth/, { timeout: 60_000 });
 }
 
-/** Switches the device's network off or on (airplane mode). The test server stays reachable through adb. */
-export async function airplaneMode(device: AndroidDevice, on: boolean) {
-  await device.shell(`cmd connectivity airplane-mode ${on ? "enable" : "disable"}`);
+/**
+ * Takes the device's network away or gives it back. Airplane mode tells the
+ * app it is offline; but the emulator reaches the local backend through an
+ * adb link that airplane mode does not cut, so that link is taken away too.
+ * The page itself stays loaded.
+ */
+export async function network(device: AndroidDevice, on: boolean) {
+  if (on) {
+    execFileSync("adb", ["reverse", "tcp:54321", "tcp:54321"]);
+    await device.shell("cmd connectivity airplane-mode disable");
+  } else {
+    await device.shell("cmd connectivity airplane-mode enable");
+    execFileSync("adb", ["reverse", "--remove", "tcp:54321"]);
+  }
 }
 
 export const test = base.extend<object, { device: AndroidDevice }>({
@@ -51,7 +63,7 @@ export const test = base.extend<object, { device: AndroidDevice }>({
       if (!device) throw new Error("No Android device or emulator is connected (adb devices).");
       device.setDefaultTimeout(120_000);
       await use(device);
-      await device.shell("cmd connectivity airplane-mode disable").catch(() => undefined);
+      await network(device, true).catch(() => undefined);
       await device.close();
     },
     { scope: "worker" },

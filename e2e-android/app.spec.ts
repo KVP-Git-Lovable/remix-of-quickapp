@@ -1,5 +1,5 @@
 import { db, user } from "../e2e/fixtures";
-import { airplaneMode, APP, closeApp, expect, openApp, SERVER, signIn, test } from "./fixtures";
+import { APP, closeApp, expect, network, openApp, SERVER, signIn, test } from "./fixtures";
 
 // The Android app in an emulator, against the local test backend.
 test.describe.configure({ mode: "serial" });
@@ -38,7 +38,7 @@ test.describe("the Android app", () => {
     await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible({ timeout: 90_000 });
   });
 
-  test("an order made in airplane mode is stored exactly once when the network is back", async ({ device }) => {
+  test("an order made without a network is stored exactly once when the network is back", async ({ device }) => {
     const page = await openApp(device);
     await page.goto(`${SERVER}/my-retailers`);
     await page.getByText("E2E Retailer Gamma").first().click();
@@ -57,13 +57,13 @@ test.describe("the Android app", () => {
     };
     const before = (await ordersOfGamma()).length;
 
-    await airplaneMode(device, true);
+    await network(device, false);
     await page.waitForFunction(() => navigator.onLine === false, undefined, { timeout: 60_000 });
     await page.getByRole("button", { name: "Submit Order" }).click();
     await page.waitForTimeout(6000);
     expect((await ordersOfGamma()).length).toBe(before);
 
-    await airplaneMode(device, false);
+    await network(device, true);
     await expect.poll(async () => (await ordersOfGamma()).length, { timeout: 150_000, intervals: [3000] }).toBe(before + 1);
     await page.waitForTimeout(15_000);
     const orders = await ordersOfGamma();
