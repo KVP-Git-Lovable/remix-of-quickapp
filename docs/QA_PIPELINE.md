@@ -145,6 +145,7 @@ These tests click through the real app in a browser, and **their saves are real*
 | `e2e/auth.spec.ts` | A wrong password stays on the sign-in page with a message; the rep signs in; a signed-out visitor is sent away from a protected page; no request goes to the live backend. |
 | `e2e/payment.spec.ts` | Collecting a full payment stores exactly one payment for the right retailer and rep, sets the outstanding amount to zero, and removes the retailer from the pending payments list. |
 | `e2e/retailer.spec.ts` | Required fields are checked before anything is saved; a new retailer is saved with its owner, beat, distributor, phone, address and location, and appears in the rep's list. |
+| `e2e/retailer-list.spec.ts` | My Retailers on a new device with a bad connection: a slow answer is waited for and the retailers appear; a failed load says "Could not load your retailers" with a *Try again* button that then works. It never says the rep has no retailers. |
 | `e2e/beat.spec.ts` | A beat cannot be created without a name; a new beat is stored for the rep who made it and shows in their list. |
 | `e2e/order.spec.ts` | A credit order is stored once with its line and total, and raises the retailer's outstanding amount. **An order made with the browser offline is stored exactly once after reconnecting**, even when the sync is triggered again. |
 | `e2e/admin-access.spec.ts` | The Tally Connector page: a sales rep is sent back to the dashboard, an administrator who is not a system administrator is told so and sees no control, a system administrator gets the page. |
