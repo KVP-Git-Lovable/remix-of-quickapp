@@ -44,7 +44,7 @@ Fast checks run all the time. Slower and paid checks run less often.
 | Before a release | Every QA check on the commit to be released, then a person's approval | `release.yml` |
 | After publishing | A look at the published app from outside: it answers and is the normal app | `smoke.yml` |
 
-TestSprite and the auto-fix cost money per run (TestSprite credits and Claude API usage). That is why they don't run on every push.
+TestSprite and the auto-fix cost money per run (TestSprite credits and the usage of a Claude subscription). That is why they don't run on every push.
 
 A push to a branch whose name starts with `qa/` also runs the database and browser tests, without a pull request: that is where work on the tests themselves is tried.
 
@@ -224,13 +224,13 @@ The three jobs:
    - For an app defect only: Claude fixes the cause (at most 40 turns). It has a fixed list of tools: it can read and edit files and run the checks, but it cannot commit, push, or run other commands.
    - The checks run again after Claude, whatever Claude reported.
    - The result leaves the job only as files: the sorting, and a patch if there is one.
-2. **Propose job**, with no Anthropic key, running no code from the repository:
+2. **Propose job**, with no Claude token, running no code from the repository:
    - It runs only for an app defect with a patch.
    - It refuses a patch that touches a protected path, renames a file or deletes a test.
    - It pushes the patch to a **new** branch `qa-autofix/<run id>-<attempt>` and opens a pull request into the branch that failed.
    - The pull request is a draft when the checks still fail after the fix.
    - Its description says how the failure was sorted, what was changed and why. It flags changed tests (check that none was weakened) and changed server functions.
-3. **Report job**, with no Anthropic key: writes the comment when nothing was fixed.
+3. **Report job**, with no Claude token: writes the comment when nothing was fixed.
 
 Limits:
 
@@ -251,7 +251,7 @@ Limits:
 - **QA does not run on the fix branch by itself.** GitHub does not start workflows for a push or pull request made with the workflow's own token. The fix job already re-ran typecheck, lint, build and unit tests. To run the full QA on the pull request, close and reopen it, or push a commit to it.
 - **Pull requests: the commit, not the merge.** QA tests a pull request merged with its target branch, but the fix job works on the pull request's own commit. A failure that only appears after that merge may not show up, and then Claude finds nothing to fix.
 - **A re-run gets its own branch:** if a re-run of QA fails again, its fix goes to `qa-autofix/<run id>-<attempt>`.
-- **Who can trigger it:** anyone who can push to this repository can make this workflow run their code with the Anthropic key. Give write access only to people you trust.
+- **Who can trigger it:** anyone who can push to this repository can make this workflow run their code with the Claude token, which is one person's Claude subscription. Give write access only to people you trust.
 
 ### Claude's review of pull requests (`claude-review.yml`)
 
@@ -295,8 +295,8 @@ Everything is built. These steps, in this order, put it to work. Until step 4, o
    3. Move the file to `supabase/live-fixes/applied/`.
 
    Do this before the fix file and the test that goes with it are pushed: the repository is public.
-2. **Add the secrets and variables** listed below. Without `ANTHROPIC_API_KEY`, Claude's review and the auto-fix fail; the other checks do not need it.
-3. **Open a pull request** from the QA branch. Its checks page then shows every check and each test's result. Claude's review comments on it once the key is set.
+2. **Add the secrets and variables** listed below. Without `CLAUDE_CODE_OAUTH_TOKEN`, Claude's review and the auto-fix fail; the other checks do not need it.
+3. **Open a pull request** from the QA branch. Its checks page then shows every check and each test's result. Claude's review comments on it once the token is set.
 4. **Merge into the default branch (`Dev`).** From then on the auto-fix, the nightly run and the TestSprite run exist for GitHub: it only starts those from the default branch.
 5. **Switch on branch protection and the required checks** ("Required checks and branch protection" below). Also allow GitHub Actions to create pull requests, and create the environment `production` ("Releasing").
 6. **Later, when chosen:** a host and a separate test backend, so that TestSprite can test a deployed build (`testsprite.yml` holds the marked placeholder).
@@ -314,7 +314,7 @@ All of these are in the GitHub repository, under *Settings → Secrets and varia
 
 | Name | Kind | Used by | What it is |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | Secret | `qa-autofix.yml`, `claude-review.yml` | A Claude API key from the Claude Console, in a workspace whose spending limit you set. Each sorted failure, each fix attempt and each review costs API usage. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Secret | `qa-autofix.yml`, `claude-review.yml` | A token of a Claude subscription, not an API key. The person whose subscription is to be used runs `claude setup-token` in a terminal of their own, approves in the browser and saves the printed token as this secret. Each sorted failure, each fix attempt and each review then uses that person's subscription; nothing is billed per use. To move it to another person, they make a new token and replace the secret. To pay per use instead, give the action `anthropic_api_key` with a key from the Claude Console in both workflow files: one of the two, never both. |
 | `TESTSPRITE_API_KEY` | Secret | `testsprite.yml` | An API key from the TestSprite web portal. It is tied to the member who made it. |
 | `TESTSPRITE_PROJECT_ID` | Variable | `testsprite.yml` | The id of the TestSprite project that holds the 26 test cases. In the portal, check that the cases made from this repository are in it. |
 | `TESTSPRITE_ENV` | Variable (optional) | `testsprite.yml` | The name of the TestSprite saved environment. Default: `staging`. |

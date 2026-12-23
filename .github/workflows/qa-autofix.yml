@@ -17,17 +17,18 @@
 #             kept test reports; Claude sorts; for an app defect Claude edits
 #             the checked-out files, the checks run again, and the result
 #             leaves the job only as files (the sorting, and a patch).
-#   propose - no Anthropic key, runs no code from the repository. Refuses a
+#   propose - no Claude token, runs no code from the repository. Refuses a
 #             patch that touches a protected path, renames a file or deletes
 #             a test, pushes it to a NEW branch qa-autofix/<run id>-<attempt>
 #             and opens a pull request. It never pushes to an existing branch,
 #             so never to Dev or main.
-#   report  - no Anthropic key. When nothing is fixed, writes how the failure
+#   report  - no Claude token. When nothing is fixed, writes how the failure
 #             was sorted as a comment on the pull request it belongs to.
 #
 # One attempt per failure: a failure on a qa-autofix/ branch is not looked at.
 #
-# Needs: secret ANTHROPIC_API_KEY. Runs only from the copy of this file on the
+# Needs: secret CLAUDE_CODE_OAUTH_TOKEN, a token of a Claude subscription
+# (docs/QA_PIPELINE.md, "Secrets and settings to create"). Runs only from the copy of this file on the
 # default branch (a GitHub rule for workflow_run).
 name: QA auto-fix
 
@@ -153,7 +154,7 @@ jobs:
         continue-on-error: true
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           claude_args: |
             --model claude-opus-5-5
@@ -251,7 +252,7 @@ jobs:
         continue-on-error: true
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # A fixed list of tools: no git commit or push, no network tools, no
           # other shell commands. --permission-mode default keeps the list strict.
