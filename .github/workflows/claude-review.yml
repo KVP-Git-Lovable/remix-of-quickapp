@@ -4,7 +4,8 @@
 # nothing else, and the job's token may only read code and write comments.
 # A person reviews and approves. See docs/QA_PIPELINE.md.
 #
-# Needs: secret ANTHROPIC_API_KEY.
+# Needs: secret CLAUDE_CODE_OAUTH_TOKEN, a token of a Claude subscription
+# (docs/QA_PIPELINE.md, "Secrets and settings to create").
 name: Claude review
 
 on:
@@ -44,7 +45,7 @@ jobs:
       - name: Claude reviews the changes
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # A fixed list of tools: read the files and THIS pull request, comment on it.
           # No "gh pr review" (approve, request changes), no merge, no edit,
