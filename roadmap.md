@@ -15,3 +15,10 @@
 - [x] Search, auto-fill and manual edits checked on mobile and desktop sizes on a test page
 - [ ] The same check inside the signed-in retailer and distributor forms — blocked: signed-in checks are not available for this project's backend; needs the user to try it
 - [ ] Port to Production — waits for the user's approval after checking here; has to be requested inside the Production project
+
+## Zoho Payments (Sandbox) in the retailer portal
+- [x] Read-only inspection and plan presented (23 Dec 2026)
+- [x] Sandbox isolation approved: test records only, no real order, invoice or Tally entry
+- [ ] Waiting on the user: approval of the plan, confirmation the Zoho Sandbox account is ready, phone numbers of test retailers
+- [ ] Build: new payment tables, four Edge Functions, secrets, Pay Now beside Place Order, payment history list, tests
+- [ ] One real Zoho Sandbox transaction tested with the user
