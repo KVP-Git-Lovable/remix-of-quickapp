@@ -158,6 +158,9 @@ export const MyRetailers = () => {
   // Track if initial data load is complete (prevents flickering)
   const [initialLoadComplete, setInitialLoadComplete] = useState(false);
   const [loading, setLoading] = useState(false);
+  // The list could not be loaded and nothing is stored on this device: that
+  // is not the same as "this user has no retailers".
+  const [loadFailed, setLoadFailed] = useState(false);
   const [isUserChanging, setIsUserChanging] = useState(false); // Track user selection changes
   const [retailers, setRetailers] = useState<Retailer[]>([]);
   
@@ -279,7 +282,10 @@ export const MyRetailers = () => {
     loadingRef.current = true;
     lastLoadedUserIdsRef.current = userIdsKey;
     setLoading(true);
+    setLoadFailed(false);
     setLoadingProgress('Loading...');
+    // Set when the online attempt was made and did not succeed.
+    let onlineAttemptFailed = false;
     
     try {
       // Check if we're online before attempting network fetch
@@ -388,12 +394,28 @@ export const MyRetailers = () => {
           };
 
           const NETWORK_TIMEOUT_MS = 8000;
-          const allRetailers = await Promise.race([
-            fetchAllRetailers(),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('Retailer fetch timed out — connection too slow')), NETWORK_TIMEOUT_MS)
-            ),
-          ]);
+          const fetching = fetchAllRetailers();
+          // If the time limit wins the race, a later failure of the fetch must not go unhandled.
+          fetching.catch(() => undefined);
+          let allRetailers: Awaited<typeof fetching>;
+          try {
+            allRetailers = await Promise.race([
+              fetching,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('Retailer fetch timed out — connection too slow')), NETWORK_TIMEOUT_MS)
+              ),
+            ]);
+          } catch (slowOrFailed) {
+            // The time limit exists so that a slow connection shows what is
+            // stored on the device instead of a long wait. With nothing stored
+            // (a new device, a first sign-in) there is nothing to show: wait
+            // for the slow answer rather than tell the user they have no
+            // retailers. A real failure of the fetch still ends up below.
+            const stored = (await offlineStorage.getAll(STORES.RETAILERS)).filter((r) => userIds.includes((r as { user_id?: string }).user_id ?? ''));
+            if (stored.length > 0) throw slowOrFailed;
+            setLoadingProgress('Slow connection, still loading...');
+            allRetailers = await fetching;
+          }
 
           console.log('✅ Fetched total retailers:', allRetailers.length);
 
@@ -443,6 +465,7 @@ export const MyRetailers = () => {
           loadingRef.current = false;
           return;
         } catch (networkError: any) {
+          onlineAttemptFailed = true;
           console.log('Network fetch failed, falling back to cache:', networkError.message);
         }
       }
@@ -467,6 +490,10 @@ export const MyRetailers = () => {
         // Set data in one atomic update
         setRetailers(sorted);
         buildRetailerIndex(sorted);
+      } else if (onlineAttemptFailed || !navigator.onLine) {
+        // Nothing from the server and nothing stored here: say so, and offer
+        // another try, instead of "no retailers assigned".
+        setLoadFailed(true);
       }
       
       setLoadingProgress('');
@@ -1361,6 +1388,13 @@ export const MyRetailers = () => {
                       <div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full mx-auto"></div>
                       <p className="text-muted-foreground">{loadingProgress || 'Loading...'}</p>
                     </div>
+                  ) : loadFailed && retailers.length === 0 ? (
+                    <div className="space-y-3" data-testid="retailers-load-failed">
+                      <AlertTriangle className="h-12 w-12 text-muted-foreground mx-auto opacity-50" />
+                      <p className="text-muted-foreground font-medium">Could not load your retailers</p>
+                      <p className="text-sm text-muted-foreground">The connection is too slow or not available, and nothing is stored on this device yet.</p>
+                      <Button variant="outline" onClick={refreshRetailers} className="mt-2">Try again</Button>
+                    </div>
                   ) : retailers.length === 0 ? (
                     <div className="space-y-3">
                       <Users className="h-12 w-12 text-muted-foreground mx-auto opacity-50" />
@@ -1520,6 +1554,13 @@ export const MyRetailers = () => {
                           <div className="space-y-2">
                             <div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full mx-auto"></div>
                             <p className="text-muted-foreground">{loadingProgress || 'Loading...'}</p>
+                          </div>
+                        ) : loadFailed && retailers.length === 0 ? (
+                          <div className="space-y-3" data-testid="retailers-load-failed">
+                            <AlertTriangle className="h-12 w-12 text-muted-foreground mx-auto opacity-50" />
+                            <p className="text-muted-foreground font-medium">Could not load your retailers</p>
+                            <p className="text-sm text-muted-foreground">The connection is too slow or not available, and nothing is stored on this device yet.</p>
+                            <Button variant="outline" onClick={refreshRetailers} className="mt-2">Try again</Button>
                           </div>
                         ) : retailers.length === 0 ? (
                           <div className="space-y-3">

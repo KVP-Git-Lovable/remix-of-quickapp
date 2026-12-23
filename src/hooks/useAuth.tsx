@@ -7,6 +7,8 @@ import { devLog, devError } from '@/utils/devLog';
 import { monitoring } from '@/services/MonitoringService';
 import { Preferences } from '@capacitor/preferences';
 import { offlineStorage } from '@/lib/offlineStorage';
+import { isReadOnlySession } from '@/lib/readOnlySession/flag';
+import { clearDeviceAfterReadOnlySession } from '@/lib/readOnlySession/device';
 import { clearRetailerIndex } from '@/lib/retailerIndex';
 import { clearUserScopedCaches } from '@/utils/userScopedCache';
 import { requestLocationPermission, requestStoragePermission } from '@/utils/permissions';
@@ -608,7 +610,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     // CRITICAL: Clear Capacitor Preferences but preserve unsynced data
     try {
       if (!hasUnsynced) {
-        await Preferences.clear();
+        if (isReadOnlySession()) {
+          // A read-only test session leaves the offline stores of a normal session
+          // on this browser alone: they may hold records that are still to be sent.
+          await clearDeviceAfterReadOnlySession();
+        } else {
+          await Preferences.clear();
+        }
         devLog('Cleared all Capacitor Preferences on sign out');
       } else {
         // Selectively clear Preferences keys EXCEPT orders and sync queue

@@ -33,7 +33,12 @@ trap cleanup EXIT
 
 echo "== Creating throwaway cluster in $DATA (port $PORT)"
 "$(bin initdb)" -D "$DATA" -U postgres -A trust -E UTF8 --no-sync >/dev/null
-"$(bin pg_ctl)" -D "$DATA" -o "-p $PORT -c listen_addresses=127.0.0.1 -c fsync=off" -l "$WORK/pg.log" -w start >/dev/null
+# Reached over 127.0.0.1 only. No Unix socket: on Linux its default folder
+# (/var/run/postgresql) belongs to the system's own PostgreSQL user.
+if ! "$(bin pg_ctl)" -D "$DATA" -o "-p $PORT -c listen_addresses=127.0.0.1 -c fsync=off -c unix_socket_directories=" -l "$WORK/pg.log" -w start >/dev/null; then
+  echo "FAILED to start the test database:"; tail -5 "$WORK/pg.log" 2>/dev/null
+  exit 1
+fi
 "${PSQL[@]}" -d postgres -c "CREATE DATABASE $DB"
 
 echo "== Applying local harness (stubs of Supabase/QuickApp objects)"

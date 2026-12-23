@@ -1,0 +1,156 @@
+# Runs the whole-app TestSprite tests (testsprite_tests/) against a deployed
+# read-only build of the app. See docs/QA_PIPELINE.md.
+#
+# TestSprite's browsers sign in with the test account kept in TestSprite's
+# saved environment (never in this repository) and click through the app at
+# base_url. That app must be the read-only test build (npm run build:readonly):
+# the job refuses to start TestSprite when scripts/qa/check-readonly.mjs does
+# not confirm it, because a normal build would save real data, and new
+# retailers, orders and payments go on to TallyPrime.
+#
+# Needs: secret TESTSPRITE_API_KEY, variable TESTSPRITE_PROJECT_ID, and
+# optionally variable TESTSPRITE_ENV (default "staging").
+name: TestSprite
+
+on:
+  # Run by hand against an address you choose (Actions > TestSprite > Run workflow).
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Address of a deployed read-only build (npm run build:readonly), e.g. https://qa.example.com"
+        required: true
+        type: string
+  # Part of the nightly run (nightly.yml), with the address kept in the
+  # repository variable TESTSPRITE_BASE_URL (empty: skipped with a notice).
+  workflow_call:
+    inputs:
+      base_url:
+        required: false
+        type: string
+        default: ""
+  # After the QA checks pass on a push to Dev. Until a host is chosen, the
+  # deploy step below is a placeholder and the tests are skipped.
+  workflow_run:
+    workflows: ["QA"]
+    types: [completed]
+    branches: [Dev]
+
+permissions:
+  contents: read
+
+# One run at a time: every run spends TestSprite credits.
+concurrency:
+  group: testsprite
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "24"
+  # Keep in step with docs/QA_PIPELINE.md. Its flags are checked on the first real run.
+  TESTSPRITE_CLI_VERSION: "1.0.0"
+
+jobs:
+  deploy:
+    name: Deploy the read-only build (placeholder)
+    # Run by hand or from the nightly run; after QA only for pushes in this
+    # repository whose checks passed, never pull requests or forks.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      base_url: ${{ steps.address.outputs.base_url }}
+    steps:
+      - name: Choose the address to test
+        id: address
+        env:
+          GIVEN_URL: ${{ inputs.base_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GIVEN_URL:-}" ]; then
+            echo "Testing the address given by hand."
+            echo "base_url=${GIVEN_URL%/}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # ---------------------------------------------------------------
+          # PLACEHOLDER - DEPLOY STEP. No host has been chosen yet.
+          #
+          # When one is chosen, replace this block with steps that:
+          #   1. check out github.event.workflow_run.head_sha,
+          #   2. run `npm ci --legacy-peer-deps` and `npm run build:readonly`
+          #      (the build reads VITE_* settings from .env.readonly; a normal
+          #      `npm run build` must never be deployed for these tests),
+          #   3. upload the folder dist-readonly/ to the host,
+          #   4. write its address: echo "base_url=https://..." >> "$GITHUB_OUTPUT"
+          # The host must serve only dist-readonly/, never a dev server.
+          # ---------------------------------------------------------------
+          echo "::notice title=TestSprite skipped::No host for the read-only build has been chosen yet (deploy step is a placeholder in .github/workflows/testsprite.yml), and no base_url was given. Run this workflow by hand with a base_url, or set the repository variable TESTSPRITE_BASE_URL for the nightly run."
+          echo "base_url=" >> "$GITHUB_OUTPUT"
+
+  testsprite:
+    name: TestSprite whole-app tests
+    needs: deploy
+    if: ${{ needs.deploy.outputs.base_url != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # Stops here unless the address serves the read-only test build.
+      - name: Confirm the address is a read-only test session
+        env:
+          BASE_URL: ${{ needs.deploy.outputs.base_url }}
+        run: node scripts/qa/check-readonly.mjs "$BASE_URL"
+
+      - name: Check the settings
+        env:
+          TESTSPRITE_API_KEY: ${{ secrets.TESTSPRITE_API_KEY }}
+          PROJECT_ID: ${{ vars.TESTSPRITE_PROJECT_ID }}
+        run: |
+          missing=0
+          if [ -z "$TESTSPRITE_API_KEY" ]; then echo "::error::Secret TESTSPRITE_API_KEY is not set (docs/QA_PIPELINE.md)."; missing=1; fi
+          if [ -z "$PROJECT_ID" ]; then echo "::error::Variable TESTSPRITE_PROJECT_ID is not set (docs/QA_PIPELINE.md)."; missing=1; fi
+          exit $missing
+
+      - name: Install the TestSprite command-line tool
+        run: |
+          npm install --global "@testsprite/testsprite-cli@${TESTSPRITE_CLI_VERSION}"
+          testsprite --version
+
+      # Starts one run of the project's saved tests and waits for the verdict:
+      # a failed or blocked test ends the job with exit code 1.
+      - name: Run the TestSprite tests
+        env:
+          TESTSPRITE_API_KEY: ${{ secrets.TESTSPRITE_API_KEY }}
+          PROJECT_ID: ${{ vars.TESTSPRITE_PROJECT_ID }}
+          TESTSPRITE_ENV: ${{ vars.TESTSPRITE_ENV || 'staging' }}
+          BASE_URL: ${{ needs.deploy.outputs.base_url }}
+        run: |
+          testsprite ci run \
+            --project "$PROJECT_ID" \
+            --env "$TESTSPRITE_ENV" \
+            --target-url "$BASE_URL" \
+            --fail-on-skipped \
+            --summary-file testsprite-summary.json \
+            --report junit --report-file testsprite.xml
+
+      - name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testsprite-results
+          path: |
+            testsprite-summary.json
+            testsprite.xml
+          if-no-files-found: ignore
+          retention-days: 14

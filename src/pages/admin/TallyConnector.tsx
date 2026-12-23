@@ -126,7 +126,11 @@ function safeDate(value: string | null, dateFormat = 'MMM d, HH:mm') {
 }
 
 const TallyConnector = () => {
-  const { hasAdminAccess, loading: adminLoading } = useAdminAccess();
+  const { hasAdminAccess, loading: adminLoading, user } = useAdminAccess();
+  // The database gives Tally data and pairing to system administrators only.
+  // The page asks it the same question, so nobody else sees its controls.
+  const [isSystemAdmin, setIsSystemAdmin] = useState<boolean | null>(null);
+  const [adminCheckError, setAdminCheckError] = useState('');
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [tenantId, setTenantId] = useState('');
   const [agent, setAgent] = useState<TallyAgent | null>(null);
@@ -208,7 +212,17 @@ const TallyConnector = () => {
     setLoading(false);
   }, [tenantId, loadConnector, loadQueue]);
 
-  useEffect(() => { if (hasAdminAccess) loadTenants(); }, [hasAdminAccess, loadTenants]);
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    supabase.rpc('is_system_admin', { _user_id: user.id }).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) { setAdminCheckError(error.message); return; }
+      setIsSystemAdmin(data === true);
+    });
+    return () => { cancelled = true; };
+  }, [user?.id]);
+  useEffect(() => { if (hasAdminAccess && isSystemAdmin) loadTenants(); }, [hasAdminAccess, isSystemAdmin, loadTenants]);
   useEffect(() => {
     if (!tenantId) return;
     setLoading(true);
@@ -360,7 +374,39 @@ const TallyConnector = () => {
     return <Layout><div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div></Layout>;
   }
   if (!hasAdminAccess) return <Navigate to="/dashboard" replace />;
-  if (loading) {
+  if (adminCheckError && isSystemAdmin === null) {
+    return (
+      <Layout>
+        <div className="min-h-screen bg-gradient-subtle p-4">
+          <AdminPageHeader title="Tally Connector" subtitle="Pair TallyPrime, control two-way sync rules, and audit every queued change" />
+          <Card className="rounded-2xl mt-6 max-w-2xl">
+            <CardHeader>
+              <CardTitle className="text-base">Unable to check your permissions</CardTitle>
+              <CardDescription>{adminCheckError}. Reload the page to try again.</CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
+      </Layout>
+    );
+  }
+  if (isSystemAdmin === false) {
+    return (
+      <Layout>
+        <div className="min-h-screen bg-gradient-subtle p-4">
+          <AdminPageHeader title="Tally Connector" subtitle="Pair TallyPrime, control two-way sync rules, and audit every queued change" />
+          <Card className="rounded-2xl mt-6 max-w-2xl">
+            <CardHeader>
+              <CardTitle className="text-base">System administrator access required</CardTitle>
+              <CardDescription>
+                The Tally Connector manages accounting credentials and sync jobs, so it is available only to users with a System Administrator profile. Ask a system administrator if you need access.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
+      </Layout>
+    );
+  }
+  if (loading || isSystemAdmin === null) {
     return <Layout><div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div></Layout>;
   }
 
