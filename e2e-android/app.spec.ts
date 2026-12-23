@@ -31,7 +31,7 @@ test.describe("the Android app", () => {
 
     await closeApp(device);
     page = await openApp(device);
-    await page.goto(`${SERVER}/my-retailers`);
+    await openPage(page, "/my-retailers");
     await page.waitForTimeout(10_000);
     const state = await page.evaluate(() => ({
       path: location.pathname,
@@ -40,12 +40,13 @@ test.describe("the Android app", () => {
     }));
     // Still signed in: not sent to the sign-in page, and the stored sign-in is still there.
     expect(state, "after closing and opening the app").toEqual({ path: "/my-retailers", stored: kept, signInForm: false });
-    await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible({ timeout: 90_000 });
+    await expectText(page, "E2E Retailer Alpha");
   });
 
   test("an order made without a network is stored exactly once when the network is back", async ({ device }) => {
     const page = await openApp(device);
     await openPage(page, "/my-retailers");
+    await expectText(page, "E2E Retailer Gamma");
     await page.getByText("E2E Retailer Gamma").first().click();
     await page.getByRole("dialog").locator("button:has(svg.lucide-shopping-cart)").first().click();
     await expect(page.getByText("Phone Order Entry")).toBeVisible();
@@ -80,7 +81,7 @@ test.describe("the Android app", () => {
     await closeApp(device);
     const page = await openApp(device);
     await openPage(page, "/my-retailers");
-    await expect(page.getByText("E2E Retailer Gamma").first()).toBeVisible({ timeout: 90_000 });
+    await expectText(page, "E2E Retailer Gamma");
     const [retailer] = await db<{ id: string; pending_amount: number }>("retailers?name=eq.E2E%20Retailer%20Gamma&select=id,pending_amount");
     expect(Number(retailer.pending_amount)).toBeGreaterThanOrEqual(140);
   });
