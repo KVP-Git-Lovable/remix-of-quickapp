@@ -11,6 +11,8 @@
     --foreground: 220 39% 11%;
 
     --card: 0 0% 100%;
+
+    --payment-logo-surface: 0 0% 100%;
     --card-foreground: 220 39% 11%;
 
     --popover: 0 0% 100%;
@@ -104,6 +106,8 @@
     --foreground: 0 0% 98%;
 
     --card: 220 35% 15%;
+
+    --payment-logo-surface: 0 0% 100%;
     --card-foreground: 0 0% 98%;
 
     --popover: 220 35% 15%;

@@ -303,12 +303,10 @@ Everything is built. These steps, in this order, put it to work. Until step 4, o
 
 Known to be red today, and why:
 
-- **`npm audit`:** known weaknesses in installed packages. It blocks the release workflow until dealt with; do not make it a required check before that.
+- **`npm audit`:** 18 high or critical findings are left (23 December 2026) after every update inside the allowed version ranges was taken. Each of the 18 needs a major version of a core package (Vite, Firebase, React Router, PDF.js, the Capacitor tools, `@huggingface/transformers`, `@lovable.dev/mcp-js`) or has no fix on npm (`xlsx`). The check stays red on purpose until those upgrades are done; it blocks the release workflow, so do not make it a required check before that.
 - **Database tests:**
-  - `40_van_stock_returns.sql`: stock that stays on the van is counted wrongly.
-  - `50_daily_beat_plan.sql`: the database refuses a daily beat plan.
-
-  Both are in the live database's structure and need a fix file like the one in step 1.
+  - `50_daily_beat_plan.sql`: the database refuses every daily beat plan and daily retailer assignment. The fix is ready in `supabase/live-fixes/2026-12-23_audit_trigger_per_table.sql` and not yet applied to live; with `QA_PENDING_FIXES=1` the test passes.
+  - `40_van_stock_returns.sql`, cases 3 and 4: the test and the database disagree, and nothing is lost either way. The live settlement function empties the van when a day is closed (what was counted goes back to the warehouse); the test, last changed in October, expects that stock to stay on the van. Open decision: which of the two is right. Until then the test stays as it is and red.
 
 ## Secrets and settings to create
 
