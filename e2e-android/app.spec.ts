@@ -16,13 +16,26 @@ test.describe("the Android app", () => {
   test("a sign-in survives closing the app (what the app keeps on the device)", async ({ device }) => {
     let page = await openApp(device);
     await signIn(page, "rep");
+    // Signed in and working: the rep's own list is there.
+    await page.goto(`${SERVER}/my-retailers`);
+    await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible({ timeout: 90_000 });
+    const kept = await page.evaluate(() => Object.keys(localStorage).filter((key) => /auth-token|supabase/i.test(key)).length);
+    expect(kept, "the sign-in is written to the device's storage").toBeGreaterThan(0);
+    // A person closes the app a moment later, not in the same instant.
+    await page.waitForTimeout(8000);
 
     await closeApp(device);
     page = await openApp(device);
     await page.goto(`${SERVER}/my-retailers`);
-    // Still signed in: the rep's own retailers, no sign-in page.
-    await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible();
-    await expect(page).not.toHaveURL(/\/auth/);
+    await page.waitForTimeout(10_000);
+    const state = await page.evaluate(() => ({
+      path: location.pathname,
+      stored: Object.keys(localStorage).filter((key) => /auth-token|supabase/i.test(key)).length,
+      signInForm: !!document.querySelector('input[type="password"]'),
+    }));
+    // Still signed in: not sent to the sign-in page, and the stored sign-in is still there.
+    expect(state, "after closing and opening the app").toEqual({ path: "/my-retailers", stored: kept, signInForm: false });
+    await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible({ timeout: 90_000 });
   });
 
   test("an order made in airplane mode is stored exactly once when the network is back", async ({ device }) => {
