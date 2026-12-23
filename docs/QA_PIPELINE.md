@@ -285,6 +285,31 @@ The host must serve only `dist-readonly/`, never a dev server: a dev server hand
 
 **TestSprite's command-line tool, not an Action.** The job runs `testsprite ci run` from the npm package `@testsprite/testsprite-cli`, pinned in `TESTSPRITE_CLI_VERSION`. This is TestSprite's documented way to run its tests in CI; a `TestSprite/run-action` GitHub Action does not exist. The command runs the test cases saved in the TestSprite project and waits for the verdict: a failed or blocked test fails the job. The pinned version (1.0.0) is newer than the documentation that was read (0.17/0.18). On the first real run, check that its options (`--project`, `--env`, `--target-url`, `--fail-on-skipped`, `--summary-file`, `--report`) are still accepted, with `testsprite ci run --help`. Results are kept as the artifact `testsprite-results`.
 
+## Switching it on
+
+Everything is built. These steps, in this order, put it to work. Until step 4, only the checks that run on a push or a pull request do anything.
+
+1. **Apply the waiting fix to the live database** (`supabase/live-fixes/`):
+   1. Run the read-only count query in the file's header.
+   2. Run the file in the live project's SQL editor.
+   3. Move the file to `supabase/live-fixes/applied/`.
+
+   Do this before the fix file and the test that goes with it are pushed: the repository is public.
+2. **Add the secrets and variables** listed below. Without `ANTHROPIC_API_KEY`, Claude's review and the auto-fix fail; the other checks do not need it.
+3. **Open a pull request** from the QA branch. Its checks page then shows every check and each test's result. Claude's review comments on it once the key is set.
+4. **Merge into the default branch (`Dev`).** From then on the auto-fix, the nightly run and the TestSprite run exist for GitHub: it only starts those from the default branch.
+5. **Switch on branch protection and the required checks** ("Required checks and branch protection" below). Also allow GitHub Actions to create pull requests, and create the environment `production` ("Releasing").
+6. **Later, when chosen:** a host and a separate test backend, so that TestSprite can test a deployed build (`testsprite.yml` holds the marked placeholder).
+
+Known to be red today, and why:
+
+- **`npm audit`:** known weaknesses in installed packages. It blocks the release workflow until dealt with; do not make it a required check before that.
+- **Database tests:**
+  - `40_van_stock_returns.sql`: stock that stays on the van is counted wrongly.
+  - `50_daily_beat_plan.sql`: the database refuses a daily beat plan.
+
+  Both are in the live database's structure and need a fix file like the one in step 1.
+
 ## Secrets and settings to create
 
 All of these are in the GitHub repository, under *Settings → Secrets and variables → Actions*, unless noted. Never write their values into a file.
