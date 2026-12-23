@@ -166,3 +166,50 @@ export async function openCheckout(
     try { await instance.close(); } catch { /* already closed */ }
   }
 }
+
+/** What the administrator-only connection check (`zoho-payment-selfcheck`) answers. */
+export interface ConnectionCheckResult {
+  secrets: Record<string, boolean>;
+  api_root: string;
+  sign_in: { ok: boolean; http_status: number; error: string | null; scopes: string[]; scopes_as_required: boolean } | null;
+  api: {
+    account_id_is_digits: boolean;
+    own_account: { http_status: number; zoho_code: number | null; zoho_message: string; payments_listed: number | null };
+    other_account: { http_status: number; zoho_code: number | null; zoho_message: string };
+  } | null;
+}
+export interface ConnectionCheckRow { label: string; pass: boolean | null; detail: string }
+
+/** The check's answer as PASS / FAIL rows; `null` means it could not be tried. */
+export function connectionCheckRows(r: ConnectionCheckResult): ConnectionCheckRow[] {
+  const missing = Object.entries(r.secrets).filter(([, set]) => !set).map(([name]) => name);
+  const zoho = (a: { http_status: number; zoho_code: number | null; zoho_message: string }) =>
+    `Zoho answered ${a.http_status}${a.zoho_message ? `: ${a.zoho_message}` : ''}`;
+  const reached = !!r.api && r.api.own_account.http_status === 200 && r.api.own_account.zoho_code === 0;
+  return [
+    {
+      label: 'All six credentials are available', pass: missing.length === 0,
+      detail: missing.length === 0 ? 'Values stay hidden.' : `Missing: ${missing.join(', ')}`,
+    },
+    {
+      label: 'Sign-in to Zoho with the saved client and refresh token', pass: r.sign_in ? r.sign_in.ok : null,
+      detail: !r.sign_in ? 'Not tried.' : r.sign_in.ok ? 'Zoho issued an access token.' : `Zoho refused: ${r.sign_in.error} (${r.sign_in.http_status})`,
+    },
+    {
+      label: 'The token has exactly the Sandbox permissions', pass: r.sign_in?.ok ? r.sign_in.scopes_as_required : null,
+      detail: r.sign_in?.ok ? (r.sign_in.scopes.join(', ') || 'Zoho did not name any.') : 'Not tried.',
+    },
+    {
+      label: 'A signed-in request reaches Zoho Payments Sandbox',
+      pass: r.api ? reached && r.api_root.startsWith('https://paymentssandbox.zoho.in/') : null,
+      detail: r.api ? `${r.api_root} — ${zoho(r.api.own_account)}` : 'Not tried.',
+    },
+    {
+      label: 'The Account ID belongs to this sign-in',
+      pass: r.api ? reached && r.api.account_id_is_digits && r.api.other_account.http_status !== 200 : null,
+      detail: !r.api ? 'Not tried.'
+        : reached ? `Accepted for the saved account; another account was refused (${r.api.other_account.http_status}).`
+        : zoho(r.api.own_account),
+    },
+  ];
+}
