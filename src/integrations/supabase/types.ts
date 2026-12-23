@@ -36948,6 +36948,146 @@ export type Database = {
         }
         Relationships: []
       }
+      zoho_payment_attempts: {
+        Row: {
+          amount: number
+          cart_hash: string
+          cart_snapshot: NonNullable<Json>
+          created_at: string
+          currency: string
+          environment: string
+          failure_reason: string | null
+          id: string
+          payment_id: string | null
+          payment_method: string | null
+          payments_session_id: string | null
+          reference_number: string
+          retailer_id: string
+          session_expires_at: string | null
+          status: string
+          totals: NonNullable<Json>
+          updated_at: string
+          verified_at: string | null
+          verified_via: string | null
+          zoho_status: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          cart_hash: string
+          cart_snapshot?: NonNullable<Json>
+          created_at?: string
+          currency?: string
+          environment?: string
+          failure_reason?: string | null
+          id?: string
+          payment_id?: string | null
+          payment_method?: string | null
+          payments_session_id?: string | null
+          reference_number: string
+          retailer_id: string
+          session_expires_at?: string | null
+          status?: string
+          totals?: NonNullable<Json>
+          updated_at?: string
+          verified_at?: string | null
+          verified_via?: string | null
+          zoho_status?: string | null
+        }
+        Update: {
+          amount?: number
+          cart_hash?: string
+          cart_snapshot?: NonNullable<Json>
+          created_at?: string
+          currency?: string
+          environment?: string
+          failure_reason?: string | null
+          id?: string
+          payment_id?: string | null
+          payment_method?: string | null
+          payments_session_id?: string | null
+          reference_number?: string
+          retailer_id?: string
+          session_expires_at?: string | null
+          status?: string
+          totals?: NonNullable<Json>
+          updated_at?: string
+          verified_at?: string | null
+          verified_via?: string | null
+          zoho_status?: string | null
+        }
+        Relationships: []
+      }
+      zoho_payment_events: {
+        Row: {
+          attempt_id: string | null
+          event_id: string
+          event_type: string
+          id: string
+          live_mode: boolean | null
+          outcome: string | null
+          payload: NonNullable<Json>
+          payment_id: string | null
+          payments_session_id: string | null
+          received_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempt_id?: string | null
+          event_id: string
+          event_type: string
+          id?: string
+          live_mode?: boolean | null
+          outcome?: string | null
+          payload: NonNullable<Json>
+          payment_id?: string | null
+          payments_session_id?: string | null
+          received_at?: string
+        }
+        Update: {
+          attempt_id?: string | null
+          event_id?: string
+          event_type?: string
+          id?: string
+          live_mode?: boolean | null
+          outcome?: string | null
+          payload?: NonNullable<Json>
+          payment_id?: string | null
+          payments_session_id?: string | null
+          received_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "zoho_payment_events_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: false
+            referencedRelation: "zoho_payment_attempts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      zoho_payment_test_retailers: {
+        Row: {
+          added_by: string | null
+          created_at: string
+          note: string | null
+          retailer_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          added_by?: string | null
+          created_at?: string
+          note?: string | null
+          retailer_id: string
+        }
+        Update: {
+          added_by?: string | null
+          created_at?: string
+          note?: string | null
+          retailer_id?: string
+        }
+        Relationships: []
+      }
       zoho_sync_log: {
         Row: {
           action: string

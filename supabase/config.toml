@@ -133,3 +133,18 @@ verify_jwt = true
 
 [functions.fleet-telematics-webhook]
 verify_jwt = false
+
+# Zoho Payments SANDBOX for the retailer portal. Retailers sign in by phone and
+# hold no Supabase session, and Zoho cannot present one: the functions check
+# the retailer (id with its stored phone, test list) or Zoho's signature in code.
+[functions.zoho-payment-create-session]
+verify_jwt = false
+
+[functions.zoho-payment-verify]
+verify_jwt = false
+
+[functions.zoho-payment-history]
+verify_jwt = false
+
+[functions.zoho-payment-webhook]
+verify_jwt = false

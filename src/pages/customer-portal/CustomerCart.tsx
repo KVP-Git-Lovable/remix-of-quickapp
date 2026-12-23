@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import PaymentMethodsSection from '@/components/customer-portal/PaymentMethodsSection';
+import { OnlinePaymentHistory, PayNowButton, TestPaymentNote, useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
 import { supabase } from '@/integrations/supabase/client';
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
 import { Button } from '@/components/ui/button';
@@ -63,6 +64,9 @@ const CustomerCart = () => {
   const [submitting, setSubmitting] = useState(false);
   const [localQuantities, setLocalQuantities] = useState<Record<string, number>>({});
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // Pay Now (test payments) is offered only to retailers on the admin's test list.
+  const { data: onlinePayments } = useOnlinePayments(retailer);
+  const payNowOffered = onlinePayments?.enabled === true;
 
   // Database-resolved price book prices (variant + quantity slab + currency aware)
   const { resolve: resolveDbPrice, currency: pbCurrency } = useResolvedRetailerPrices(retailer.id, supabase);
@@ -631,11 +635,20 @@ const CustomerCart = () => {
 
           <PaymentMethodsSection retailerId={retailer.id} collapsible className="mb-3" />
 
-          <Button className="w-full h-12 text-sm font-semibold gap-2" onClick={submitOrder} disabled={submitting}>
-            {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send size={16} />}
-            {submitting ? 'Placing Order...' : `Place Order · ${items.length} item${items.length > 1 ? 's' : ''}`}
-          </Button>
+          <div className={payNowOffered ? 'grid grid-cols-2 gap-2' : undefined}>
+            <Button className={`w-full h-12 font-semibold gap-2 ${payNowOffered ? 'px-2 text-xs' : 'text-sm'}`} onClick={submitOrder} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send size={16} />}
+              {submitting ? 'Placing Order...' : `Place Order · ${items.length} item${items.length > 1 ? 's' : ''}`}
+            </Button>
+            {payNowOffered && (
+              <PayNowButton retailer={retailer} total={grandTotal} disabled={submitting} onPriceChanged={() => refetch()} />
+            )}
+          </div>
+          {payNowOffered && <TestPaymentNote className="mt-2" />}
         </>
+      )}
+      {!loading && onlinePayments && (
+        <OnlinePaymentHistory payments={onlinePayments.payments} className="mt-4" />
       )}
     </div>
   );

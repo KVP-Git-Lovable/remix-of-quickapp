@@ -17,8 +17,9 @@
 - [ ] Port to Production — waits for the user's approval after checking here; has to be requested inside the Production project
 
 ## Zoho Payments (Sandbox) in the retailer portal
-- [x] Read-only inspection and plan presented (23 Dec 2026)
-- [x] Sandbox isolation approved: test records only, no real order, invoice or Tally entry
-- [ ] Waiting on the user: approval of the plan, confirmation the Zoho Sandbox account is ready, phone numbers of test retailers
-- [ ] Build: new payment tables, four Edge Functions, secrets, Pay Now beside Place Order, payment history list, tests
-- [ ] One real Zoho Sandbox transaction tested with the user
+- [x] Read-only inspection, plan and Sandbox isolation approved (23 Dec 2026)
+- [x] Three new payment tables, four functions deployed, Pay Now beside Place Order, payment history, admin page for test retailers, tests
+- [ ] Sandbox credentials as Edge Function secrets — waits for the user (six names, see `supabase/functions/_shared/zoho-payments/AGENTS.md`)
+- [ ] Webhook registered in the Zoho Sandbox portal — waits for the user
+- [ ] Test retailers chosen on the admin page — waits for the user
+- [ ] One real Zoho Sandbox transaction tested with the user (success, failure, closed window, webhook)
