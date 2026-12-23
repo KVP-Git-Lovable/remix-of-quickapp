@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
+import PaymentMethodsSection from '@/components/customer-portal/PaymentMethodsSection';
 import { supabase } from '@/integrations/supabase/client';
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
 import { Button } from '@/components/ui/button';
@@ -627,6 +628,8 @@ const CustomerCart = () => {
               <span className="text-lg font-bold text-primary">{money(grandTotal)}</span>
             </div>
           </Card>
+
+          <PaymentMethodsSection retailerId={retailer.id} collapsible className="mb-3" />
 
           <Button className="w-full h-12 text-sm font-semibold gap-2" onClick={submitOrder} disabled={submitting}>
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send size={16} />}
