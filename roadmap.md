@@ -28,3 +28,8 @@
 - [x] Remove the highlighted Zoho Payments card from Admin Controls without removing the protected page
 - [x] Put one Pay Now button beside payment selection, requiring a chosen method
 - [x] Check the selection-first checkout on desktop and mobile with invented data; 12 frontend tests and 9 Sandbox rule tests passed (no actual payment)
+
+## Approved payment fixes (23 Dec 2026)
+- [x] Add only the service-role read permission for the existing retailer price calculation
+- [x] Require a verified payment for the current cart before Place Order; show “Pay first” otherwise
+- [x] Check the pay-first block and Sandbox payment tests without creating business records

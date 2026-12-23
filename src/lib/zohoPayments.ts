@@ -46,6 +46,12 @@ export interface PaymentResult {
 
 export interface Who { retailerId: string; phone: string }
 
+/** Only a server-verified checkout for this unchanged cart can unlock Place Order. */
+export function paymentAllowsOrder(result: PaymentResult | null, paidCart: string | null, currentCart: string, total: number): boolean {
+  return result?.status === 'succeeded' && paidCart === currentCart &&
+    Number.isFinite(total) && Math.abs(Number(result.amount) - total) < 0.011;
+}
+
 export class PaymentRefusal extends Error {
   code: string;
   constructor(code: string, message: string) {

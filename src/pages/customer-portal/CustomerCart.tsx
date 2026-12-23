@@ -16,6 +16,7 @@ import { inCatalogue } from '@/lib/orderCatalogue';
 import { formatCurrency } from '@/lib/money';
 import { getLocalTodayDate } from '@/utils/dateUtils';
 import { resolveProduct } from '@/utils/resolveProduct';
+import { checkPayment, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -62,6 +63,7 @@ const CustomerCart = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
+  const [paidCheckout, setPaidCheckout] = useState<{ result: PaymentResult; cart: string } | null>(null);
   const [localQuantities, setLocalQuantities] = useState<Record<string, number>>({});
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   // Pay Now (test payments) is offered to every retailer while the Sandbox is set up.
@@ -274,6 +276,16 @@ const CustomerCart = () => {
     }
     setSubmitting(true);
     try {
+      if (!paidCheckout || !paymentAllowsOrder(paidCheckout.result, paidCheckout.cart, cartSnapshot, grandTotal)) {
+        toast.error('Pay first');
+        return;
+      }
+      // Reconfirm with the existing retailer-scoped server check before any business write.
+      const verified = await checkPayment({ retailerId: retailer.id, phone: retailer.phone }, paidCheckout.result.attempt_id);
+      if (!paymentAllowsOrder(verified, paidCheckout.cart, cartSnapshot, grandTotal)) {
+        toast.error('Pay first');
+        return;
+      }
       const subtotalSnapshot = currentItems.reduce(
         (sum, i) => sum + i.quantity * getConvertedPrice(i.product_price, i.unit),
         0,
@@ -499,6 +511,9 @@ const CustomerCart = () => {
   const cgstTotal = gstTotal / 2;
   const sgstTotal = gstTotal / 2;
   const grandTotal = subtotal - discountTotal + gstTotal;
+  const cartSnapshot = JSON.stringify({ retailer: retailer.id, currency: pbCurrency || 'INR', total: grandTotal,
+    items: items.map(i => ({ id: i.id, product: i.product_id, quantity: getQuantity(i), unit: i.unit, price: i.product_price, gst: i.gst_percentage }))
+      .sort((a, b) => a.id.localeCompare(b.id)) });
 
   return (
     <div className="px-4 pt-4 pb-24 max-w-lg mx-auto">
@@ -638,7 +653,7 @@ const CustomerCart = () => {
             collapsible
             className="mb-3"
             action={payNowOffered ? (
-              <PayNowButton retailer={retailer} total={grandTotal} disabled={submitting} className="h-7 rounded-full px-3" onPriceChanged={() => refetch()} />
+              <PayNowButton retailer={retailer} total={grandTotal} disabled={submitting} className="h-7 rounded-full px-3" onPriceChanged={() => refetch()} onVerified={result => setPaidCheckout({ result, cart: cartSnapshot })} />
             ) : undefined}
           />
           {payNowOffered && <TestPaymentNote className="mb-3" />}

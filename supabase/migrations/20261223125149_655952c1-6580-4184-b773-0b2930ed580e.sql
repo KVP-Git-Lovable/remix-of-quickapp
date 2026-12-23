@@ -1,0 +1,1 @@
+GRANT EXECUTE ON FUNCTION public.resolve_prices_for_retailer(uuid, uuid, text) TO service_role;

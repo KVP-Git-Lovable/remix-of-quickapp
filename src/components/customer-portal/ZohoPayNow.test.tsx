@@ -60,3 +60,16 @@ it('enables after selection and sends the selected method to Zoho checkout', asy
     { retailerId: retailer.id, phone: retailer.phone }, 'test-attempt', undefined,
   );
 });
+
+it('reports completion only after the server verifies success', async () => {
+  savePreferredPaymentMethod(retailer.id, 'upi');
+  const onVerified = vi.fn();
+  act(() => root.render(<QueryClientProvider client={new QueryClient()}>
+    <PayNowButton retailer={retailer} total={100} onVerified={onVerified} />
+  </QueryClientProvider>));
+  payment.verify.mockResolvedValueOnce({ status: 'failed', amount: '100.00', currency: 'INR' });
+  await act(async () => button().click());
+  expect(onVerified).not.toHaveBeenCalled();
+  await act(async () => button().click());
+  expect(onVerified).toHaveBeenCalledWith({ status: 'succeeded', amount: '100.00', currency: 'INR' });
+});

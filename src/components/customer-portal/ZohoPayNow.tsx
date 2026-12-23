@@ -45,10 +45,11 @@ interface PayNowProps {
   disabled?: boolean;
   className?: string;
   onPriceChanged?: () => void;
+  onVerified?: (result: PaymentResult) => void;
 }
 
 /** Pay Now beside payment selection. Test payments only: no order is created. */
-export function PayNowButton({ retailer, total, disabled, className, onPriceChanged }: PayNowProps) {
+export function PayNowButton({ retailer, total, disabled, className, onPriceChanged, onVerified }: PayNowProps) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const { selected } = usePreferredPaymentMethod(retailer.id);
@@ -74,6 +75,7 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
       }
       const amount = formatCurrency(Number(result.amount), result.currency);
       if (result.status === 'succeeded') {
+        onVerified?.(result);
         toast.success(`Test payment of ${amount} received. No order was created.`);
       } else if (result.status === 'cancelled') {
         toast('Payment cancelled. Nothing was paid.');
@@ -93,7 +95,7 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
       queryClient.invalidateQueries({ queryKey: accessKey(retailer.id) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [retailer.id, retailer.phone, retailer.name, total, onPriceChanged, queryClient]);
+  }, [retailer.id, retailer.phone, retailer.name, total, onPriceChanged, onVerified, queryClient]);
 
   return (
     <Button
