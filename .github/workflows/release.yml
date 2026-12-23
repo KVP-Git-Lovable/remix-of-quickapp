@@ -1,0 +1,56 @@
+# A release, in three steps that a person starts and a person approves:
+#   1. validate - every QA check, including the database and browser tests,
+#                 on the commit that is to be released;
+#   2. approve  - waits for a reviewer of the GitHub environment "production"
+#                 (Settings > Environments); nothing is published by this
+#                 workflow: the app is published from Lovable;
+#   3. after publishing, run the workflow "Published app check" (smoke.yml).
+# See docs/QA_PIPELINE.md, "Releasing".
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "What this release contains (one line)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Release validation
+    uses: ./.github/workflows/qa.yml
+
+  approve:
+    name: Release approval
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Waits here until a required reviewer of this environment approves.
+    environment: production
+    steps:
+      - name: Record the approval
+        env:
+          NOTE: ${{ inputs.note }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          {
+            echo "### Release approved"
+            echo
+            echo "- Commit: \`$SHA\` on \`$REF\`"
+            echo "- Started by: $ACTOR"
+            echo "- Contains: ${NOTE//[^A-Za-z0-9 .,:;()_\/#+-]/ }"
+            echo
+            echo "Every QA check passed on this commit and the release was approved in the environment *production*."
+            echo
+            echo "**Next:** publish this commit from Lovable, then run the workflow *Published app check* with the app's address."
+          } >> "$GITHUB_STEP_SUMMARY"

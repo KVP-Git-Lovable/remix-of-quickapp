@@ -10,6 +10,7 @@
     "preview:readonly": "npm run build:readonly && vite preview --outDir dist-readonly --port 8080 --strictPort",
     "check:readonly": "node scripts/qa/check-readonly.mjs",
     "scrub:tests": "node scripts/qa/scrub-testsprite.mjs",
+    "smoke": "node scripts/qa/smoke.mjs",
     "e2e:start": "bash supabase/tests/e2e/start.sh",
     "e2e:build": "bash supabase/tests/e2e/build.sh",
     "e2e": "playwright test --config e2e/playwright.config.ts",

@@ -1,0 +1,59 @@
+import { _android as android, test as base, expect, type AndroidDevice, type Page } from "@playwright/test";
+import { user, type UserKey } from "../e2e/fixtures";
+
+export { expect };
+export const APP = "com.kvp.salesnavigator";
+export const SERVER = "http://127.0.0.1:8090";
+
+const LOCAL = /^(https?|wss?):\/\/(127\.0\.0\.1|localhost)(:\d+)?\//;
+
+/** Starts the app (or brings it to the front) and returns the page inside its web view. */
+export async function openApp(device: AndroidDevice): Promise<Page> {
+  await device.shell(`am start -W -n ${APP}/.MainActivity`);
+  const webview = await device.webView({ pkg: APP }, { timeout: 120_000 });
+  const page = await webview.page();
+  // As in the browser tests: nothing but this machine is reached.
+  await page
+    .context()
+    .route("**/*", (route) => {
+      const url = route.request().url();
+      return LOCAL.test(url) || url.startsWith("data:") || url.startsWith("blob:") ? route.continue() : route.abort();
+    })
+    .catch(() => undefined);
+  await page.waitForLoadState("domcontentloaded");
+  return page;
+}
+
+/** Closes the app completely, as swiping it away does. */
+export async function closeApp(device: AndroidDevice) {
+  await device.shell(`am force-stop ${APP}`);
+}
+
+export async function signIn(page: Page, key: UserKey) {
+  const who = user(key);
+  await page.goto(`${SERVER}/auth`);
+  await page.getByLabel(/email/i).first().fill(who.email);
+  await page.getByPlaceholder(/password/i).first().fill(who.password);
+  await page.getByRole("button", { name: /sign in as user/i }).click();
+  await expect(page).not.toHaveURL(/\/auth/, { timeout: 60_000 });
+}
+
+/** Switches the device's network off or on (airplane mode). The test server stays reachable through adb. */
+export async function airplaneMode(device: AndroidDevice, on: boolean) {
+  await device.shell(`cmd connectivity airplane-mode ${on ? "enable" : "disable"}`);
+}
+
+export const test = base.extend<object, { device: AndroidDevice }>({
+  device: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      const [device] = await android.devices();
+      if (!device) throw new Error("No Android device or emulator is connected (adb devices).");
+      device.setDefaultTimeout(120_000);
+      await use(device);
+      await device.shell("cmd connectivity airplane-mode disable").catch(() => undefined);
+      await device.close();
+    },
+    { scope: "worker" },
+  ],
+});

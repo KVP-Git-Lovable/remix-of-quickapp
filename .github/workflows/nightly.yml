@@ -1,5 +1,5 @@
-# Every night: all QA checks, a secret scan of the whole history, and the
-# TestSprite whole-app tests. See docs/QA_PIPELINE.md, "Check levels".
+# Every night: all QA checks, a secret scan of the whole history, the
+# TestSprite whole-app tests, and a look at the published app from outside. See docs/QA_PIPELINE.md, "Check levels".
 #
 # GitHub runs scheduled workflows only from the default branch (Dev).
 name: Nightly
@@ -60,3 +60,11 @@ jobs:
     with:
       base_url: ${{ vars.TESTSPRITE_BASE_URL }}
     secrets: inherit
+
+  published-app:
+    name: Published app check
+    uses: ./.github/workflows/smoke.yml
+
+  android:
+    name: Android app in an emulator
+    uses: ./.github/workflows/android.yml

@@ -39,8 +39,10 @@ Fast checks run all the time. Slower and paid checks run less often.
 | Every push, any branch | Types, lint, build, unit tests, server function tests, Tally connector tests, `npm audit`, secret scan of the new commits | `qa.yml` |
 | Every pull request | The same, plus the database tests (job *Database - structure, migrations, access rules*) and the browser tests (job *Browser - Playwright on a local backend*) | `qa.yml` |
 | After a merge into `Dev` (QA passed) | TestSprite whole-app tests against the deployed build | `testsprite.yml` |
-| Every night, 02:00 India time | All QA checks, a secret scan of the whole history, and TestSprite against `TESTSPRITE_BASE_URL` | `nightly.yml` |
-| Before a release | Full validation, started by hand, with an approver (phase 5) | later |
+| Every night, 02:00 India time | All QA checks, a secret scan of the whole history, TestSprite against `TESTSPRITE_BASE_URL`, and a look at the published app (`PRODUCTION_URL`) | `nightly.yml` |
+| Every night, by hand, and on a `qa/` branch when the Android app or its tests change | The Android app in an emulator | `android.yml` |
+| Before a release | Every QA check on the commit to be released, then a person's approval | `release.yml` |
+| After publishing | A look at the published app from outside: it answers and is the normal app | `smoke.yml` |
 
 TestSprite and the auto-fix cost money per run (TestSprite credits and Claude API usage). That is why they don't run on every push.
 
@@ -123,7 +125,11 @@ These tests click through the real app in a browser, and **their saves are real*
   - Scheduled jobs and outgoing web calls are replaced by stand-ins that only record (`prepare.sql`).
   - It creates the test users (`seed-users.mjs`) and invented records (`seed.sql`).
   - Every script refuses an address that is not on this PC.
-- **The test users.** There are two field sales reps, each with their own records. Both have the security profile "E2E Field Sales", which holds every permission except the `admin_` ones and none to see everyone's records. Passwords are made up on every start and kept only in the git-ignored `supabase/tests/e2e/.auth/users.json`.
+- **The test users.** Passwords are made up on every start and kept only in the git-ignored `supabase/tests/e2e/.auth/users.json`.
+  - Two field sales reps, each with their own records. Their security profile "E2E Field Sales" holds every permission except the `admin_` ones and none to see everyone's records.
+  - An administrator: the `admin_` permissions too, on a profile that is not a system profile.
+  - A system administrator: the same on a system profile.
+- **The Tally connector's server functions** run in the local backend as well (`tally-agent-pair`, `-poll`, `-ack`, `-heartbeat`, `-status`, `tally-enqueue`). `start.sh` copies only these from `supabase/functions/`: no function that calls an outside service runs there.
 - **The app** (`npm run e2e:build`, folder `dist-e2e`):
   - It is the same app, built in mode `e2e`.
   - `vite.config.ts` swaps the live address and key in Lovable's generated `src/integrations/supabase/client.ts` for the local ones. They are passed in the environment, never written to a file.
@@ -141,6 +147,8 @@ These tests click through the real app in a browser, and **their saves are real*
 | `e2e/retailer.spec.ts` | Required fields are checked before anything is saved; a new retailer is saved with its owner, beat, distributor, phone, address and location, and appears in the rep's list. |
 | `e2e/beat.spec.ts` | A beat cannot be created without a name; a new beat is stored for the rep who made it and shows in their list. |
 | `e2e/order.spec.ts` | A credit order is stored once with its line and total, and raises the retailer's outstanding amount. **An order made with the browser offline is stored exactly once after reconnecting**, even when the sync is triggered again. |
+| `e2e/admin-access.spec.ts` | The Tally Connector page: a sales rep is sent back to the dashboard, an administrator who is not a system administrator is told so and sees no control, a system administrator gets the page. |
+| `e2e/tally-connector.spec.ts` | The cloud side of the Tally connector, with the test playing the connector (no TallyPrime): this cloud answers as the classic one; nothing is given without a credential; a pairing code works once and the token is not kept; a new retailer becomes exactly one ledger job; an acknowledged job is not handed out again; another token cannot acknowledge it. |
 | `e2e/own-records.spec.ts` | Each of the two reps sees only their own retailers, beats and outstanding payments, and the database refuses a rep the other's retailers when asked directly with their own session. |
 
 Run them on your own PC. This needs Docker running and PostgreSQL's `psql`:
@@ -159,6 +167,31 @@ On GitHub, the result of every browser test and every database test is listed on
 **Attendance is given, not tested.** The app's own check-in ("Start My Day") needs a profile photo and a face check against the camera, which a test browser cannot pass. Order entry asks for today's attendance, so `seed.sql` gives the reps an attendance row for today.
 
 The local Supabase runs PostgreSQL 17, the highest version its tool offers; live runs 18. The whole live structure loads into it without an error, and the database tests above run on 18.
+
+### Android (`android.yml`, `e2e-android/`)
+
+The Android app (`android/`, Capacitor) is a shell: it shows the published web app, loaded from its address, and adds the phone's parts (camera, location, network state, notifications, what is kept on the device). So most of the app is tested by the browser tests; the Android tests are about what the shell and the phone add.
+
+How a run works, all on GitHub's runner:
+
+1. The same local backend and browser-test build as for the browser tests.
+2. `scripts/qa/android-test-config.mjs` changes the runner's own copy of two files:
+   - `capacitor.config.ts`: the app loads the test build from the runner instead of the published app;
+   - `AndroidManifest.xml`: Firebase reporting is off.
+
+   The repository's files are not changed, and the script refuses to run on a developer's PC without `--here`.
+3. `npx cap sync android` and `./gradlew assembleDebug` build the debug app. A broken Android build fails here.
+4. An emulator starts (Android 14, without Google's services) and the app is installed. `adb reverse` makes the runner's test server and local Supabase reachable inside the emulator as `127.0.0.1`, so nothing leaves the runner.
+5. The tests in `e2e-android/` drive the app through its web view (Playwright's Android support), and check the database like the browser tests do.
+
+| Test (`e2e-android/app.spec.ts`) | What it proves |
+|---|---|
+| It opens the app from the test server | The shell starts and shows the app; the test build, not the published one. |
+| A sign-in survives closing the app | What the app keeps on the device is still there after it was closed completely and opened again. |
+| An order made in airplane mode is stored exactly once | With the phone's network off, the order is kept on the device; after the network is back it is in the database once. |
+| The order is still there after the app was closed | Restart and recovery after the sync. |
+
+Not covered yet: the permission questions the phone asks (location, camera, notifications), the camera itself, push notifications, syncing while the app is in the background, and a real phone. An emulator run takes about half an hour, which is why it is not part of every pull request.
 
 ### 2. Automatic fixes (`qa-autofix.yml`)
 
@@ -261,6 +294,7 @@ All of these are in the GitHub repository, under *Settings → Secrets and varia
 | `TESTSPRITE_API_KEY` | Secret | `testsprite.yml` | An API key from the TestSprite web portal. It is tied to the member who made it. |
 | `TESTSPRITE_PROJECT_ID` | Variable | `testsprite.yml` | The id of the TestSprite project that holds the 26 test cases. In the portal, check that the cases made from this repository are in it. |
 | `TESTSPRITE_ENV` | Variable (optional) | `testsprite.yml` | The name of the TestSprite saved environment. Default: `staging`. |
+| `PRODUCTION_URL` | Variable (optional) | `smoke.yml`, `nightly.yml` | Address of the published app for the check after publishing. Empty: the check is skipped with a notice. |
 | `TESTSPRITE_BASE_URL` | Variable (optional) | `nightly.yml` | Address of the deployed read-only build for the nightly TestSprite run. Empty: that run is skipped with a notice. |
 
 Also set up these, outside the secrets list:
@@ -299,7 +333,35 @@ Only a person with administrator rights on the GitHub repository can switch thes
 
 A check appears in the list in step 4 only after it has run once on GitHub. If it is missing, push a branch first, then come back.
 
-Phase 5 adds the release approval: a GitHub environment *production* with required reviewers.
+The release approval is a GitHub environment, *production*, with required reviewers: see "Releasing" below.
+
+## Releasing
+
+The app is published from Lovable, by a person. GitHub does not publish anything; it makes sure a release was checked and approved, and that what was published is the right thing.
+
+**Set up once** (repository administrators):
+
+1. *Settings → Environments → New environment*, name it `production`.
+2. Tick **Required reviewers** and add the people who may approve a release. Without reviewers the approval step passes by itself.
+3. Tick *Prevent self-review* if the person who starts a release must not approve it.
+4. *Settings → Secrets and variables → Actions → Variables*: add `PRODUCTION_URL`, the address of the published app.
+
+**Each release:**
+
+1. Merge what is to be released into the release branch through reviewed pull requests.
+2. *Actions → Release → Run workflow*: choose that branch, and say in one line what the release contains.
+3. **Validation** runs every QA check on that commit, including the database and browser tests. A failed check stops the release. That includes the package audit: it fails today on known weaknesses, so it has to be dealt with before the first release through this workflow.
+4. **Approval:** the run waits. A required reviewer opens it and presses *Review deployments → Approve*. The run then records who approved which commit.
+5. Publish that commit from Lovable.
+6. *Actions → Published app check → Run workflow*. It fetches only the app's own files, with no sign-in and nothing sent to the backend. It passes when:
+   - the app answers;
+   - it is the normal app, not the read-only or browser-test build;
+   - its program is there;
+   - a page opened by its address works.
+
+   The same check runs every night. Run it on your own PC with `npm run smoke -- <address>`.
+
+A push to the branch connected to Lovable also deploys the server functions in `supabase/functions/` to the live project (see `AGENTS.md`): compare them with the live database before that push, as before.
 
 ## How to add tests for a new feature
 
@@ -353,7 +415,7 @@ Every new rule about who may see or change what needs such a test.
 - **TestSprite's tests** run against the read-only session, which saves nothing. They can show that a save is held back, but not what happens after it. Some of their flows also need records the test account does not have (the TestSprite report lists these). For TestSprite to test saves, it needs a deployed test backend: its own Supabase project, with no Tally connector paired to it.
 - **The browser tests** do save, into the local backend. Not covered yet:
   - the attendance check-in itself (it needs a face check);
-  - roles other than the sales rep (managers, administrators, the distributor portal);
+  - managers and the distributor portal's own sign-in (the database test covers what a portal user can read);
   - visits, schemes and returns;
   - paid orders with a payment proof;
-  - calls to server functions, which do not run in the local backend yet.
+  - server functions other than the Tally connector's: the rest call outside services (WhatsApp, AI, Zoho) and do not run in the local backend.

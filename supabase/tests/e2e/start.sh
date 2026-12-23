@@ -27,6 +27,13 @@ PG_BIN="${PG_BIN:-}"
 bin() { if [ -n "$PG_BIN" ]; then echo "$PG_BIN/$1"; else echo "$1"; fi; }
 supa() { (cd "$REPO" && npx --no-install supabase --workdir supabase/tests/e2e/stack "$@"); }
 
+# The Tally connector's server functions run in the local Supabase too: a
+# fresh copy of them and of their shared code, nothing else.
+rm -rf "$HERE/stack/supabase/functions"
+mkdir -p "$HERE/stack/supabase/functions"
+cp -r "$REPO/supabase/functions/_shared" "$HERE/stack/supabase/functions/_shared"
+for fn in "$REPO"/supabase/functions/tally-*; do cp -r "$fn" "$HERE/stack/supabase/functions/"; done
+
 echo "== Starting the local Supabase"
 supa start > /dev/null
 # A fresh, empty database every time (the settings switch migrations and seed off).

@@ -6,3 +6,6 @@
 .env.keys
 .env.local
 .env.*.local
+
+# Copied from supabase/functions/ by supabase/tests/e2e/start.sh
+functions/

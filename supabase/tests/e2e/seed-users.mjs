@@ -60,12 +60,17 @@ function permissionNames() {
 }
 
 const USERS = [
-  // A field sales representative: a security profile with every permission
+  // Field sales representatives: a security profile with every permission
   // for their own work, none of the admin_ ones, and none to see or change
   // everyone's records.
   { key: "rep", email: "e2e-rep@example.test", fullName: "E2E Sales Rep", profile: "E2E Field Sales", admin: false, viewAll: false },
   // A second rep with the same profile and their own records: neither may see the other's.
   { key: "rep2", email: "e2e-rep2@example.test", fullName: "E2E Second Rep", profile: "E2E Field Sales", admin: false, viewAll: false },
+  // An administrator: the admin_ permissions too, and everyone's records, but
+  // the profile is not a system profile.
+  { key: "admin", email: "e2e-admin@example.test", fullName: "E2E Administrator", profile: "E2E Administrator", admin: true, viewAll: true },
+  // A system administrator: the same permissions on a system profile.
+  { key: "sysadmin", email: "e2e-sysadmin@example.test", fullName: "E2E System Administrator", profile: "E2E System Administrator", admin: true, viewAll: true, system: true },
 ];
 
 const saved = {};
@@ -88,7 +93,7 @@ for (const user of USERS) {
     const [profile] = await call(
       "POST",
       "/rest/v1/security_profiles",
-      { name: user.profile, description: "Browser tests", is_system: false, is_active: true },
+      { name: user.profile, description: "Browser tests", is_system: user.system === true, is_active: true },
       { Prefer: "return=representation" },
     );
     await call(

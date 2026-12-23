@@ -2,7 +2,7 @@
   // Local Supabase for the browser tests (supabase/tests/e2e/). Throwaway:
   // started and filled by supabase/tests/e2e/start.sh, never linked to a
   // hosted project. Changed from "supabase init": project id, no migrations or seed (start.sh loads the live structure), and
-  // studio, local mail, edge functions and analytics switched off.
+  // studio, local mail and analytics switched off.
   "$schema": "https://supabase.com/schemas/config/v1.json",
   // For detailed configuration reference documentation, visit:
   // https://supabase.com/docs/guides/local-development/cli/config
@@ -456,8 +456,21 @@
     }
   },
 
+  // The Tally connector's server functions, copied here from
+  // supabase/functions/ by start.sh (only those: no function that calls an
+  // outside service runs in the browser-test backend). They check the
+  // connector's own token, not a user sign-in, as in supabase/config.toml.
+  "functions": {
+    "tally-agent-pair": { "verify_jwt": false },
+    "tally-agent-poll": { "verify_jwt": false },
+    "tally-agent-heartbeat": { "verify_jwt": false },
+    "tally-agent-ack": { "verify_jwt": false },
+    "tally-agent-status": { "verify_jwt": false },
+    "tally-enqueue": { "verify_jwt": false }
+  },
+
   "edge_runtime": {
-    "enabled": false,
+    "enabled": true,
     // Supported request policies: `oneshot`, `per_worker`.
     // `per_worker` (default) — enables hot reload during local development.
     // `oneshot` — fallback mode if hot reload causes issues (e.g. in large repos or with symlinks).

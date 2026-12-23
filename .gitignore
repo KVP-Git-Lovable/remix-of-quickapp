@@ -36,5 +36,6 @@ supabase/tests/e2e/.auth/
 dist-e2e/
 test-results/
 playwright-report/
+playwright-report-android/
 # State the Supabase command-line tool keeps (version check)
 supabase/.temp/
