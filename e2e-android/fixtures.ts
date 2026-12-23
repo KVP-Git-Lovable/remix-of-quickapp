@@ -36,7 +36,18 @@ export async function signIn(page: Page, key: UserKey) {
   await page.getByLabel(/email/i).first().fill(who.email);
   await page.getByPlaceholder(/password/i).first().fill(who.password);
   await page.getByRole("button", { name: /sign in as user/i }).click();
-  await expect(page).not.toHaveURL(/\/auth/, { timeout: 60_000 });
+  await expect(page).not.toHaveURL(/\/auth/, { timeout: 90_000 });
+  // An emulator is slow: go on only when the sign-in is written to the device's storage.
+  await page.waitForFunction(() => Object.keys(localStorage).some((key) => /auth-token/i.test(key) && (localStorage.getItem(key) ?? "").includes("access_token")), undefined, { timeout: 60_000 });
+  await page.waitForLoadState("networkidle").catch(() => undefined);
+}
+
+/** Opens a page of the app by its address and makes sure the app did not send the user elsewhere. */
+export async function openPage(page: Page, path: string) {
+  await page.goto(`${SERVER}${path}`);
+  await expect
+    .poll(() => new URL(page.url()).pathname, { timeout: 60_000, message: `the app should stay on ${path}` })
+    .toBe(path);
 }
 
 /**

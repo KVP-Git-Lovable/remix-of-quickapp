@@ -1,5 +1,5 @@
 import { db, user } from "../e2e/fixtures";
-import { APP, closeApp, expect, network, openApp, SERVER, signIn, test } from "./fixtures";
+import { APP, closeApp, expect, network, openApp, openPage, SERVER, signIn, test } from "./fixtures";
 
 // The Android app in an emulator, against the local test backend.
 test.describe.configure({ mode: "serial" });
@@ -17,7 +17,7 @@ test.describe("the Android app", () => {
     let page = await openApp(device);
     await signIn(page, "rep");
     // Signed in and working: the rep's own list is there.
-    await page.goto(`${SERVER}/my-retailers`);
+    await openPage(page, "/my-retailers");
     await expect(page.getByText("E2E Retailer Alpha").first()).toBeVisible({ timeout: 90_000 });
     const kept = await page.evaluate(() => Object.keys(localStorage).filter((key) => /auth-token|supabase/i.test(key)).length);
     expect(kept, "the sign-in is written to the device's storage").toBeGreaterThan(0);
@@ -40,7 +40,7 @@ test.describe("the Android app", () => {
 
   test("an order made without a network is stored exactly once when the network is back", async ({ device }) => {
     const page = await openApp(device);
-    await page.goto(`${SERVER}/my-retailers`);
+    await openPage(page, "/my-retailers");
     await page.getByText("E2E Retailer Gamma").first().click();
     await page.getByRole("dialog").locator("button:has(svg.lucide-shopping-cart)").first().click();
     await expect(page.getByText("Phone Order Entry")).toBeVisible();
@@ -74,8 +74,8 @@ test.describe("the Android app", () => {
   test("the order is still there after the app was closed and opened again", async ({ device }) => {
     await closeApp(device);
     const page = await openApp(device);
-    await page.goto(`${SERVER}/my-retailers`);
-    await expect(page.getByText("E2E Retailer Gamma").first()).toBeVisible();
+    await openPage(page, "/my-retailers");
+    await expect(page.getByText("E2E Retailer Gamma").first()).toBeVisible({ timeout: 90_000 });
     const [retailer] = await db<{ id: string; pending_amount: number }>("retailers?name=eq.E2E%20Retailer%20Gamma&select=id,pending_amount");
     expect(Number(retailer.pending_amount)).toBeGreaterThanOrEqual(140);
   });
