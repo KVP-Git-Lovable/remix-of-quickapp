@@ -3,7 +3,7 @@
 // reports: the browser's payment number is not even read, the payments are
 // taken from Zoho's record of the session. Writes only to zoho_payment_attempts.
 import { z } from "npm:zod@3.23.8";
-import { decideStatus, shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
+import { decideStatus, isSandboxAnswer, sessionClosed, shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
 import {
   corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
 } from "../_shared/zoho-payments/server.ts";
@@ -66,13 +66,20 @@ Deno.serve(async (req) => {
       payment = paymentCall.data.payment;
     }
 
+    if (!isSandboxAnswer(sessionCall.data, sessionCall.data.payments_session, payment)) {
+      console.error("[zoho-payment-verify] refused an answer marked live for attempt", attempt.id);
+      return refuse(409, "not_sandbox", "This payment cannot be used here.");
+    }
+
     const decision = decideStatus(attempt.status as AttemptStatus, {
       paymentStatus: payment?.status ?? null,
       sessionMatches: payment ? String(payment.payments_session_id) === attempt.payments_session_id : undefined,
       amountMatches: payment
         ? Number(payment.amount) === Number(attempt.amount) && String(payment.currency ?? "INR").toUpperCase() === attempt.currency
         : undefined,
-      sessionExpired: !!attempt.session_expires_at && new Date(attempt.session_expires_at) <= new Date(),
+      // Zoho's record of the session decides whether it can still be paid.
+      sessionExpired: sessionClosed(sessionCall.data.payments_session.status, tries.length, attempt.session_expires_at, new Date()),
+      hasTries: tries.length > 0,
       clientOutcome: client_outcome ?? null,
     });
 

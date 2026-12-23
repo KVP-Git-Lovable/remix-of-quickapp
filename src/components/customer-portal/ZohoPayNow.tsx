@@ -70,6 +70,8 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
         toast.success(`Test payment of ${amount} received. No order was created.`);
       } else if (result.status === 'cancelled') {
         toast('Payment cancelled. Nothing was paid.');
+      } else if (result.status === 'pending' && outcome !== 'done') {
+        toast(result.reason || 'The payment was not completed. You can tap Pay Now to try again.');
       } else if (result.status === 'pending') {
         toast('We are still waiting for the payment result. Check "Online payments" below in a moment.');
       } else {

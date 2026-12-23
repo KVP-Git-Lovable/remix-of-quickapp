@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { decideStatus, hmacSha256Hex, parseSignatureHeader, samePhone, shownStatus, webhookSignatureValid } from "./rules.ts";
+import { decideStatus, hmacSha256Hex, isSandboxAnswer, parseSignatureHeader, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
 
 Deno.test("a webhook is accepted only with the signature of '<t>.<body>'", async () => {
   const key = "test-signing-key";
@@ -32,6 +32,10 @@ Deno.test("the browser alone can neither make nor undo a success", () => {
 
 Deno.test("a failed try leaves the attempt open until the session is over", () => {
   assertEquals(decideStatus("pending", { paymentStatus: "failed" }).status, "pending");
+  assertEquals(decideStatus("pending", { paymentStatus: "failed", clientOutcome: "failed" }).status, "pending");
+  assertEquals(decideStatus("pending", { paymentStatus: "failed", clientOutcome: "closed", hasTries: true }).status, "pending");
+  assertEquals(decideStatus("pending", { paymentStatus: "initiated", clientOutcome: "closed", hasTries: true }).status, "pending");
+  assertEquals(decideStatus("failed", { paymentStatus: "succeeded", sessionMatches: true, amountMatches: true }).status, "succeeded");
   assertEquals(decideStatus("pending", { paymentStatus: "failed", sessionExpired: true }).status, "failed");
   assertEquals(decideStatus("pending", { sessionExpired: true }).status, "expired");
 });
@@ -47,4 +51,17 @@ Deno.test("phones match on their last ten digits", () => {
   assertEquals(samePhone("+91 98765 43210", "9876543210"), true);
   assertEquals(samePhone("9876543210", "9876543211"), false);
   assertEquals(samePhone("", ""), false);
+});
+
+Deno.test("a session is closed when its time is over, its five tries are used or Zoho closed it", () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  assertEquals(sessionClosed("created", 1, "2026-12-23T10:05:00Z", now), false);
+  assertEquals(sessionClosed("created", 1, "2026-12-23T09:59:00Z", now), true);
+  assertEquals(sessionClosed("created", 5, "2026-12-23T10:05:00Z", now), true);
+  assertEquals(sessionClosed("expired", 1, "2026-12-23T10:05:00Z", now), true);
+});
+
+Deno.test("an answer marked live is never used", () => {
+  assertEquals(isSandboxAnswer({ live_mode: false }, { amount: "1" }, null), true);
+  assertEquals(isSandboxAnswer({ amount: "1" }, { live_mode: true }), false);
 });

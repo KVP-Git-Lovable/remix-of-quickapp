@@ -78,7 +78,11 @@ Deno.serve(async (req) => {
       payment_method: payment.payment_method?.type ?? null,
       verified_at: new Date().toISOString(), verified_via: "webhook",
     }).eq("id", attempt.id).neq("status", "succeeded");
-    if (saveError) throw saveError;
+    if (saveError) {
+      // Forget the notification so that Zoho's next delivery is processed, not taken for a repeat.
+      await admin.from("zoho_payment_events").delete().eq("event_id", eventId);
+      throw saveError;
+    }
 
     return answer({ received: true, outcome });
   } catch (error) {

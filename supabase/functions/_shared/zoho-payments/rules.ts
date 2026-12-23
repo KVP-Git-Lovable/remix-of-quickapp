@@ -50,8 +50,10 @@ export interface Evidence {
   sessionMatches?: boolean;
   /** The paid amount and currency are the attempt's. */
   amountMatches?: boolean;
-  /** The session can no longer be paid. */
+  /** The session can no longer be paid: its time is over, its tries are used up, or Zoho closed it. */
   sessionExpired?: boolean;
+  /** Zoho knows of a try in this session, finished or not. */
+  hasTries?: boolean;
   /** What the browser says happened. Never enough for a success. */
   clientOutcome?: "closed" | "failed" | null;
 }
@@ -72,13 +74,35 @@ export function decideStatus(current: AttemptStatus, e: Evidence): Decision {
     return { status: current === "created" ? "pending" : current, reason: null };
   }
   if (e.paymentStatus === "failed" || e.paymentStatus === "canceled" || e.paymentStatus === "blocked") {
-    // The session allows further tries until it expires.
-    if (e.sessionExpired || e.clientOutcome) return { status: "failed", reason: "The payment did not go through." };
-    return { status: "pending", reason: "The last try did not go through." };
+    // One failed try does not end the attempt: the session can be paid again
+    // until Zoho no longer accepts it, whatever the browser reports.
+    if (e.sessionExpired) return { status: "failed", reason: "The payment did not go through." };
+    return { status: "pending", reason: "The last try did not go through. You can try again." };
   }
   if (e.sessionExpired) return { status: "expired", reason: "The payment window closed before a payment was made." };
-  if (e.clientOutcome === "closed") return { status: "cancelled", reason: "The payment window was closed." };
+  // Closed before any try was made: nothing can still arrive for this session.
+  if (e.clientOutcome === "closed" && !e.paymentStatus && !e.hasTries) {
+    return { status: "cancelled", reason: "The payment window was closed." };
+  }
   return { status: current === "created" ? "pending" : current, reason: null };
+}
+
+/**
+ * Whether Zoho still accepts a payment for a session: not past its time, not
+ * closed by Zoho, and with tries left (a session allows five).
+ */
+export function sessionClosed(
+  zohoSessionStatus: string | null | undefined, tries: number, sessionExpiresAt: string | null, now: Date,
+): boolean {
+  if (sessionExpiresAt && new Date(sessionExpiresAt) <= now) return true;
+  if (tries >= 5) return true;
+  return /expired|cancel|failed|closed/i.test(zohoSessionStatus ?? "");
+}
+
+/** Only an answer that is not marked as live may be used. Zoho's Sandbox never marks one live. */
+// deno-lint-ignore no-explicit-any
+export function isSandboxAnswer(...objects: any[]): boolean {
+  return objects.every((o) => !o || (o.live_mode !== true && o.live_mode !== "true"));
 }
 
 /** What the retailer is shown: an unpaid attempt whose time is over reads as expired. */
