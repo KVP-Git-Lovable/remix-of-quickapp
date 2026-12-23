@@ -108,15 +108,6 @@ export async function findRetailer(admin: any, retailerId: string, phone: string
   return data as PortalRetailer;
 }
 
-/** Pay Now exists only for retailers an administrator put on the test list. */
-// deno-lint-ignore no-explicit-any
-export async function isTestRetailer(admin: any, retailerId: string): Promise<boolean> {
-  const { data, error } = await admin
-    .from("zoho_payment_test_retailers").select("retailer_id").eq("retailer_id", retailerId).maybeSingle();
-  if (error) throw error;
-  return !!data;
-}
-
 export async function readBody(req: Request): Promise<unknown> {
   try { return await req.json(); } catch { return null; }
 }

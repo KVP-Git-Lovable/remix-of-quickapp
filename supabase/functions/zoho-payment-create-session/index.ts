@@ -8,7 +8,7 @@ import { z } from "npm:zod@3.23.8";
 import { loadCustomerBook } from "../_shared/orderCatalogue.ts";
 import { priceCart, roundMoney, sameMoney, type PricingPriceRow, type PricingScheme } from "../_shared/zoho-payments/cartPricing.ts";
 import {
-  corsHeaders, findRetailer, isTestRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
+  corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
@@ -51,9 +51,6 @@ Deno.serve(async (req) => {
     const admin = serviceClient();
     const retailer = await findRetailer(admin, retailer_id, phone);
     if (!retailer) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
-    if (!(await isTestRetailer(admin, retailer.id))) {
-      return refuse(403, "not_enabled", "Online payment is not available for your account.");
-    }
 
     // The cart as it is stored, priced the way the cart screen prices it.
     const { data: cart, error: cartError } = await admin

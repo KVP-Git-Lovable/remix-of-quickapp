@@ -130,7 +130,7 @@ const ZohoPaymentsSandbox = () => {
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base"><FlaskConical size={16} /> Test retailers</CardTitle>
-                <CardDescription>Only these retailers see Pay Now in their cart. Everyone else sees the cart as before.</CardDescription>
+                <CardDescription>Every retailer now sees Pay Now in the cart. This list no longer decides who does.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 <form
@@ -179,7 +179,7 @@ const ZohoPaymentsSandbox = () => {
                 ) : testRetailers.isError ? (
                   <p className="text-xs text-destructive">The test list could not be loaded.</p>
                 ) : (testRetailers.data ?? []).length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No test retailers yet, so nobody sees Pay Now.</p>
+                  <p className="text-sm text-muted-foreground">No test retailers listed. Every retailer sees Pay Now regardless.</p>
                 ) : (
                   <ul className="divide-y divide-border/50 rounded-xl border border-border/60">
                     {(testRetailers.data ?? []).map((r) => (

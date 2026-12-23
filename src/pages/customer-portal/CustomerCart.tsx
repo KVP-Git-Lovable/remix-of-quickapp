@@ -64,7 +64,7 @@ const CustomerCart = () => {
   const [submitting, setSubmitting] = useState(false);
   const [localQuantities, setLocalQuantities] = useState<Record<string, number>>({});
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  // Pay Now (test payments) is offered only to retailers on the admin's test list.
+  // Pay Now (test payments) is offered to every retailer while the Sandbox is set up.
   const { data: onlinePayments } = useOnlinePayments(retailer);
   const payNowOffered = onlinePayments?.enabled === true;
 

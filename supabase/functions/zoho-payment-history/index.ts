@@ -1,11 +1,11 @@
-// Retailer portal: whether Pay Now is offered to this retailer, and the
-// retailer's own online payments (Zoho Payments SANDBOX). Reads only.
-// The test list itself is never sent to the browser, only the answer for the
-// retailer who asks.
+// Retailer portal: whether Pay Now is offered, and the retailer's own online
+// payments (Zoho Payments SANDBOX). Reads only. Pay Now is offered to every
+// retailer once the Sandbox is set up; the payments returned are only those
+// of the retailer whose id and phone number were confirmed.
 import { z } from "npm:zod@3.23.8";
 import { shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
 import {
-  corsHeaders, findRetailer, isTestRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
+  corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
@@ -25,7 +25,7 @@ Deno.serve(async (req) => {
     const retailer = await findRetailer(admin, parsed.data.retailer_id, parsed.data.phone);
     if (!retailer) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
 
-    const enabled = !!readZohoConfig() && (await isTestRetailer(admin, retailer.id));
+    const enabled = !!readZohoConfig();
     const { data, error } = await admin
       .from("zoho_payment_attempts")
       .select("id, reference_number, status, amount, currency, payment_method, payment_id, session_expires_at, failure_reason, created_at")

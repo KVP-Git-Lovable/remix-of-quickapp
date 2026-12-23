@@ -21,7 +21,7 @@
 - [x] Three new payment tables, four functions deployed, Pay Now beside Place Order, payment history, admin page for test retailers, tests
 - [ ] Sandbox credentials as Edge Function secrets — waits for the user (six names, see `supabase/functions/_shared/zoho-payments/AGENTS.md`)
 - [ ] Webhook registered in the Zoho Sandbox portal — waits for the user
-- [ ] Test retailers chosen on the admin page — waits for the user
+- [x] Pay Now opened to every retailer; the test list no longer decides (23 Dec 2026)
 - [ ] One real Zoho Sandbox transaction tested with the user (success, failure, closed window, webhook)
 
 ## Payment checkout presentation
