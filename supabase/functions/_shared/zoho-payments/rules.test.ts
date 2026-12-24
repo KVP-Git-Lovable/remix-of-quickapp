@@ -36,6 +36,9 @@ Deno.test("a failed try leaves the attempt open until the session is over", () =
   assertEquals(decideStatus("pending", { paymentStatus: "failed", clientOutcome: "closed", hasTries: true }).status, "pending");
   assertEquals(decideStatus("pending", { paymentStatus: "initiated", clientOutcome: "closed", hasTries: true }).status, "pending");
   assertEquals(decideStatus("failed", { paymentStatus: "succeeded", sessionMatches: true, amountMatches: true }).status, "succeeded");
+  // A failed try never reopens an attempt that was closed here; only Pay Now does.
+  assertEquals(decideStatus("cancelled", { paymentStatus: "failed" }).status, "cancelled");
+  assertEquals(decideStatus("cancelled", { paymentStatus: "succeeded", sessionMatches: true, amountMatches: true }).status, "succeeded");
   assertEquals(decideStatus("pending", { paymentStatus: "failed", sessionExpired: true }).status, "failed");
   assertEquals(decideStatus("pending", { sessionExpired: true }).status, "expired");
 });

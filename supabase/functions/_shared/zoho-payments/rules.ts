@@ -78,7 +78,12 @@ export function decideStatus(current: AttemptStatus, e: Evidence): Decision {
     // One failed try does not end the attempt: the session can be paid again
     // until Zoho no longer accepts it, whatever the browser reports.
     if (e.sessionExpired) return { status: "failed", reason: "The payment did not go through." };
-    return { status: "pending", reason: "The last try did not go through. You can try again." };
+    // An attempt that was closed here stays closed: only Pay Now reopens it,
+    // which checks the balance and that no other payment of the order is open.
+    return {
+      status: current === "created" || current === "pending" ? "pending" : current,
+      reason: "The last try did not go through. You can try again.",
+    };
   }
   if (e.sessionExpired) return { status: "expired", reason: "The payment window closed before a payment was made." };
   // Closed before any try was made: nothing can still arrive for this session.
