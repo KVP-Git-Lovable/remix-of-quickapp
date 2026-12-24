@@ -6,7 +6,7 @@
 // that cart became, so that My Orders counts them; the order is only read.
 import { z } from "npm:zod@3.23.8";
 import { sameMoney } from "../_shared/zoho-payments/cartPricing.ts";
-import { paymentBalance, shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
+import { orderOutstanding, paymentBalance, shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
 import {
   ATTEMPT_COLUMNS, ZohoCheckFailed, balanceGroup, corsHeaders, findRetailer, json, readBody, readZohoConfig,
   refuse, serviceClient, settleAttempt, type AttemptRow,
@@ -76,6 +76,18 @@ Deno.serve(async (req) => {
     }
 
     const paid = paymentBalance(0, group, new Date()).paid;
+    // What is still to pay after this check: for an order, read from the order
+    // again; for a cart, from the total the payment was priced for.
+    let owed: number | null = null;
+    if (attempt.order_id) {
+      const { data: paidOrder, error: paidOrderError } = await admin
+        .from("orders").select("status, payment_status, total_amount, amount_collected, currency_code")
+        .eq("id", attempt.order_id).eq("retailer_id", retailer.id).maybeSingle();
+      if (paidOrderError) throw paidOrderError;
+      if (paidOrder) owed = orderOutstanding(paidOrder).amount;
+    } else if (!link_order_id && Number(attempt.totals?.total) > 0) {
+      owed = Number(attempt.totals?.total);
+    }
     return json({
       ok: true, attempt_id: attempt.id, reference_number: attempt.reference_number,
       status: shownStatus(attempt.status as AttemptStatus, attempt.session_expires_at, new Date()),
@@ -83,6 +95,7 @@ Deno.serve(async (req) => {
       payment_id: attempt.payment_id, payment_method: attempt.payment_method, reason: attempt.failure_reason,
       // Everything Zoho confirmed for the same cart or order, this attempt included.
       paid_total: paid.toFixed(2),
+      ...(owed !== null ? { remaining: paymentBalance(owed, group, new Date()).remaining.toFixed(2) } : {}),
       ...(link_order_id ? { linked } : {}),
     });
   } catch (error) {

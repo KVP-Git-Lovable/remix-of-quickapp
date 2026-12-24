@@ -88,3 +88,33 @@ it('starts one payment only while a payment is open', async () => {
   await act(async () => finish('done'));
   expect(button().disabled).toBe(false);
 });
+
+it('starts Partial Payment empty with the Enter amount placeholder, even when an amount was stored earlier, and empties it after a confirmed payment', async () => {
+  localStorage.setItem(`customer_portal_payment_selection:${retailer.id}:order-9`, JSON.stringify({ mode: 'partial', method: 'upi', partialAmount: '2000' }));
+  payment.verify.mockResolvedValue({ status: 'succeeded', amount: '200.00', currency: 'INR', paid_total: '200.00', remaining: '180.00' });
+  act(() => root.render(
+    <QueryClientProvider client={new QueryClient()}>
+      <OrderPaymentSection retailer={retailer} orderId="order-9" amount={380} orderLabel="24 Dec 2026" />
+    </QueryClientProvider>,
+  ));
+  await act(async () => container.querySelector('button')!.click());
+  const field = () => container.querySelector('input[type="number"]') as HTMLInputElement;
+  expect(field().value).toBe('');
+  expect(field().placeholder).toBe('Enter amount');
+  expect(container.textContent).toContain('₹380.00');
+
+  const type = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value);
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const payNow = () => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Pay Now'))!;
+  type('400');
+  expect(container.textContent).toContain('cannot be more than the outstanding balance');
+  expect(payNow().disabled).toBe(true);
+  type('200');
+  expect(container.textContent).toContain('₹180.00');
+  expect(localStorage.getItem(`customer_portal_payment_selection:${retailer.id}:order-9`)).not.toContain('200');
+  await act(async () => payNow().click());
+  expect(payment.start).toHaveBeenCalledWith(who, 'order-9', 380, 200);
+  expect(field().value).toBe('');
+});

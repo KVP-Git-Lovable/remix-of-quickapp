@@ -15,8 +15,10 @@ import {
 interface PaymentModeMethodSectionProps {
   selection: PortalPaymentSelection;
   onChange: (patch: Partial<PortalPaymentSelection>) => void;
-  /** The full amount that can be paid: the cart total or an order's outstanding balance. */
+  /** What can still be paid: the cart total or an order's balance, less the payments the server confirmed. */
   outstanding: number;
+  /** Payments the server confirmed for this cart so far; shown with the balance when above zero. */
+  paid?: number;
   currency?: string;
   /** The existing Zoho Sandbox Pay Now control, shown only for UPI. */
   action?: ReactNode;
@@ -26,7 +28,7 @@ interface PaymentModeMethodSectionProps {
 
 /** One payment mode/method interface for the catalogue, cart and My Orders. */
 export default function PaymentModeMethodSection({
-  selection, onChange, outstanding, currency = 'INR', action, disabled = false, className,
+  selection, onChange, outstanding, paid = 0, currency = 'INR', action, disabled = false, className,
 }: PaymentModeMethodSectionProps) {
   const id = useId().replace(/:/g, '');
   const amount = payableAmount(selection, outstanding);
@@ -76,7 +78,7 @@ export default function PaymentModeMethodSection({
               min="0.01"
               max={outstanding}
               step="0.01"
-              placeholder="0.00"
+              placeholder="Enter amount"
               value={selection.partialAmount}
               disabled={disabled}
               aria-invalid={!!partialError}
@@ -86,9 +88,16 @@ export default function PaymentModeMethodSection({
           </div>
           {partialError && <p className="mt-1 text-[11px] text-destructive">{partialError}</p>}
           <div className="mt-2 flex items-center justify-between border-t border-border/60 pt-2 text-xs">
-            <span className="text-muted-foreground">Remaining balance</span>
+            <span className="text-muted-foreground">{paid > 0 ? `Paid so far ${money(paid)} · Remaining balance` : 'Remaining balance'}</span>
             <span className="font-semibold text-foreground">{money(remaining)}</span>
           </div>
+        </div>
+      )}
+
+      {paid > 0 && selection.mode !== 'partial' && (
+        <div className="mt-3 flex items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-2.5 py-2 text-xs">
+          <span className="text-muted-foreground">Paid so far {money(paid)} · Remaining balance</span>
+          <span className="font-semibold text-foreground">{money(outstanding)}</span>
         </div>
       )}
 

@@ -37,7 +37,27 @@ export interface OrderPayment {
   remaining?: string;
 }
 
-export interface PaymentAccess { enabled: boolean; payments: OnlinePayment[]; order_payments?: OrderPayment[] }
+/** What the server confirmed for the cart the retailer has now. */
+export interface CartBalance {
+  /** The cart total the payments were priced for. */
+  total: string;
+  paid_total: string;
+  remaining: string;
+  /** The newest confirmed payment of this cart; the server checks it again before Place Order. */
+  attempt_id: string | null;
+}
+
+export interface PaymentAccess { enabled: boolean; payments: OnlinePayment[]; order_payments?: OrderPayment[]; cart?: CartBalance | null }
+
+/**
+ * What the server confirmed for the cart on screen: its balance counts only
+ * when it was worked out for the total the retailer sees now.
+ */
+export function cartPaidTotal(cart: CartBalance | null | undefined, total: number): number {
+  if (!cart || !Number.isFinite(total) || Math.abs(Number(cart.total) - total) > 0.005) return 0;
+  const paid = Number(cart.paid_total);
+  return Number.isFinite(paid) && paid > 0 ? Math.round(paid * 100) / 100 : 0;
+}
 
 export interface PaymentSession {
   attempt_id: string;
@@ -61,6 +81,8 @@ export interface PaymentResult {
   reason: string | null;
   /** Everything Zoho confirmed for the same cart or order, this payment included. */
   paid_total?: string;
+  /** What is still to pay for that cart or order, as the server counts it after this payment. */
+  remaining?: string;
 }
 
 export interface Who { retailerId: string; phone: string }

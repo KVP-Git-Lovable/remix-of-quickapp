@@ -26,6 +26,8 @@ interface OrderPayNowProps {
   method?: string | null;
   /** Tells the orders apart for someone who cannot see the card. */
   orderLabel: string;
+  /** Called once the server confirmed a payment, before the new balance is shown. */
+  onPaid?: () => void;
   disabled?: boolean;
   className?: string;
 }
@@ -34,7 +36,7 @@ interface OrderPayNowProps {
  * Pay Now on an order card in My Orders. Test payments only (Zoho Payments
  * Sandbox): the order, its payment status and its pending amount stay as they are.
  */
-export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = amount, method = 'upi', orderLabel, disabled, className }: OrderPayNowProps) {
+export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = amount, method = 'upi', orderLabel, onPaid, disabled, className }: OrderPayNowProps) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
 
@@ -57,7 +59,16 @@ export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = a
       }
       const paid = formatCurrency(Number(result.amount), result.currency);
       if (result.status === 'succeeded') {
-        const left = Math.round((amount - Number(result.amount)) * 100) / 100;
+        onPaid?.();
+        // The balance on the card comes from the server again, not from this screen.
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['zoho-payment-access', retailer.id] }),
+          queryClient.invalidateQueries({ queryKey: ['customer-orders', retailer.id] }),
+        ]);
+        const counted = Number(result.remaining);
+        const left = result.remaining !== undefined && Number.isFinite(counted)
+          ? counted
+          : Math.round((amount - Number(result.amount)) * 100) / 100;
         toast.success(left > 0.005
           ? `Test payment of ${paid} received. ${formatCurrency(left, result.currency)} is still to pay for this order.`
           : `Test payment of ${paid} received. This order is now paid in full by test payments.`);
@@ -80,7 +91,7 @@ export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = a
       setBusy(false);
       queryClient.invalidateQueries({ queryKey: ['zoho-payment-access', retailer.id] });
     }
-  }, [busy, retailer.id, retailer.phone, retailer.name, orderId, amount, paymentAmount, method, queryClient]);
+  }, [busy, retailer.id, retailer.phone, retailer.name, orderId, amount, paymentAmount, method, onPaid, queryClient]);
 
   return (
     <Button
@@ -99,9 +110,9 @@ export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = a
 }
 
 /** The same mode/method choice as the cart, scoped to one pending order. */
-export function OrderPaymentSection({ retailer, orderId, amount, orderLabel, className }: Omit<OrderPayNowProps, 'paymentAmount' | 'method' | 'disabled'>) {
+export function OrderPaymentSection({ retailer, orderId, amount, orderLabel, className }: Omit<OrderPayNowProps, 'paymentAmount' | 'method' | 'disabled' | 'onPaid'>) {
   const [expanded, setExpanded] = useState(false);
-  const { selection, updateSelection } = usePortalPaymentSelection(`${retailer.id}:${orderId}`);
+  const { selection, updateSelection, clearPartialAmount } = usePortalPaymentSelection(`${retailer.id}:${orderId}`);
   const chosenAmount = payableAmount(selection, amount);
   const error = paymentSelectionError(selection, amount);
   return (
@@ -132,6 +143,7 @@ export function OrderPaymentSection({ retailer, orderId, amount, orderLabel, cla
             paymentAmount={chosenAmount}
             method={selection.method}
             orderLabel={orderLabel}
+            onPaid={clearPartialAmount}
             disabled={!!error}
           />
         ) : undefined}

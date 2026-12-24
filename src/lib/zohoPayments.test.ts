@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, orderOutstanding, orderPayNowOffered, orderPaymentView, orderRemaining, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
+  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, cartPaidTotal, openCheckout, orderOutstanding, orderPayNowOffered, orderPaymentView, orderRemaining, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
 } from './zohoPayments';
 
 describe('pay first for every retailer', () => {
@@ -124,5 +124,19 @@ describe("Zoho's checkout window", () => {
     await expect(openCheckout(session, {})).resolves.toBe('closed');
     fakeWidget(() => Promise.reject({ code: 'processor_error' }));
     await expect(openCheckout(session, {})).resolves.toBe('failed');
+  });
+});
+
+describe('what was already paid for the cart on screen', () => {
+  const cart = { total: '3000.00', paid_total: '1500.00', remaining: '1500.00', attempt_id: 'test' };
+  it('takes the server balance only for the same cart total', () => {
+    expect(cartPaidTotal(cart, 3000)).toBe(1500);
+    expect(cartPaidTotal(cart, 3000.01)).toBe(0);
+    expect(cartPaidTotal(cart, 2500)).toBe(0);
+  });
+  it('counts nothing without a server balance', () => {
+    expect(cartPaidTotal(null, 3000)).toBe(0);
+    expect(cartPaidTotal(undefined, 3000)).toBe(0);
+    expect(cartPaidTotal({ ...cart, paid_total: '0.00' }, 3000)).toBe(0);
   });
 });

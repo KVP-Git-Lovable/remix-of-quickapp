@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { attemptHold, decideStatus, needsFinalCheck, paymentBalance, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
+import { attemptHold, decideStatus, needsFinalCheck, paymentBalance, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, sameCartLines, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
 
 Deno.test("a webhook is accepted only with the signature of '<t>.<body>'", async () => {
   const key = "test-signing-key";
@@ -172,4 +172,31 @@ Deno.test("the same success reported twice (webhook and check) stays one payment
   assertEquals([first, again], ["succeeded", "succeeded"]);
   // One row per attempt: its amount is counted once however often it is confirmed.
   assertEquals(paymentBalance(3000, [{ status: again, amount: 2000 }], NOW).paid, 2000);
+});
+
+Deno.test("consecutive part payments: 3,000 goes to 2,000, 1,500, 500 and 0, and only confirmed payments count", () => {
+  const now = new Date("2026-12-24T10:00:00Z");
+  const long = "2026-12-24T08:00:00Z";
+  const paid = (amount: number) => ({ status: "succeeded", amount, payments_session_id: "s", session_expires_at: long, verified_at: long });
+  const list: { status: string; amount: number; payments_session_id: string; session_expires_at: string; verified_at: string }[] = [];
+  assertEquals(paymentBalance(3000, list, now).remaining, 3000);
+  const steps: [number, number][] = [[1000, 2000], [500, 1500], [1000, 500], [500, 0]];
+  for (const [amount, left] of steps) {
+    // Attempts that did not succeed sit beside every payment and change nothing.
+    for (const status of ["failed", "cancelled", "expired", "pending"]) list.push({ ...paid(700), status });
+    list.push(paid(amount));
+    assertEquals(paymentBalance(3000, list, now).remaining, left);
+    // The same confirmation arriving again is the same row: the list, and the balance, stay as they are.
+    assertEquals(paymentBalance(3000, [...list], now).remaining, left);
+  }
+  assertEquals(paymentBalance(3000, list, now).paid, 3000);
+});
+
+Deno.test("a cart's payments belong to the cart on screen only when products, quantities and units are the same", () => {
+  const cart = [{ product_id: "a", quantity: 4, unit: "PC" }, { product_id: "b", quantity: 4, unit: "PC" }];
+  assertEquals(sameCartLines([{ product_id: "b", quantity: "4", unit: "pc" }, { product_id: "a", quantity: 4, unit: "PC" }], cart), true);
+  assertEquals(sameCartLines([{ product_id: "a", quantity: 3, unit: "PC" }, { product_id: "b", quantity: 4, unit: "PC" }], cart), false);
+  assertEquals(sameCartLines([{ product_id: "a", quantity: 4, unit: "PC" }], cart), false);
+  assertEquals(sameCartLines([], []), false);
+  assertEquals(sameCartLines(null, cart), false);
 });

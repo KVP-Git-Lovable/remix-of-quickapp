@@ -9,17 +9,25 @@ import {
 const CHANGE_EVENT = 'customer-portal-payment-selection-changed';
 
 /**
- * The choice is shared by the catalogue and the cart for one retailer. An
- * order card can use a retailer-and-order scope so its partial amount is
- * never mixed with another order's.
+ * The mode and method are shared by the catalogue and the cart for one
+ * retailer, and remembered on the device. The partial amount is not: it lives
+ * only in the screen that shows the field, starts empty, and is emptied again
+ * when the scope (another retailer, another order) changes. An order card
+ * uses a retailer-and-order scope.
  */
 export function usePortalPaymentSelection(scope: string) {
   const [selection, setSelection] = useState<PortalPaymentSelection>(() => loadPortalPaymentSelection(scope));
   const selectionRef = useRef(selection);
+  const scopeRef = useRef(scope);
 
   useEffect(() => {
     const sync = () => {
-      const next = loadPortalPaymentSelection(scope);
+      const stored = loadPortalPaymentSelection(scope);
+      // The amount typed on this screen stays while the mode is still Partial
+      // Payment; it never comes from the device or from another scope.
+      const amount = scopeRef.current === scope && stored.mode === 'partial' ? selectionRef.current.partialAmount : '';
+      scopeRef.current = scope;
+      const next = { ...stored, partialAmount: amount };
       selectionRef.current = next;
       setSelection(next);
     };
@@ -29,12 +37,22 @@ export function usePortalPaymentSelection(scope: string) {
   }, [scope]);
 
   const updateSelection = useCallback((patch: Partial<PortalPaymentSelection>) => {
-    const next = normalizePortalPaymentSelection({ ...selectionRef.current, ...patch });
+    const current = selectionRef.current;
+    const next = normalizePortalPaymentSelection({
+      ...current, ...patch,
+      // Choosing Partial Payment always starts with an empty amount.
+      ...(patch.mode && patch.mode !== current.mode && patch.partialAmount === undefined ? { partialAmount: '' } : {}),
+    });
     selectionRef.current = next;
-    savePortalPaymentSelection(scope, next);
     setSelection(next);
-    window.dispatchEvent(new Event(CHANGE_EVENT));
+    if (next.mode !== current.mode || next.method !== current.method) {
+      savePortalPaymentSelection(scope, next);
+      window.dispatchEvent(new Event(CHANGE_EVENT));
+    }
   }, [scope]);
 
-  return { selection, updateSelection };
+  /** Empties the amount, as after a confirmed payment. */
+  const clearPartialAmount = useCallback(() => updateSelection({ partialAmount: '' }), [updateSelection]);
+
+  return { selection, updateSelection, clearPartialAmount };
 }

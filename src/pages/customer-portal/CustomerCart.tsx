@@ -16,9 +16,9 @@ import { inCatalogue } from '@/lib/orderCatalogue';
 import { formatCurrency } from '@/lib/money';
 import { getLocalTodayDate } from '@/utils/dateUtils';
 import { resolveProduct } from '@/utils/resolveProduct';
-import { checkPayment, linkPaymentToOrder, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
+import { cartPaidTotal, checkPayment, linkPaymentToOrder, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
 import { usePortalPaymentSelection } from '@/hooks/usePortalPaymentSelection';
-import { payableAmount, paymentSelectionError, requiresOnlinePayment } from '@/lib/portalPaymentSelection';
+import { payableAmount, paymentSelectionError, placeOrderError, requiresOnlinePayment, roundPaymentAmount } from '@/lib/portalPaymentSelection';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -66,7 +66,7 @@ const CustomerCart = () => {
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [paidCheckout, setPaidCheckout] = useState<{ result: PaymentResult; cart: string } | null>(null);
-  const { selection: paymentSelection, updateSelection: updatePaymentSelection } = usePortalPaymentSelection(retailer.id);
+  const { selection: paymentSelection, updateSelection: updatePaymentSelection, clearPartialAmount } = usePortalPaymentSelection(retailer.id);
   const [localQuantities, setLocalQuantities] = useState<Record<string, number>>({});
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   // Pay Now (test payments) is offered to every retailer while the Sandbox is set up.
@@ -279,20 +279,25 @@ const CustomerCart = () => {
     }
     setSubmitting(true);
     try {
-      const selectionError = paymentSelectionError(paymentSelection, grandTotal);
+      const selectionError = placeOrderError(paymentSelection, grandTotal, cartPaid);
       if (selectionError) {
         toast.error(selectionError);
         return;
       }
-      const amountToPay = payableAmount(paymentSelection, grandTotal);
+      // Full Payment needs the whole total confirmed; Partial Payment at least one confirmed payment.
+      const mustBePaid = paymentSelection.mode === 'full' ? grandTotal : 0.01;
+      let paidAttemptId: string | null = null;
       if (requiresOnlinePayment(paymentSelection)) {
-        if (!paidCheckout || !paymentAllowsOrder(paidCheckout.result, paidCheckout.cart, cartSnapshot, amountToPay)) {
+        // The payment made on this screen, or the one the server lists for this same cart.
+        paidAttemptId = (paidCheckout?.cart === cartSnapshot ? paidCheckout.result.attempt_id : null)
+          ?? (cartPaidTotal(onlinePayments?.cart, roundPaymentAmount(grandTotal)) > 0 ? onlinePayments?.cart?.attempt_id ?? null : null);
+        if (!paidAttemptId) {
           toast.error('Pay first');
           return;
         }
         // Reconfirm with the existing retailer-scoped server check before any business write.
-        const verified = await checkPayment({ retailerId: retailer.id, phone: retailer.phone }, paidCheckout.result.attempt_id);
-        if (!paymentAllowsOrder(verified, paidCheckout.cart, cartSnapshot, amountToPay)) {
+        const verified = await checkPayment({ retailerId: retailer.id, phone: retailer.phone }, paidAttemptId);
+        if (!paymentAllowsOrder(verified, cartSnapshot, cartSnapshot, mustBePaid)) {
           toast.error('Pay first');
           return;
         }
@@ -439,11 +444,11 @@ const CustomerCart = () => {
 
       // The cart's test payments now belong to this order, so My Orders can
       // never take more for it than is left. The order is placed either way.
-      if (requiresOnlinePayment(paymentSelection) && paidCheckout) {
+      if (requiresOnlinePayment(paymentSelection) && paidAttemptId) {
         const who = { retailerId: retailer.id, phone: retailer.phone };
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            await linkPaymentToOrder(who, paidCheckout.result.attempt_id, order!.id);
+            await linkPaymentToOrder(who, paidAttemptId, order!.id);
             break;
           } catch (linkError) {
             console.error('Could not attach the test payment to the order:', linkError);
@@ -546,8 +551,16 @@ const CustomerCart = () => {
   const cartSnapshot = JSON.stringify({ retailer: retailer.id, currency: pbCurrency || 'INR', total: grandTotal,
     items: items.map(i => ({ id: i.id, product: i.product_id, quantity: getQuantity(i), unit: i.unit, price: i.product_price, gst: i.gst_percentage }))
       .sort((a, b) => a.id.localeCompare(b.id)) });
-  const paymentAmount = payableAmount(paymentSelection, grandTotal);
-  const paymentError = paymentSelectionError(paymentSelection, grandTotal);
+  // What the server confirmed for this cart: from its payment list, and at once
+  // from the answer to the payment just made here. Never from what was typed.
+  const cartPaid = Math.max(
+    cartPaidTotal(onlinePayments?.cart, roundPaymentAmount(grandTotal)),
+    paidCheckout?.cart === cartSnapshot && paidCheckout.result.status === 'succeeded'
+      ? Number(paidCheckout.result.paid_total ?? paidCheckout.result.amount) || 0 : 0,
+  );
+  const cartRemaining = roundPaymentAmount(Math.max(0, grandTotal - cartPaid));
+  const paymentAmount = payableAmount(paymentSelection, cartRemaining);
+  const paymentError = paymentSelectionError(paymentSelection, cartRemaining);
 
   return (
     <div className="px-4 pt-4 pb-24 max-w-lg mx-auto">
@@ -685,7 +698,8 @@ const CustomerCart = () => {
           <PaymentModeMethodSection
             selection={paymentSelection}
             onChange={updatePaymentSelection}
-            outstanding={grandTotal}
+            outstanding={cartRemaining}
+            paid={cartPaid}
             currency={pbCurrency || 'INR'}
             disabled={submitting}
             className="mb-3"
@@ -698,7 +712,7 @@ const CustomerCart = () => {
                 disabled={submitting || !!paymentError}
                 className="h-7 rounded-full px-3"
                 onPriceChanged={() => refetch()}
-                onVerified={result => setPaidCheckout({ result, cart: cartSnapshot })}
+                onVerified={result => { setPaidCheckout({ result, cart: cartSnapshot }); clearPartialAmount(); }}
               />
             ) : undefined}
           />

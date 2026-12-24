@@ -229,6 +229,27 @@ export function needsFinalCheck(a: BalanceAttempt, now: Date): boolean {
   return !a.verified_at || new Date(a.verified_at).getTime() < ended;
 }
 
+export interface CartLineForBalance { product_id: string; quantity: number | string; unit?: string | null }
+
+/**
+ * Whether a payment's recorded cart holds the same products, quantities and
+ * units as the cart now. Used to tell the retailer what was already paid for
+ * the cart on screen; the amount itself is still checked against the cart's
+ * total by the caller.
+ */
+export function sameCartLines(a: CartLineForBalance[] | null | undefined, b: CartLineForBalance[] | null | undefined): boolean {
+  const key = (lines: CartLineForBalance[] | null | undefined) => {
+    const sums = new Map<string, number>();
+    for (const l of lines ?? []) {
+      const k = `${l.product_id}|${(l.unit ?? "").toLowerCase().trim()}`;
+      sums.set(k, (sums.get(k) ?? 0) + (Number(l.quantity) || 0));
+    }
+    return [...sums.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([k, q]) => `${k}=${q}`).join(";");
+  };
+  const first = key(a);
+  return first !== "" && first === key(b);
+}
+
 /** A try Zoho has neither confirmed nor refused yet. */
 export function tryInFlight(status: string | null | undefined): boolean {
   return !!status && !["succeeded", "failed", "canceled", "cancelled", "blocked"].includes(status);

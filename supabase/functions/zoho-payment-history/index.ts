@@ -4,7 +4,7 @@
 // of the retailer whose id and phone number were confirmed. Payments started
 // from My Orders are listed apart, by order, and are not in the cart's list.
 import { z } from "npm:zod@3.23.8";
-import { orderOutstanding, paymentBalance, shownStatus, type AttemptStatus, type OrderForPayment } from "../_shared/zoho-payments/rules.ts";
+import { orderOutstanding, paymentBalance, sameCartLines, shownStatus, type AttemptStatus, type CartLineForBalance, type OrderForPayment } from "../_shared/zoho-payments/rules.ts";
 import {
   corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
 } from "../_shared/zoho-payments/server.ts";
@@ -54,10 +54,41 @@ Deno.serve(async (req) => {
     }
 
     const now = new Date();
+
+    // What Zoho confirmed for the cart the retailer has now: the payments made
+    // since its newest line was added, for the same products and quantities.
+    // The cart is only read. The portal compares `total` with the total it
+    // shows before it takes the balance over.
+    let cartBalance: { total: string; paid_total: string; remaining: string; attempt_id: string | null } | null = null;
+    const { data: cartRows, error: cartError } = await admin
+      .from("customer_portal_cart").select("product_id, quantity, unit, created_at").eq("retailer_id", retailer.id);
+    if (cartError) throw cartError;
+    if (cartRows?.length) {
+      const cartSince = cartRows.map((c: { created_at: string }) => c.created_at).sort().at(-1)!;
+      const { data: cartAttempts, error: cartAttemptsError } = await admin
+        .from("zoho_payment_attempts")
+        .select("id, cart_hash, cart_snapshot, totals, status, amount, payments_session_id, session_expires_at, verified_at, created_at")
+        .eq("retailer_id", retailer.id).is("order_id", null).gte("created_at", cartSince)
+        .order("created_at", { ascending: false }).limit(500);
+      if (cartAttemptsError) throw cartAttemptsError;
+      const current = (cartAttempts ?? []).find((a) =>
+        sameCartLines(a.cart_snapshot as CartLineForBalance[] | null, cartRows as CartLineForBalance[]));
+      if (current) {
+        const group = (cartAttempts ?? []).filter((a) => a.cart_hash === current.cart_hash);
+        const total = Number(current.totals?.total) || 0;
+        const balance = paymentBalance(total, group, now);
+        cartBalance = {
+          total: total.toFixed(2), paid_total: balance.paid.toFixed(2), remaining: balance.remaining.toFixed(2),
+          attempt_id: group.find((a) => a.status === "succeeded")?.id ?? null,
+        };
+      }
+    }
+
     return json({
       ok: true,
       enabled,
       test_mode: true,
+      cart: cartBalance,
       payments: (data ?? []).map((a) => ({
         id: a.id, reference_number: a.reference_number,
         status: shownStatus(a.status as AttemptStatus, a.session_expires_at, now),

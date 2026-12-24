@@ -4,8 +4,11 @@ import {
   normalizePortalPaymentSelection,
   partialAmountError,
   payableAmount,
+  loadPortalPaymentSelection,
   paymentSelectionError,
+  placeOrderError,
   remainingBalance,
+  savePortalPaymentSelection,
   requiresOnlinePayment,
   type PortalPaymentSelection,
 } from './portalPaymentSelection';
@@ -50,5 +53,62 @@ describe('portal payment mode and amount', () => {
   it('full credit clears the method and other modes clear a partial amount', () => {
     expect(normalizePortalPaymentSelection({ mode: 'credit', method: 'upi', partialAmount: '100' })).toEqual({ mode: 'credit', method: null, partialAmount: '' });
     expect(normalizePortalPaymentSelection({ mode: 'full', method: 'cash', partialAmount: '100' })).toEqual({ mode: 'full', method: 'cash', partialAmount: '' });
+  });
+
+  it('₹380 cart: the whole balance remains until an amount is entered, then it follows the amount', () => {
+    const partial = (partialAmount: string) => selection({ mode: 'partial', method: 'upi', partialAmount });
+    expect(remainingBalance(partial(''), 380)).toBe(380);
+    expect(remainingBalance(partial('200'), 380)).toBe(180);
+    expect(remainingBalance(partial('380'), 380)).toBe(0);
+    // ₹400 is refused, so nothing is paid and the whole balance remains.
+    expect(partialAmountError('400', 380)).toMatch(/cannot be more/);
+    expect(paymentSelectionError(partial('400'), 380)).toMatch(/cannot be more/);
+    expect(remainingBalance(partial('400'), 380)).toBe(380);
+    expect(remainingBalance(partial('0'), 380)).toBe(380);
+    expect(remainingBalance(partial('-5'), 380)).toBe(380);
+  });
+
+  it('after each confirmed part payment the next amount is limited by what is left: 3,000 → 2,000 → 1,500 → 500 → 0', () => {
+    let left = 3000;
+    for (const [amount, expected] of [[1000, 2000], [500, 1500], [1000, 500], [500, 0]]) {
+      const chosen = selection({ mode: 'partial', method: 'upi', partialAmount: String(amount) });
+      expect(paymentSelectionError(chosen, left)).toBeNull();
+      expect(paymentSelectionError({ ...chosen, partialAmount: String(left + 0.01) }, left)).toMatch(/cannot be more/);
+      left = remainingBalance(chosen, left);
+      expect(left).toBe(expected);
+    }
+    expect(paymentSelectionError(selection({ mode: 'partial', method: 'upi', partialAmount: '1' }), left)).toMatch(/nothing to pay/);
+  });
+
+  it('Place Order: full payment needs the whole total confirmed, partial payment one confirmed payment, credit and staff collection none', () => {
+    const upi = (mode: 'full' | 'partial') => selection({ mode, method: 'upi' });
+    expect(placeOrderError(upi('full'), 3000, 0)).toBe('Pay first');
+    expect(placeOrderError(upi('full'), 3000, 2999.99)).toBe('Pay first');
+    expect(placeOrderError(upi('full'), 3000, 3000)).toBeNull();
+    expect(placeOrderError(upi('partial'), 3000, 0)).toBe('Pay first');
+    // The amount field is empty again after a confirmed payment and no longer asked for.
+    expect(placeOrderError(upi('partial'), 3000, 1000)).toBeNull();
+    expect(placeOrderError(selection({ mode: 'full', method: 'cash' }), 3000, 0)).toBeNull();
+    expect(placeOrderError(selection({ mode: 'credit' }), 3000, 0)).toBeNull();
+    expect(placeOrderError(selection({ mode: 'full' }), 3000, 0)).toMatch(/Choose a payment method/);
+  });
+});
+
+describe('what the device remembers', () => {
+  const store = new Map<string, string>();
+  (globalThis as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+  };
+
+  it('never reads back an amount stored earlier, such as the ₹2,000 of a previous payment', () => {
+    store.set('customer_portal_payment_selection:shop', JSON.stringify({ mode: 'partial', method: 'upi', partialAmount: '2000' }));
+    expect(loadPortalPaymentSelection('shop')).toEqual({ mode: 'partial', method: 'upi', partialAmount: '' });
+  });
+
+  it('stores the mode and method only, never the amount', () => {
+    savePortalPaymentSelection('shop', { mode: 'partial', method: 'upi', partialAmount: '750' });
+    expect(JSON.parse(store.get('customer_portal_payment_selection:shop')!)).toEqual({ mode: 'partial', method: 'upi' });
   });
 });

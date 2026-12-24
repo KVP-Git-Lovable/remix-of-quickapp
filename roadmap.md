@@ -54,3 +54,4 @@
 - [x] My Orders and the order page show paid amount, balance and Paid from the test payments (display only; the order is not written)
 - [x] Decision confirmed (24 Dec): keep the Place Order tap after a verified Sandbox payment; no automatic order placement
 - [ ] A real Sandbox run by the user: part payment, a refused over-payment, then the rest, from My Orders
+- [x] Partial Payment amount starts empty (`Enter amount`), is never remembered; remaining balance in Cart and My Orders follows the server after each confirmed payment (24 Dec)
