@@ -33,3 +33,17 @@
 - [x] Add only the service-role read permission for the existing retailer price calculation
 - [x] Require a verified payment for the current cart before Place Order; show “Pay first” otherwise
 - [x] Check the pay-first block and Sandbox payment tests without creating business records
+
+## Pay Now on orders in My Orders (24 Dec 2026)
+- [x] Link a test payment to its order in the payment table only (`order_id`, one open attempt per order)
+- [x] New function for an order's outstanding amount; payment list by order; both deployed
+- [x] Pay Now and the payment result on pending order cards; none on paid, cancelled or test-paid orders
+- [x] Checked: refusals on the live server, Zoho's Sandbox window opening for a real ₹380 order session (closed without paying), result shown on the right order, no business write
+- [ ] A test payment completed by the user from My Orders
+
+## Payment Mode and Payment Method across the Retailer Portal (requested 24 Dec 2026)
+- [x] Existing payment flows inspected (sales team's cart, retailer cart, My Orders, order page, home)
+- [ ] Reference screenshot — did not arrive, waits for the user
+- [ ] How cash, cheque and NEFT from a retailer are confirmed — waits for the user's decision
+- [ ] Full Credit versus the pay-first rule — waits for the user's decision
+- [ ] Build and test in cart and My Orders — after the answers
