@@ -30,7 +30,8 @@ import { cn } from '@/lib/utils';
 import { resolveProduct } from '@/utils/resolveProduct';
 import { usePortalAvailability, useRetailerStateLookup } from '@/hooks/usePortalAvailability';
 import { buildRetailerContext, filterAvailableProducts } from '@/utils/productAvailability';
-import PaymentMethodsSection from '@/components/customer-portal/PaymentMethodsSection';
+import PaymentModeMethodSection from '@/components/customer-portal/PaymentModeMethodSection';
+import { usePortalPaymentSelection } from '@/hooks/usePortalPaymentSelection';
 import { hasSelectedPaymentProduct } from '@/lib/paymentMethods';
 
 interface ContextType {
@@ -243,6 +244,7 @@ const CustomerCatalog = () => {
   const [openComboboxes, setOpenComboboxes] = useState<Record<string, boolean>>({});
   const [addingToCart, setAddingToCart] = useState(false);
   const [showOffersModal, setShowOffersModal] = useState(false);
+  const { selection: paymentSelection, updateSelection: updatePaymentSelection } = usePortalPaymentSelection(retailer.id);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const searchTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -978,7 +980,13 @@ const CustomerCatalog = () => {
       </p>
 
       {hasSelectedPaymentProduct(orderRows) && (
-        <PaymentMethodsSection retailerId={retailer.id} className="!mb-14" />
+        <PaymentModeMethodSection
+          selection={paymentSelection}
+          onChange={updatePaymentSelection}
+          outstanding={subtotal - discountTotal + gstTotal}
+          disabled={addingToCart}
+          className="!mb-14"
+        />
       )}
 
       {/* Fixed bottom cart summary */}

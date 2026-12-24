@@ -7,8 +7,6 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import { formatCurrency } from '@/lib/money';
-import { loadPreferredPaymentMethod } from '@/lib/paymentMethods';
-import { usePreferredPaymentMethod } from './PaymentMethodsSection';
 import {
   METHOD_LABEL, PaymentRefusal, STATUS_LABEL, checkPayment, fetchPaymentAccess, openCheckout, startPayment,
   type OnlinePayment, type OnlinePaymentStatus, type PaymentResult,
@@ -40,8 +38,12 @@ const STATUS_TONE: Record<OnlinePaymentStatus, string> = {
 
 interface PayNowProps {
   retailer: Retailer;
-  /** The total the retailer sees; the server charges only when it prices the cart the same. */
+  /** The full total the retailer sees; the server charges only when it prices the cart the same. */
   total: number;
+  /** Full total or the validated partial amount. Defaults to the full total. */
+  amount?: number;
+  /** Only UPI opens Zoho; the other methods are staff-collection choices. */
+  method: string | null;
   disabled?: boolean;
   className?: string;
   onPriceChanged?: () => void;
@@ -49,23 +51,24 @@ interface PayNowProps {
 }
 
 /** Pay Now beside payment selection. Test payments only: no order is created. */
-export function PayNowButton({ retailer, total, disabled, className, onPriceChanged, onVerified }: PayNowProps) {
+export function PayNowButton({ retailer, total, amount = total, method, disabled, className, onPriceChanged, onVerified }: PayNowProps) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const { selected } = usePreferredPaymentMethod(retailer.id);
   const who = { retailerId: retailer.id, phone: retailer.phone };
 
   const pay = useCallback(async () => {
-    const method = loadPreferredPaymentMethod(retailer.id);
-    if (!method) {
-      toast('Choose a payment method first.');
+    if (method !== 'upi') {
+      toast('Choose UPI to pay online.');
       return;
     }
     setBusy(true);
     try {
-      const session = await startPayment(who, Math.round(total * 100) / 100);
+      const fullTotal = Math.round(total * 100) / 100;
+      const chosenAmount = Math.round(amount * 100) / 100;
+      const requested = Math.abs(chosenAmount - fullTotal) < 0.001 ? undefined : chosenAmount;
+      const session = await startPayment(who, fullTotal, requested);
       const outcome = await openCheckout(
-        session, { name: retailer.name, phone: retailer.phone }, method,
+        session, { name: retailer.name, phone: retailer.phone }, 'upi',
       );
       // Whatever the window reported, only the server's check counts.
       let result: PaymentResult = await checkPayment(who, session.attempt_id, outcome === 'done' ? undefined : outcome);
@@ -73,10 +76,10 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
         await new Promise((r) => setTimeout(r, 2000));
         result = await checkPayment(who, session.attempt_id);
       }
-      const amount = formatCurrency(Number(result.amount), result.currency);
+      const paid = formatCurrency(Number(result.amount), result.currency);
       if (result.status === 'succeeded') {
         onVerified?.(result);
-        toast.success(`Test payment of ${amount} received. No order was created.`);
+        toast.success(`Test payment of ${paid} received. No order was created.`);
       } else if (result.status === 'cancelled') {
         toast('Payment cancelled. Nothing was paid.');
       } else if (result.status === 'pending' && outcome !== 'done') {
@@ -95,7 +98,7 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
       queryClient.invalidateQueries({ queryKey: accessKey(retailer.id) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [retailer.id, retailer.phone, retailer.name, total, onPriceChanged, onVerified, queryClient]);
+  }, [retailer.id, retailer.phone, retailer.name, total, amount, method, onPriceChanged, onVerified, queryClient]);
 
   return (
     <Button
@@ -103,8 +106,8 @@ export function PayNowButton({ retailer, total, disabled, className, onPriceChan
       variant="outline"
       className={cn('h-12 gap-1.5 border-primary/40 px-2 text-xs font-semibold text-primary', className)}
       onClick={pay}
-      disabled={disabled || busy || !selected || !(total > 0)}
-      title={!selected ? 'Choose a payment method first' : undefined}
+      disabled={disabled || busy || method !== 'upi' || !(amount > 0)}
+      title={method !== 'upi' ? 'Choose UPI to pay online' : undefined}
     >
       {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wallet size={16} />}
       {busy ? 'Opening payment…' : 'Pay Now'}

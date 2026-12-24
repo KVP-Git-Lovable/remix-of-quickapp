@@ -1,12 +1,12 @@
 // Retailer portal, Pay Now on an order in My Orders (Zoho Payments SANDBOX).
 // Reads what is still owed for one order of the retailer and opens a Zoho
-// Sandbox payment session for exactly that amount.
+// Sandbox payment session for the full outstanding or a validated partial amount.
 // The order is only READ. This function writes to zoho_payment_attempts and
 // nowhere else: no order, invoice, collection, credit record or Tally entry
 // is created or changed, and a test payment never marks an order as paid.
 import { z } from "npm:zod@3.23.8";
 import { sameMoney } from "../_shared/zoho-payments/cartPricing.ts";
-import { orderOutstanding } from "../_shared/zoho-payments/rules.ts";
+import { orderOutstanding, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
   corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
 } from "../_shared/zoho-payments/server.ts";
@@ -16,6 +16,7 @@ const Body = z.object({
   phone: z.string().trim().min(10).max(20),
   order_id: z.string().uuid(),
   expected_amount: z.number().finite().positive().max(10_000_000),
+  requested_amount: z.number().finite().positive().max(10_000_000).optional(),
 });
 
 const REFUSALS: Record<string, string> = {
@@ -31,7 +32,7 @@ Deno.serve(async (req) => {
 
   const parsed = Body.safeParse(await readBody(req));
   if (!parsed.success) return json({ ok: false, code: "invalid_request", errors: parsed.error.flatten().fieldErrors }, 400);
-  const { retailer_id, phone, order_id, expected_amount } = parsed.data;
+  const { retailer_id, phone, order_id, expected_amount, requested_amount } = parsed.data;
 
   try {
     const cfg = readZohoConfig();
@@ -50,11 +51,14 @@ Deno.serve(async (req) => {
 
     const owed = orderOutstanding(order);
     if (!owed.payable) return refuse(409, owed.code ?? "nothing_to_pay", REFUSALS[owed.code ?? "nothing_to_pay"]);
-    const amount = owed.amount;
-    if (!sameMoney(amount, expected_amount)) {
+    const outstanding = owed.amount;
+    if (!sameMoney(outstanding, expected_amount)) {
       // Never charge an amount the retailer was not shown.
-      return refuse(409, "amount_changed", "The amount to pay for this order has changed. Please check it and try again.", { server_amount: amount });
+      return refuse(409, "amount_changed", "The amount to pay for this order has changed. Please check it and try again.", { server_amount: outstanding });
     }
+    const requested = resolvePaymentAmount(outstanding, requested_amount);
+    if (!requested.ok) return refuse(409, requested.code ?? "invalid_amount", requested.message ?? "Invalid payment amount.");
+    const amount = requested.amount;
 
     const { data: paid, error: paidError } = await admin
       .from("zoho_payment_attempts").select("id").eq("order_id", order.id).eq("status", "succeeded").limit(1);
@@ -112,7 +116,7 @@ Deno.serve(async (req) => {
       .from("zoho_payment_attempts").insert({
         retailer_id: retailer.id, order_id: order.id, reference_number: reference, status: "created",
         amount, currency: "INR", cart_hash: `order:${order.id}`, cart_snapshot: [],
-        totals: { order_total: Number(order.total_amount) || 0, collected: Number(order.amount_collected) || 0, total: amount },
+        totals: { order_total: Number(order.total_amount) || 0, collected: Number(order.amount_collected) || 0, outstanding, total: amount },
       }).select("id").single();
     if (insertError) {
       // Two taps at the same moment: the database lets only one through.

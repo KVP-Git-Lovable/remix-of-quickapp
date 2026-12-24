@@ -5,6 +5,9 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatCurrency } from '@/lib/money';
+import { usePortalPaymentSelection } from '@/hooks/usePortalPaymentSelection';
+import { payableAmount, paymentSelectionError } from '@/lib/portalPaymentSelection';
+import PaymentModeMethodSection from './PaymentModeMethodSection';
 import {
   PaymentRefusal, STATUS_LABEL, checkPayment, openCheckout, startOrderPayment,
   type OnlinePaymentStatus, type OrderPayment, type PaymentResult,
@@ -17,8 +20,13 @@ interface OrderPayNowProps {
   orderId: string;
   /** What the card shows as pending; the server charges only when the order says the same. */
   amount: number;
+  /** The full outstanding or a validated partial amount. Defaults to the full outstanding. */
+  paymentAmount?: number;
+  /** Only UPI opens Zoho; offline methods are staff-collection choices. */
+  method?: string | null;
   /** Tells the orders apart for someone who cannot see the card. */
   orderLabel: string;
+  disabled?: boolean;
   className?: string;
 }
 
@@ -26,20 +34,21 @@ interface OrderPayNowProps {
  * Pay Now on an order card in My Orders. Test payments only (Zoho Payments
  * Sandbox): the order, its payment status and its pending amount stay as they are.
  */
-export function OrderPayNowButton({ retailer, orderId, amount, orderLabel, className }: OrderPayNowProps) {
+export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = amount, method = 'upi', orderLabel, disabled, className }: OrderPayNowProps) {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
 
   const pay = useCallback(async (event: MouseEvent) => {
     // The card around the button opens the order; the button only pays.
     event.stopPropagation();
-    if (busy) return;
+    if (busy || method !== 'upi') return;
     const who = { retailerId: retailer.id, phone: retailer.phone };
     setBusy(true);
     try {
-      const session = await startOrderPayment(who, orderId, amount);
-      // No method is passed on: the retailer chooses it in Zoho's window.
-      const outcome = await openCheckout(session, { name: retailer.name, phone: retailer.phone });
+      const chosenAmount = Math.round(paymentAmount * 100) / 100;
+      const requested = Math.abs(chosenAmount - amount) < 0.001 ? undefined : chosenAmount;
+      const session = await startOrderPayment(who, orderId, amount, requested);
+      const outcome = await openCheckout(session, { name: retailer.name, phone: retailer.phone }, 'upi');
       // Whatever the window reported, only the server's check counts.
       let result: PaymentResult = await checkPayment(who, session.attempt_id, outcome === 'done' ? undefined : outcome);
       for (let i = 0; i < 3 && outcome === 'done' && result.status === 'pending'; i++) {
@@ -68,7 +77,7 @@ export function OrderPayNowButton({ retailer, orderId, amount, orderLabel, class
       setBusy(false);
       queryClient.invalidateQueries({ queryKey: ['zoho-payment-access', retailer.id] });
     }
-  }, [busy, retailer.id, retailer.phone, retailer.name, orderId, amount, queryClient]);
+  }, [busy, retailer.id, retailer.phone, retailer.name, orderId, amount, paymentAmount, method, queryClient]);
 
   return (
     <Button
@@ -77,12 +86,39 @@ export function OrderPayNowButton({ retailer, orderId, amount, orderLabel, class
       size="sm"
       className={cn('h-7 gap-1 rounded-full border-primary/40 px-2.5 text-xs font-semibold text-primary', className)}
       onClick={pay}
-      disabled={busy}
-      aria-label={`Pay Now: ${formatCurrency(amount, 'INR')} for the order of ${orderLabel}`}
+      disabled={disabled || busy || method !== 'upi' || !(paymentAmount > 0)}
+      aria-label={`Pay Now: ${formatCurrency(paymentAmount, 'INR')} for the order of ${orderLabel}`}
     >
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Wallet size={14} aria-hidden />}
       {busy ? 'Opening…' : 'Pay Now'}
     </Button>
+  );
+}
+
+/** The same mode/method choice as the cart, scoped to one pending order. */
+export function OrderPaymentSection({ retailer, orderId, amount, orderLabel, className }: Omit<OrderPayNowProps, 'paymentAmount' | 'method' | 'disabled'>) {
+  const { selection, updateSelection } = usePortalPaymentSelection(`${retailer.id}:${orderId}`);
+  const chosenAmount = payableAmount(selection, amount);
+  const error = paymentSelectionError(selection, amount);
+  return (
+    <div onClick={(event) => event.stopPropagation()} className={className}>
+      <PaymentModeMethodSection
+        selection={selection}
+        onChange={updateSelection}
+        outstanding={amount}
+        action={selection.method === 'upi' ? (
+          <OrderPayNowButton
+            retailer={retailer}
+            orderId={orderId}
+            amount={amount}
+            paymentAmount={chosenAmount}
+            method={selection.method}
+            orderLabel={orderLabel}
+            disabled={!!error}
+          />
+        ) : undefined}
+      />
+    </div>
   );
 }
 

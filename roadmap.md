@@ -43,7 +43,11 @@
 
 ## Payment Mode and Payment Method across the Retailer Portal (requested 24 Dec 2026)
 - [x] Existing payment flows inspected (sales team's cart, retailer cart, My Orders, order page, home)
-- [ ] Reference screenshot — did not arrive, waits for the user
-- [ ] How cash, cheque and NEFT from a retailer are confirmed — waits for the user's decision
-- [ ] Full Credit versus the pay-first rule — waits for the user's decision
-- [ ] Build and test in cart and My Orders — after the answers
+- [x] Reference screenshot received: three equal-width mode buttons, pale-blue selected state, four radio methods in one row
+- [x] Cash, cheque and NEFT: choice only, noted on the order; staff collects and records money through the existing workflow
+- [x] Full Credit places the order unpaid; Full and Partial Payment still pay first for UPI
+- [x] Build the shared mode/method interface in the catalogue, cart and My Orders, including partial amounts and Full Credit
+- [x] Support server-priced partial Sandbox payments for the cart and an order's outstanding balance
+- [x] Tested with a stubbed checkout and captured requests: UPI full/partial, choice-only Cash, Full Credit unpaid orders, remaining-balance validation, order payloads and My Orders without opening the order; no live business writes
+- [x] Deployed `zoho-payment-create-session` and `zoho-payment-order-session` with server-side partial-amount checks
+- [ ] A real Sandbox payment completed by the user from My Orders (the only remaining end-to-end payment check)

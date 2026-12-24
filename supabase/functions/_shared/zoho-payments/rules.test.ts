@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { decideStatus, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
+import { decideStatus, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
 
 Deno.test("a webhook is accepted only with the signature of '<t>.<body>'", async () => {
   const key = "test-signing-key";
@@ -64,6 +64,15 @@ Deno.test("a session is closed when its time is over, its five tries are used or
 Deno.test("an answer marked live is never used", () => {
   assertEquals(isSandboxAnswer({ live_mode: false }, { amount: "1" }, null), true);
   assertEquals(isSandboxAnswer({ amount: "1" }, { live_mode: true }), false);
+});
+
+Deno.test("a payment is the full outstanding amount or a smaller positive partial amount", () => {
+  assertEquals(resolvePaymentAmount(380), { ok: true, amount: 380, code: null, message: null });
+  assertEquals(resolvePaymentAmount(380, 150.5), { ok: true, amount: 150.5, code: null, message: null });
+  assertEquals(resolvePaymentAmount(380, 380), { ok: true, amount: 380, code: null, message: null });
+  assertEquals(resolvePaymentAmount(380, 0).code, "invalid_amount");
+  assertEquals(resolvePaymentAmount(380, -1).code, "invalid_amount");
+  assertEquals(resolvePaymentAmount(380, 380.01).code, "amount_too_large");
 });
 
 Deno.test("an order can be paid for exactly what is still owed, unless it is cancelled or paid", () => {

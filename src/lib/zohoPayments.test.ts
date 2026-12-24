@@ -11,10 +11,12 @@ describe('pay first for every retailer', () => {
       expect(paymentAllowsOrder({ ...paid, status }, 'cart', 'cart', 100)).toBe(false);
     }
   });
-  it('allows a server-verified payment only for the unchanged cart and full amount', () => {
+  it('allows a server-verified payment only for the unchanged cart and chosen amount', () => {
     expect(paymentAllowsOrder(paid, 'cart', 'cart', 100)).toBe(true);
     expect(paymentAllowsOrder(paid, 'cart', 'changed', 100)).toBe(false);
     expect(paymentAllowsOrder(paid, 'cart', 'cart', 101)).toBe(false);
+    expect(paymentAllowsOrder({ ...paid, amount: '40.00' }, 'cart', 'cart', 40)).toBe(true);
+    expect(paymentAllowsOrder({ ...paid, amount: '40.00' }, 'cart', 'cart', 100)).toBe(false);
   });
 });
 

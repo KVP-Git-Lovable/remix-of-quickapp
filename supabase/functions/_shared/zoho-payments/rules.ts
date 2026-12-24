@@ -1,6 +1,7 @@
 // Rules of the Zoho Payments Sandbox integration that need no network or
 // database: reading a webhook signature and deciding what a report from Zoho
 // means for a payment attempt. Tested in rules.test.ts.
+import { roundMoney } from "./cartPricing.ts";
 
 export type AttemptStatus = "created" | "pending" | "succeeded" | "failed" | "cancelled" | "expired";
 
@@ -118,6 +119,30 @@ export function samePhone(a: string | null | undefined, b: string | null | undef
   const last10 = (s: string | null | undefined) => (s ?? "").replace(/\D/g, "").slice(-10);
   const x = last10(a);
   return x.length === 10 && x === last10(b);
+}
+
+export interface PaymentAmountDecision {
+  ok: boolean;
+  amount: number;
+  code: "invalid_amount" | "amount_too_large" | null;
+  message: string | null;
+}
+
+/**
+ * Full payment is the outstanding amount. A partial payment may be smaller,
+ * never zero or more than outstanding; the caller still proves the full
+ * total shown to the retailer separately.
+ */
+export function resolvePaymentAmount(outstanding: number, requested?: number): PaymentAmountDecision {
+  const full = roundMoney(outstanding);
+  const amount = roundMoney(requested ?? full);
+  if (!(amount > 0)) {
+    return { ok: false, amount: 0, code: "invalid_amount", message: "Enter an amount greater than zero." };
+  }
+  if (amount > full) {
+    return { ok: false, amount, code: "amount_too_large", message: "The payment amount cannot be more than the outstanding balance." };
+  }
+  return { ok: true, amount, code: null, message: null };
 }
 
 export interface OrderForPayment {

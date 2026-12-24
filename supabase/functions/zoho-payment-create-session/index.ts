@@ -1,12 +1,13 @@
 // Retailer portal, Pay Now (Zoho Payments SANDBOX).
 // Prices the retailer's cart on the server with the cart screen's own rules,
 // refuses when that differs from what the retailer was shown, and opens a
-// Zoho Sandbox payment session for exactly that amount.
+// Zoho Sandbox payment session for the full total or a validated partial amount.
 // Writes only to zoho_payment_attempts: no order, invoice, collection or
 // Tally entry is ever created here, and the cart is left as it is.
 import { z } from "npm:zod@3.23.8";
 import { loadCustomerBook } from "../_shared/orderCatalogue.ts";
 import { priceCart, roundMoney, sameMoney, type PricingPriceRow, type PricingScheme } from "../_shared/zoho-payments/cartPricing.ts";
+import { resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
   corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
 } from "../_shared/zoho-payments/server.ts";
@@ -15,6 +16,7 @@ const Body = z.object({
   retailer_id: z.string().uuid(),
   phone: z.string().trim().min(10).max(20),
   expected_total: z.number().finite().positive().max(10_000_000),
+  requested_amount: z.number().finite().positive().max(10_000_000).optional(),
 });
 
 const PAGE = 1000;
@@ -42,7 +44,7 @@ Deno.serve(async (req) => {
 
   const parsed = Body.safeParse(await readBody(req));
   if (!parsed.success) return json({ ok: false, code: "invalid_request", errors: parsed.error.flatten().fieldErrors }, 400);
-  const { retailer_id, phone, expected_total } = parsed.data;
+  const { retailer_id, phone, expected_total, requested_amount } = parsed.data;
 
   try {
     const cfg = readZohoConfig();
@@ -95,6 +97,9 @@ Deno.serve(async (req) => {
       // Never charge an amount the retailer was not shown.
       return refuse(409, "price_changed", "Your cart total has changed. Please check it and try again.", { server_total: total });
     }
+    const requested = resolvePaymentAmount(total, requested_amount);
+    if (!requested.ok) return refuse(409, requested.code ?? "invalid_amount", requested.message ?? "Invalid payment amount.");
+    const amount = requested.amount;
 
     const snapshot = pricing.lines.map((l) => ({
       product_id: l.product_id, name: l.name, quantity: l.quantity, unit: l.unit,
@@ -108,7 +113,7 @@ Deno.serve(async (req) => {
       attempt_id: a.id,
       payments_session_id: a.payments_session_id,
       reference_number: a.reference_number,
-      amount: total.toFixed(2),
+      amount: amount.toFixed(2),
       currency: "INR",
       description: `QuickApp test payment ${a.reference_number}`,
       // Zoho's checkout window runs in the browser and needs these two; the
@@ -118,26 +123,30 @@ Deno.serve(async (req) => {
       is_test_mode: true,
     });
 
-    // A second tap on Pay Now for the same cart continues the open session.
+    // A second tap for the same cart and amount continues the open session.
+    // A different amount is not silently doubled into a second open payment.
     const { data: open } = await admin
-      .from("zoho_payment_attempts").select("id, payments_session_id, reference_number")
+      .from("zoho_payment_attempts").select("id, payments_session_id, reference_number, amount")
       .eq("retailer_id", retailer.id).eq("cart_hash", cartHash).in("status", ["created", "pending"])
       .not("payments_session_id", "is", null)
       .gt("session_expires_at", new Date(Date.now() + 120_000).toISOString())
       .order("created_at", { ascending: false }).limit(1).maybeSingle();
-    if (open) return answer(open);
+    if (open) {
+      if (sameMoney(Number(open.amount), amount)) return answer(open);
+      return refuse(409, "payment_in_progress", "A payment for this cart is already open. Please finish it or try again in a few minutes.");
+    }
 
     const reference = `QAT-${crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
     const { data: attempt, error: insertError } = await admin
       .from("zoho_payment_attempts").insert({
-        retailer_id: retailer.id, reference_number: reference, status: "created", amount: total, currency: "INR",
+        retailer_id: retailer.id, reference_number: reference, status: "created", amount, currency: "INR",
         cart_hash: cartHash, cart_snapshot: snapshot,
-        totals: { subtotal: roundMoney(pricing.subtotal), discount: roundMoney(pricing.discount), tax: roundMoney(pricing.tax), total },
+        totals: { subtotal: roundMoney(pricing.subtotal), discount: roundMoney(pricing.discount), tax: roundMoney(pricing.tax), total, payment_amount: amount },
       }).select("id").single();
     if (insertError) throw insertError;
 
     const zoho = await zohoCall(cfg, "POST", "/paymentsessions", {
-      amount: total, currency: "INR", expires_in: 900,
+      amount, currency: "INR", expires_in: 900,
       description: `QuickApp test payment ${reference}`,
       reference_number: reference,
       meta_data: [{ key: "attempt_id", value: attempt.id }],

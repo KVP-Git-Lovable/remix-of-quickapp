@@ -59,7 +59,7 @@ export interface PaymentResult {
 
 export interface Who { retailerId: string; phone: string }
 
-/** Only a server-verified checkout for this unchanged cart can unlock Place Order. */
+/** Only a server-verified checkout for this unchanged cart and the chosen full/partial amount can unlock Place Order. */
 export function paymentAllowsOrder(result: PaymentResult | null, paidCart: string | null, currentCart: string, total: number): boolean {
   return result?.status === 'succeeded' && paidCart === currentCart &&
     Number.isFinite(total) && Math.abs(Number(result.amount) - total) < 0.011;
@@ -95,15 +95,17 @@ async function call<T>(name: string, body: Record<string, unknown>): Promise<T> 
 export const fetchPaymentAccess = (who: Who) =>
   call<PaymentAccess>('zoho-payment-history', { retailer_id: who.retailerId, phone: who.phone });
 
-export const startPayment = (who: Who, expectedTotal: number) =>
+export const startPayment = (who: Who, expectedTotal: number, requestedAmount?: number) =>
   call<PaymentSession>('zoho-payment-create-session', {
     retailer_id: who.retailerId, phone: who.phone, expected_total: expectedTotal,
+    ...(requestedAmount !== undefined ? { requested_amount: requestedAmount } : {}),
   });
 
 /** Starts a test payment for what is still owed on one order; the server reads the amount from the order itself. */
-export const startOrderPayment = (who: Who, orderId: string, expectedAmount: number) =>
+export const startOrderPayment = (who: Who, orderId: string, expectedAmount: number, requestedAmount?: number) =>
   call<PaymentSession>('zoho-payment-order-session', {
     retailer_id: who.retailerId, phone: who.phone, order_id: orderId, expected_amount: expectedAmount,
+    ...(requestedAmount !== undefined ? { requested_amount: requestedAmount } : {}),
   });
 
 export interface PayableOrder {

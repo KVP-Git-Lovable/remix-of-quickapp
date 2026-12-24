@@ -31,10 +31,10 @@ beforeEach(() => {
   payment.verify.mockResolvedValue({ status: 'succeeded', amount: '380.00', currency: 'INR' });
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
-const show = () => act(() => root.render(
+const show = (paymentAmount?: number) => act(() => root.render(
   <QueryClientProvider client={new QueryClient()}>
     <div onClick={() => { opened++; }}>
-      <OrderPayNowButton retailer={retailer} orderId="order-1" amount={380} orderLabel="23 Dec 2026" />
+      <OrderPayNowButton retailer={retailer} orderId="order-1" amount={380} paymentAmount={paymentAmount} orderLabel="23 Dec 2026" />
     </div>
   </QueryClientProvider>,
 ));
@@ -43,9 +43,15 @@ const button = () => container.querySelector('button')!;
 it('pays for the chosen order and its pending amount, and asks the server what happened', async () => {
   show();
   await act(async () => button().click());
-  expect(payment.start).toHaveBeenCalledWith(who, 'order-1', 380);
-  expect(payment.checkout).toHaveBeenCalledWith({ attempt_id: 'test-attempt' }, { name: retailer.name, phone: retailer.phone });
+  expect(payment.start).toHaveBeenCalledWith(who, 'order-1', 380, undefined);
+  expect(payment.checkout).toHaveBeenCalledWith({ attempt_id: 'test-attempt' }, { name: retailer.name, phone: retailer.phone }, 'upi');
   expect(payment.verify).toHaveBeenCalledWith(who, 'test-attempt', undefined);
+});
+
+it('sends a partial amount while still proving the full outstanding balance', async () => {
+  show(100);
+  await act(async () => button().click());
+  expect(payment.start).toHaveBeenCalledWith(who, 'order-1', 380, 100);
 });
 
 it('does not open the order when Pay Now is tapped', async () => {

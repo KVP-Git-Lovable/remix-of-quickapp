@@ -19,7 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Calendar } from '@/components/ui/calendar';
 import { cn } from '@/lib/utils';
 import { useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
-import { OrderPayNowButton, OrderPaymentNote } from '@/components/customer-portal/OrderPayNow';
+import { OrderPaymentNote, OrderPaymentSection } from '@/components/customer-portal/OrderPayNow';
 import { orderOutstanding, orderPayNowOffered } from '@/lib/zohoPayments';
 
 interface ContextType {
@@ -267,17 +267,17 @@ const CustomerOrders = () => {
                     </p>
                     {testPayment && <OrderPaymentNote payment={testPayment} className="mt-1" />}
                   </div>
-                  {canPay && (
-                    <OrderPayNowButton
-                      retailer={retailer}
-                      orderId={order.id}
-                      amount={orderOutstanding(order)}
-                      orderLabel={format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
-                      className="mr-1 shrink-0"
-                    />
-                  )}
                   <ChevronRight size={18} className="text-muted-foreground shrink-0" />
                 </div>
+                {canPay && (
+                  <OrderPaymentSection
+                    retailer={retailer}
+                    orderId={order.id}
+                    amount={orderOutstanding(order)}
+                    orderLabel={format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
+                    className="mt-3"
+                  />
+                )}
               </Card>
             );
           })}
