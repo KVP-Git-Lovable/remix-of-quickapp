@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, orderOutstanding, orderPayNowOffered, orderRemaining, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
+  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, orderOutstanding, orderPayNowOffered, orderPaymentView, orderRemaining, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
 } from './zohoPayments';
 
 describe('pay first for every retailer', () => {
@@ -46,6 +46,15 @@ describe('Pay Now on an order in My Orders', () => {
     expect(orderRemaining(big, { paid_total: '3000.00' })).toBe(0);
     expect(orderPayNowOffered(big, { paid_total: '3000.00' })).toBe(false);
     expect(orderRemaining(big, { paid_total: '3500.00' })).toBe(0);
+  });
+  it('shows the order as unpaid, then partly paid with the right balance, then paid', () => {
+    const big = { ...order, total_amount: 3000 };
+    expect(orderPaymentView(big, null)).toEqual({ paidOnline: 0, remaining: 3000, state: 'unpaid' });
+    expect(orderPaymentView(big, { paid_total: '2000.00' })).toEqual({ paidOnline: 2000, remaining: 1000, state: 'partial' });
+    expect(orderPaymentView(big, { paid_total: '3000.00' })).toEqual({ paidOnline: 3000, remaining: 0, state: 'paid' });
+    // What staff collected and a test payment count together.
+    expect(orderPaymentView({ ...big, amount_collected: 500 }, { paid_total: '2500.00' }).state).toBe('paid');
+    expect(orderPaymentView({ ...big, amount_collected: 500 }, null)).toEqual({ paidOnline: 0, remaining: 2500, state: 'partial' });
   });
   it('is still offered for the full pending amount after a failed or closed attempt', () => {
     expect(orderRemaining(order, { paid_total: '0.00' })).toBe(380);

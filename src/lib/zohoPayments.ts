@@ -144,6 +144,26 @@ export function orderRemaining(order: PayableOrder, payment?: Pick<OrderPayment,
   return Math.round(Math.max(0, orderOutstanding(order) - paid) * 100) / 100;
 }
 
+export interface OrderPaymentView {
+  /** Test payments Zoho confirmed for the order. */
+  paidOnline: number;
+  /** Still to pay after what staff collected and after those test payments. */
+  remaining: number;
+  state: 'paid' | 'partial' | 'unpaid';
+}
+
+/**
+ * What the retailer is shown for an order: paid, partly paid or unpaid, from
+ * what staff collected plus the test payments received. Display only: the
+ * order's own payment status and pending amount are never changed by a test payment.
+ */
+export function orderPaymentView(order: PayableOrder, payment?: Pick<OrderPayment, 'paid_total'> | null): OrderPaymentView {
+  const paidOnline = Math.round((Number(payment?.paid_total ?? 0) || 0) * 100) / 100;
+  const remaining = orderRemaining(order, payment);
+  const anyPaid = paidOnline > 0 || (Number(order.amount_collected) || 0) > 0;
+  return { paidOnline, remaining, state: remaining <= 0 ? 'paid' : anyPaid ? 'partial' : 'unpaid' };
+}
+
 /**
  * Pay Now is offered on an order that is not cancelled or paid and still has
  * something to pay after the test payments already received for it.

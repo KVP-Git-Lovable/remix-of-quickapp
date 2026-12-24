@@ -10,6 +10,8 @@ import { format } from 'date-fns';
 import { CustomerPortalUser } from '@/hooks/useCustomerPortalAuth';
 import { InvoicePDFGenerator } from '@/components/invoice/InvoicePDFGenerator';
 import { OrderInvoicePDFGenerator } from '@/components/invoice/OrderInvoicePDFGenerator';
+import { useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
+import { orderPaymentView } from '@/lib/zohoPayments';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -67,6 +69,8 @@ const CustomerOrderDetail = () => {
   const navigate = useNavigate();
   const { retailer } = useOutletContext<ContextType>();
 
+  // Test payments received for this order (Zoho Payments Sandbox); the order itself is never changed by them.
+  const { data: onlinePayments } = useOnlinePayments(retailer);
   const { data: order, isLoading } = useQuery({
     queryKey: ['customer-order-detail', orderId],
     queryFn: async () => {
@@ -162,13 +166,14 @@ const CustomerOrderDetail = () => {
   const status = statusConfig[order.status] || { label: order.status, class: 'bg-muted text-muted-foreground' };
   const SourceIcon = source.icon;
   const items = order.order_items || [];
-  const pending = Math.max(0, Number(order.total_amount || 0) - Number(order.amount_collected || 0));
+  const payView = orderPaymentView(order, onlinePayments?.order_payments?.find((p) => p.order_id === order.id));
+  const pending = payView.remaining;
   const currentStep = getStepIndex(order.status);
   const isCancelled = order.status === 'cancelled';
 
-  const paymentBadge = pending <= 0
+  const paymentBadge = payView.state === 'paid'
     ? { label: 'Paid', class: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400' }
-    : Number(order.amount_collected || 0) > 0
+    : payView.state === 'partial'
       ? { label: 'Partial', class: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' }
       : { label: 'Unpaid', class: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' };
 
@@ -285,6 +290,12 @@ const CustomerOrderDetail = () => {
             <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
               <span>Collected</span>
               <span>₹{Number(order.amount_collected).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+            </div>
+          )}
+          {payView.paidOnline > 0 && (
+            <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+              <span>Paid online (test payment)</span>
+              <span>₹{payView.paidOnline.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
             </div>
           )}
           {pending > 0 && (

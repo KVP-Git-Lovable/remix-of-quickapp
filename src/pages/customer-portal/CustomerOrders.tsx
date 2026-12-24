@@ -20,7 +20,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { cn } from '@/lib/utils';
 import { useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
 import { OrderPaymentNote, OrderPaymentSection } from '@/components/customer-portal/OrderPayNow';
-import { orderPayNowOffered, orderRemaining } from '@/lib/zohoPayments';
+import { orderPayNowOffered, orderPaymentView, orderRemaining } from '@/lib/zohoPayments';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -135,12 +135,10 @@ const CustomerOrders = () => {
     return next;
   }, [timeFilteredOrders]);
 
+  // What is still to pay, after what staff collected and the test payments received.
   const totalPending = useMemo(() => {
-    return timeFilteredOrders.reduce((sum, o) => {
-      const pending = Number(o.total_amount || 0) - Number(o.amount_collected || 0);
-      return sum + Math.max(0, pending);
-    }, 0);
-  }, [timeFilteredOrders]);
+    return timeFilteredOrders.reduce((sum, o) => sum + orderRemaining(o, orderPayments.get(o.id)), 0);
+  }, [timeFilteredOrders, orderPayments]);
 
   return (
     <div className="px-4 pt-4 pb-24 max-w-lg mx-auto space-y-3">
@@ -233,8 +231,9 @@ const CustomerOrders = () => {
             const source = getSourceLabel(order.order_source);
             const status = statusConfig[order.status] || { label: order.status, class: 'bg-muted text-muted-foreground' };
             const SourceIcon = source.icon;
-            const pending = Math.max(0, Number(order.total_amount || 0) - Number(order.amount_collected || 0));
             const testPayment = orderPayments.get(order.id);
+            const payView = orderPaymentView(order, testPayment);
+            const pending = payView.remaining;
             const canPay = !!onlinePayments?.enabled && orderPayNowOffered(order, testPayment);
             return (
               <Card
@@ -259,6 +258,11 @@ const CustomerOrders = () => {
                         <span className="text-[11px] font-medium text-red-600 dark:text-red-400">
                           ₹{pending.toLocaleString('en-IN')} pending
                         </span>
+                      )}
+                      {payView.state === 'paid' && order.status !== 'cancelled' && (
+                        <Badge className="text-[10px] px-1.5 py-0 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400">
+                          Paid
+                        </Badge>
                       )}
                     </div>
                     <p className="text-[11px] text-muted-foreground mt-0.5">

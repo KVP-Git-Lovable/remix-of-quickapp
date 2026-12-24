@@ -137,6 +137,32 @@ BEGIN
   IF x IS NULL OR pg_temp.confirm(x) <> 'succeeded' THEN failures := array_append(failures, ('the cart''s remaining 1,039.96 was refused')::text); END IF;
   IF pg_temp.open_cart(retailer, 0.01) IS NOT NULL THEN failures := array_append(failures, ('a payment was opened for a fully paid cart')::text); END IF;
 
+  -- 10b. A cart that was paid twice before this rule existed (2 x 2,000 on
+  -- 3,039.96): placed as an order, the first payment is attached, the second
+  -- is refused and stays a payment of the cart. Nothing is deleted.
+  o2 := gen_random_uuid();
+  INSERT INTO public.orders (id, idempotency_key, user_id, retailer_id, retailer_name, subtotal, total_amount, status, order_source)
+    VALUES (o2, 'qa-zoho-4', rep, retailer, 'QA Zoho Retailer', 3039.96, 3039.96, 'confirmed', 'portal_order');
+  ALTER TABLE public.zoho_payment_attempts DISABLE TRIGGER zoho_payment_attempts_guard_balance;
+  INSERT INTO public.zoho_payment_attempts (retailer_id, reference_number, status, amount, cart_hash, totals)
+    VALUES (retailer, 'QAT-OLD-1', 'succeeded', 2000, 'cart-hash-old', '{"total": 3039.96}') RETURNING id INTO a1;
+  INSERT INTO public.zoho_payment_attempts (retailer_id, reference_number, status, amount, cart_hash, totals)
+    VALUES (retailer, 'QAT-OLD-2', 'succeeded', 2000, 'cart-hash-old', '{"total": 3039.96}') RETURNING id INTO a2;
+  ALTER TABLE public.zoho_payment_attempts ENABLE TRIGGER zoho_payment_attempts_guard_balance;
+  UPDATE public.zoho_payment_attempts SET order_id = o2 WHERE id = a1;
+  BEGIN
+    UPDATE public.zoho_payment_attempts SET order_id = o2 WHERE id = a2;
+    failures := array_append(failures, 'a second 2,000 was attached to a 3,039.96 order');
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE '%ZOHO_BALANCE_EXCEEDED%' THEN RAISE; END IF;
+  END;
+  IF pg_temp.paid(o2) <> 2000 OR (SELECT status FROM public.zoho_payment_attempts WHERE id = a2) <> 'succeeded' THEN
+    failures := array_append(failures, 'the earlier double payment was not kept as one attached and one untouched');
+  END IF;
+  IF pg_temp.open_attempt(retailer, o2, 1039.97) IS NOT NULL OR pg_temp.open_attempt(retailer, o2, 1039.96) IS NULL THEN
+    failures := array_append(failures, 'the rest of the order with an earlier double payment is not exactly 1,039.96');
+  END IF;
+
   -- 11. Nothing in the order changed.
   IF (SELECT to_jsonb(t) FROM public.orders t WHERE id = o) IS DISTINCT FROM before_order THEN
     failures := array_append(failures, ('the order was changed by its test payments')::text);

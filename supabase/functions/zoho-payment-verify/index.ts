@@ -61,13 +61,16 @@ Deno.serve(async (req) => {
         && new Date(order.created_at).getTime() >= new Date(attempt.created_at).getTime()
         && sameMoney(Number(order.total_amount), Number(attempt.totals?.total))) {
         const ids = group.filter((a) => a.status === "succeeded" && !a.order_id
-          && new Date(a.created_at).getTime() <= new Date(order.created_at).getTime()).map((a) => a.id);
-        if (ids.length) {
+          && new Date(a.created_at).getTime() <= new Date(order.created_at).getTime())
+          .sort((a, b) => a.created_at.localeCompare(b.created_at)).map((a) => a.id);
+        // Oldest first, one at a time: the database refuses a payment that
+        // would put more on the order than it owes, and that one stays a
+        // payment of the cart, never counted for the order.
+        for (const id of ids) {
           const { data: done, error: linkError } = await admin.from("zoho_payment_attempts")
-            .update({ order_id: order.id }).in("id", ids).is("order_id", null).select("id");
-          // The database refuses a link that would put more on the order than it owes.
-          if (linkError) console.error("[zoho-payment-verify] link refused", linkError.message);
-          else linked = done?.length ?? 0;
+            .update({ order_id: order.id }).eq("id", id).is("order_id", null).select("id");
+          if (linkError) console.error("[zoho-payment-verify] payment not attached to the order", id, linkError.message);
+          else linked += done?.length ?? 0;
         }
       }
     }

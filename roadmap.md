@@ -51,4 +51,6 @@
 - [x] Tested with a stubbed checkout and captured requests: UPI full/partial, choice-only Cash, Full Credit unpaid orders, remaining-balance validation, order payloads and My Orders without opening the order; no live business writes
 - [x] Deployed `zoho-payment-create-session` and `zoho-payment-order-session` with server-side partial-amount checks
 - [x] Payments for one order or one cart can never add up to more than is owed (server balance check, database safeguard, tests incl. simultaneous attempts)
+- [x] My Orders and the order page show paid amount, balance and Paid from the test payments (display only; the order is not written)
+- [ ] Decision: place the order automatically after a verified Sandbox payment, or keep the Place Order tap (asked 24 Dec)
 - [ ] A real Sandbox run by the user: part payment, a refused over-payment, then the rest, from My Orders
