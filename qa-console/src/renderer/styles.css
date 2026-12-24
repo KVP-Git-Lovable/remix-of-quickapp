@@ -165,3 +165,5 @@ pre.code > span { display: block; }
 .line-number { display: inline-block; width: 44px; padding-right: 10px; text-align: right; color: var(--muted); user-select: none; }
 .line-skip { color: var(--muted); font-style: italic; background: var(--grey-soft); }
 pre.reason, .item pre { font: inherit; margin: 0; white-space: pre-wrap; word-break: break-word; }
+#record-search { width: 340px; }
+.badge.good { background: var(--ok); }

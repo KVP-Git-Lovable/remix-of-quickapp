@@ -6,6 +6,7 @@ import { button, h, keepPlace, plural, when } from "./dom.ts";
 import { addScreen, screens, type Shell } from "./screens.ts";
 import "./check.ts";
 import "./fix.ts";
+import "./push.ts";
 import "./records.ts";
 import "./settings.ts";
 
@@ -98,7 +99,7 @@ function draw(): void {
     return h("button", {
       class: `tab ${screen.id === openScreen ? "on" : ""}`, attrs: { type: "button", "aria-current": screen.id === openScreen ? "page" : "false" },
       on: { click: () => shell.open(screen.id) },
-    }, h("span", { text: screen.label }), badge ? h("span", { class: "badge", text: badge }) : null);
+    }, h("span", { text: screen.label }), badge ? h("span", { class: `badge ${screen.badgeKind ?? ""}`.trim(), text: badge }) : null);
   }));
   const screen = screens.find((candidate) => candidate.id === openScreen) ?? screens[0];
   keepPlace(main, () => main.replaceChildren(screen.render(state, shell)));

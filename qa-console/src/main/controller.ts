@@ -10,10 +10,11 @@ import { backUp, backupDue } from "../core/backup.ts";
 import { readPlan, readReport, readRunResults, TESTS_DIR } from "../core/cases.ts";
 import { ClaudeCode, type ClaudePort, type ClaudeState } from "../core/claude.ts";
 import type { Runner } from "../core/exec.ts";
+import { computeGate } from "../core/gate.ts";
 import { Git } from "../core/git.ts";
 import { readAppMap, type AppMap } from "../core/pages.ts";
 import { ReadonlyBuild, type ReadonlyPort } from "../core/readonly.ts";
-import { RecordStore, RECORD_TYPES, type QaRecord, type RecordType } from "../core/records.ts";
+import { RecordStore, RECORD_TYPES, toCsv, toJson, type QaRecord, type RecordType } from "../core/records.ts";
 import { looksLikeProject, normalise, SettingsStore, type Settings } from "../core/settings.ts";
 import { TestSprite, type TestSpriteAccount, type TestSpritePort } from "../core/testsprite.ts";
 import { affectsApp, buildCases } from "../core/view.ts";
@@ -89,6 +90,7 @@ export class ConsoleController {
   #check: CheckRun | null = null;
   #fix: FixRun | null = null;
   #settingUp = false;
+  #pushing = false;
 
   constructor(ports: ControllerPorts) {
     this.ports = ports;
@@ -412,8 +414,125 @@ export class ConsoleController {
     void fix.run();
   }
 
+  // --- the final Approve -------------------------------------------------------------------
+
   gateView(): GateView {
-    return { open: false, blockers: ["The check is not part of this version yet."], declined: [], ignored: [], passed: 0, total: this.cases.length };
+    return computeGate({
+      project: this.project, cases: this.cases, memory: this.store.memory(),
+      checkRunning: this.checkActive, fixOpenFor: this.#fix?.caseId ?? "",
+    });
+  }
+
+  /** What a push to the main branch sets off besides moving the branch, worked out from the code that would be pushed. */
+  async #consequences(files: string[], from: string): Promise<string[]> {
+    const git = this.git();
+    const main = this.settings.mainBranch;
+    const result = [
+      `Branch ${main} on ${this.settings.remote} moves from ${from.slice(0, 8)} to ${this.project.head.slice(0, 8)}. It is a plain push: nothing on the server is overwritten, and git refuses it if ${main} changed there in the meantime.`,
+    ];
+    const now = (await git.list("HEAD", ".github/workflows")).map((path) => path.split("/").pop() ?? path);
+    const before = (await git.list(this.mainRef, ".github/workflows")).map((path) => path.split("/").pop() ?? path);
+    if (now.length > 0) {
+      result.push(`GitHub: this code has ${now.length} workflow ${now.length === 1 ? "file" : "files"} (${now.slice(0, 8).join(", ")}). Those set to run on a push to ${main} start by themselves.`);
+    } else if (before.length > 0) {
+      result.push(`GitHub: this code has no workflow files, so the push starts no GitHub Actions run. It removes the ${before.length} that ${main} has now (${before.slice(0, 8).join(", ")}).`);
+    } else {
+      result.push("GitHub: neither this code nor the main branch has workflow files, so the push starts no GitHub Actions run.");
+    }
+    const functions = files.filter((file) => file.startsWith("supabase/functions/"));
+    result.push(`Lovable: if ${main} is the branch Lovable is connected to (the console cannot see that), the push deploys every function in supabase/functions to the live project. ${functions.length === 0 ? "This push changes none of them." : `This push changes ${functions.length} ${functions.length === 1 ? "file" : "files"} there (${functions.slice(0, 5).join(", ")}${functions.length > 5 ? " and more" : ""}).`} Lovable also takes the app's code from that branch for the next publish.`);
+    const migrations = files.filter((file) => file.startsWith("supabase/migrations/") || file.startsWith("supabase/staging-sync/") || file.startsWith("supabase/live-fixes/"));
+    result.push(migrations.length === 0
+      ? "Database: this push holds no migration or database file. A push never changes the live database."
+      : `Database: ${migrations.length} database ${migrations.length === 1 ? "file is" : "files are"} in this push (${migrations.slice(0, 5).join(", ")}${migrations.length > 5 ? " and more" : ""}). A push does not apply them: that stays a step by hand.`);
+    const connector = files.filter((file) => file.startsWith("tally-agent/")).length;
+    if (connector > 0) result.push(`Tally connector: ${connector} ${connector === 1 ? "file" : "files"} of the connector change. Installed connectors change only when a new installer is built and uploaded.`);
+    result.push("Not pushed: anything that is not committed, such as files TestSprite generated in testsprite_tests during a run.");
+    return result;
+  }
+
+  /** Asks the server copy again and shows exactly what the final Approve would push. Pushes nothing. */
+  async previewPush(): Promise<PushPreview> {
+    const empty: PushPreview = { ok: false, problem: "", from: "", to: "", head: "", commits: [], stat: "", declined: [], consequences: [] };
+    if (this.checkActive || this.fixActive) return { ...empty, problem: "A check or a fix is under way." };
+    await this.refresh(true);
+    const gate = this.gateView();
+    if (this.project.fetchProblem) return { ...empty, problem: this.project.fetchProblem.replace(" The numbers below may be old.", "") + " Nothing is pushed without knowing what the server has." };
+    if (!gate.open) return { ...empty, problem: gate.blockers.join(" ") };
+    try {
+      const git = this.git();
+      const from = (await git.resolve(this.mainRef)) ?? "";
+      const files = await git.changedFiles(this.mainRef, "HEAD");
+      return {
+        ok: true, problem: "",
+        from: `${this.project.branch} (this PC)`, to: `${this.settings.mainBranch} on ${this.settings.remote}`, head: this.project.head,
+        commits: await git.commitsBetween(this.mainRef, "HEAD"),
+        stat: await git.diffStat(this.mainRef, "HEAD"),
+        declined: gate.declined,
+        consequences: await this.#consequences(files, from),
+      };
+    } catch (error) {
+      return { ...empty, problem: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** The final Approve, after the user confirmed the preview: pushes the checked commit to the main branch. */
+  async confirmPush(request: PushRequest): Promise<Result> {
+    if (this.#pushing) return { ok: false, message: "A push is already under way." };
+    if (this.isWorking()) return { ok: false, message: "A check or a fix is under way." };
+    this.#pushing = true;
+    this.setBusy(`Pushing to ${this.settings.mainBranch}...`);
+    try {
+      await this.refresh(true);
+      if (this.project.fetchProblem) return { ok: false, message: "The server copy could not be asked, so nothing was pushed." };
+      const gate = this.gateView();
+      if (!gate.open) return { ok: false, message: `Nothing was pushed. ${gate.blockers.join(" ")}` };
+      const head = this.project.head;
+      if (request.head !== head) return { ok: false, message: "The code changed since you looked at what would be pushed. Nothing was pushed: look again." };
+      if (gate.declined.length > 0 && !request.confirmDeclined) {
+        return { ok: false, message: `Nothing was pushed: confirm the ${gate.declined.length} declined ${gate.declined.length === 1 ? "case" : "cases"} first.` };
+      }
+      const git = this.git();
+      const from = (await git.resolve(this.mainRef)) ?? "";
+      if (!(await git.isAncestor(this.mainRef, head))) return { ok: false, message: `Nothing was pushed: ${this.settings.mainBranch} has commits this code lacks.` };
+      const commits = await git.commitsBetween(this.mainRef, head);
+      const pushed = await git.push(this.settings.remote, head, this.settings.mainBranch);
+      const data = {
+        ok: pushed.ok, head, from, branch: this.settings.mainBranch, remote: this.settings.remote, devBranch: this.project.branch,
+        commits: commits.map((commit) => ({ sha: commit.sha, subject: commit.subject })), checkId: this.store.memory().lastFinished?.id ?? "",
+        declined: gate.declined.map((item) => item.id), ignored: gate.ignored.map((item) => item.id), passed: gate.passed, answer: pushed.message,
+      };
+      if (!pushed.ok) {
+        this.store.append({ type: "push", text: `The push to ${this.settings.mainBranch} did not work: ${pushed.message.split(/\r?\n/).pop() ?? "no answer"}`, data });
+        return { ok: false, message: `The push did not work. git said: ${pushed.message || "nothing"}` };
+      }
+      this.store.append({
+        type: "push",
+        text: `${commits.length} ${commits.length === 1 ? "commit was" : "commits were"} pushed to ${this.settings.mainBranch} (now at ${head.slice(0, 8)}). ${gate.passed} cases passed${gate.declined.length > 0 ? `, ${gate.declined.length} declined (${gate.declined.map((item) => item.id).join(", ")})` : ""}${gate.ignored.length > 0 ? `, ${gate.ignored.length} ignored` : ""}.`,
+        data,
+      });
+      await this.refresh(true);
+      this.#runBackup(true);
+      this.notify("ok", `Pushed: ${this.settings.mainBranch} is now at ${head.slice(0, 8)}.`);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.#pushing = false;
+      this.setBusy("");
+    }
+  }
+
+  /** Saves the records that fit a search as a file the user chooses. */
+  async exportRecords(request: ExportRequest): Promise<Result<{ file: string }>> {
+    const types = request.types.filter((type): type is RecordType => (RECORD_TYPES as readonly string[]).includes(type));
+    const records = this.store.search({ text: request.text, types, caseId: request.caseId || undefined, limit: 5_000 });
+    if (records.length === 0) return { ok: false, message: "No record fits this search, so there is nothing to save." };
+    const day = this.now().toISOString().slice(0, 10);
+    const content = request.format === "csv" ? toCsv(records) : toJson(records);
+    const file = await this.ports.saveFile(`qa-console-records-${day}.${request.format}`, content);
+    if (!file) return { ok: false, message: "No file was chosen." };
+    return { ok: true, file };
   }
 
   // --- reading the project folder ------------------------------------------------
@@ -550,7 +669,7 @@ export class ConsoleController {
 
   /** True while something runs that the settings must not change under. */
   isWorking(): boolean {
-    return this.checkActive || this.#settingUp || this.fixActive;
+    return this.checkActive || this.#settingUp || this.fixActive || this.#pushing;
   }
 
   // --- the record and its daily copy ---------------------------------------------
@@ -591,10 +710,4 @@ export class ConsoleController {
     return this.store.search({ text: request.text, types, caseId: request.caseId || undefined, limit: request.limit }).map(toRecordView);
   }
 
-  // --- requests that later sections answer ------------------------------------------
-  async exportRecords(_request: ExportRequest): Promise<Result<{ file: string }>> { return { ok: false, message: "Not part of this version yet." }; }
-  async previewPush(): Promise<PushPreview> {
-    return { ok: false, problem: "Not part of this version yet.", from: "", to: "", head: "", commits: [], stat: "", declined: [], consequences: [] };
-  }
-  async confirmPush(_request: PushRequest): Promise<Result> { return { ok: false, message: "Not part of this version yet." }; }
 }

@@ -18,6 +18,8 @@ export interface Screen {
   render(snapshot: ConsoleSnapshot, shell: Shell): HTMLElement;
   /** A small count next to the label ("" for none). */
   badge?(snapshot: ConsoleSnapshot): string;
+  /** "good" for a count that is good news; red otherwise. */
+  badgeKind?: "good";
   /** Called when the screen is opened. */
   opened?(shell: Shell): void;
 }

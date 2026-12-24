@@ -80,7 +80,8 @@ export function commandLine(program: Program, args: readonly string[]): string {
 const NESTED_SESSION = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID"];
 
 function start(spec: RunSpec): ChildProcess {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...spec.env, FORCE_COLOR: "0", NO_COLOR: "1" };
+  // git never waits for an answer typed into a terminal the console does not have.
+  const env: NodeJS.ProcessEnv = { ...process.env, ...spec.env, FORCE_COLOR: "0", NO_COLOR: "1", GIT_TERMINAL_PROMPT: "0" };
   if (spec.program === "claude") {
     for (const name of NESTED_SESSION) delete env[name];
   }
