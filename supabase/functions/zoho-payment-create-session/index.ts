@@ -7,9 +7,10 @@
 import { z } from "npm:zod@3.23.8";
 import { loadCustomerBook } from "../_shared/orderCatalogue.ts";
 import { priceCart, roundMoney, sameMoney, type PricingPriceRow, type PricingScheme } from "../_shared/zoho-payments/cartPricing.ts";
-import { resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
+import { attemptHold, paymentBalance, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
-  corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
+  ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
+  refuse, serviceClient, settleClosedAttempts, zohoCall, type AttemptRow,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
@@ -56,7 +57,7 @@ Deno.serve(async (req) => {
 
     // The cart as it is stored, priced the way the cart screen prices it.
     const { data: cart, error: cartError } = await admin
-      .from("customer_portal_cart").select("id, product_id, quantity, unit")
+      .from("customer_portal_cart").select("id, product_id, quantity, unit, created_at")
       .eq("retailer_id", retailer.id).order("created_at", { ascending: false });
     if (cartError) throw cartError;
     if (!cart?.length) return refuse(400, "empty_cart", "Your cart is empty.");
@@ -97,10 +98,6 @@ Deno.serve(async (req) => {
       // Never charge an amount the retailer was not shown.
       return refuse(409, "price_changed", "Your cart total has changed. Please check it and try again.", { server_total: total });
     }
-    const requested = resolvePaymentAmount(total, requested_amount);
-    if (!requested.ok) return refuse(409, requested.code ?? "invalid_amount", requested.message ?? "Invalid payment amount.");
-    const amount = requested.amount;
-
     const snapshot = pricing.lines.map((l) => ({
       product_id: l.product_id, name: l.name, quantity: l.quantity, unit: l.unit,
       unit_price: l.unit_price, line_subtotal: roundMoney(l.line_subtotal), discount: roundMoney(l.discount),
@@ -108,7 +105,40 @@ Deno.serve(async (req) => {
     }));
     const cartHash = await sha256Hex(JSON.stringify({ total, lines: [...snapshot].sort((a, b) => a.product_id.localeCompare(b.product_id)) }));
 
-    const answer = (a: { id: string; payments_session_id: string; reference_number: string }) => json({
+    // Outstanding balance = the cart's total − the payments Zoho confirmed for
+    // this cart, read again for every request. A payment for this cart was
+    // made after its newest line was added; an earlier cart with the same
+    // contents (already ordered) is not this cart. An attempt that closed
+    // without a final answer is checked with Zoho first.
+    const now = Date.now();
+    const cartSince = cart.map((c: { created_at: string }) => c.created_at).sort().at(-1) ?? new Date(0).toISOString();
+    const { data: rows, error: rowsError } = await admin
+      .from("zoho_payment_attempts").select(ATTEMPT_COLUMNS)
+      .eq("retailer_id", retailer.id).eq("cart_hash", cartHash).is("order_id", null).gte("created_at", cartSince)
+      .order("created_at", { ascending: false }).limit(500);
+    if (rowsError) throw rowsError;
+    const settled = await settleClosedAttempts(admin, cfg, (rows ?? []) as AttemptRow[], new Date(now));
+    const attempts = settled.attempts;
+    const balance = paymentBalance(total, attempts, new Date(now));
+    const lastPaid = attempts.find((a) => a.status === "succeeded");
+    if (!(balance.remaining > 0)) {
+      return refuse(409, "already_paid", "This cart is already paid in full. You can place your order.", {
+        paid_total: balance.paid.toFixed(2), attempt_id: lastPaid?.id ?? null,
+      });
+    }
+    // Full Payment after an earlier part payment is the rest; a part payment
+    // can never be more than the rest.
+    const requested = resolvePaymentAmount(balance.remaining, requested_amount);
+    if (!requested.ok) {
+      return refuse(409, requested.code ?? "invalid_amount",
+        requested.code === "amount_too_large" && balance.paid > 0
+          ? `₹${balance.paid.toFixed(2)} was already paid for this cart. You can pay up to ₹${balance.remaining.toFixed(2)}.`
+          : requested.message ?? "Invalid payment amount.",
+        { paid_total: balance.paid.toFixed(2), remaining: balance.remaining.toFixed(2), attempt_id: lastPaid?.id ?? null });
+    }
+    const amount = requested.amount;
+
+    const answer = (a: { id: string; payments_session_id: string | null; reference_number: string }) => json({
       ok: true,
       attempt_id: a.id,
       payments_session_id: a.payments_session_id,
@@ -122,18 +152,30 @@ Deno.serve(async (req) => {
       api_key: cfg.apiKey,
       is_test_mode: true,
     });
+    const IN_PROGRESS = "A payment for this cart is already open. Please finish it or try again in a few minutes.";
+    const HELD = "An earlier payment window for this cart can still be used for a few minutes. Pay the same amount again, or try another amount in about 20 minutes.";
+    const tooMuch = () => refuse(409, "amount_too_large", "The payment amount cannot be more than the outstanding balance.");
 
-    // A second tap for the same cart and amount continues the open session.
-    // A different amount is not silently doubled into a second open payment.
-    const { data: open } = await admin
-      .from("zoho_payment_attempts").select("id, payments_session_id, reference_number, amount")
-      .eq("retailer_id", retailer.id).eq("cart_hash", cartHash).in("status", ["created", "pending"])
-      .not("payments_session_id", "is", null)
-      .gt("session_expires_at", new Date(Date.now() + 120_000).toISOString())
-      .order("created_at", { ascending: false }).limit(1).maybeSingle();
-    if (open) {
-      if (sameMoney(Number(open.amount), amount)) return answer(open);
-      return refuse(409, "payment_in_progress", "A payment for this cart is already open. Please finish it or try again in a few minutes.");
+    // A payment window for the same amount that can still be used is
+    // continued, never doubled: a second tap, a second tab, or Pay Now again
+    // after closing the window.
+    const usable = attempts.find((a) => attemptHold(a, new Date(now)) === "held"
+      && ["created", "pending", "cancelled"].includes(a.status) && a.payments_session_id && a.session_expires_at
+      && new Date(a.session_expires_at).getTime() > now + 120_000 && sameMoney(Number(a.amount), amount));
+    if (usable) {
+      if (usable.status === "cancelled") {
+        const { error: reopenError } = await admin.from("zoho_payment_attempts")
+          .update({ status: "pending", failure_reason: null }).eq("id", usable.id).eq("status", "cancelled");
+        if (reopenError) {
+          if (balanceExceeded(reopenError)) return tooMuch();
+          throw reopenError;
+        }
+      }
+      return answer(usable);
+    }
+    // Another amount while a payment is open or on its way: both could be paid.
+    if (settled.inFlight || amount > balance.available + 0.005) {
+      return refuse(409, "payment_in_progress", balance.held > 0 ? HELD : IN_PROGRESS);
     }
 
     const reference = `QAT-${crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
@@ -141,9 +183,16 @@ Deno.serve(async (req) => {
       .from("zoho_payment_attempts").insert({
         retailer_id: retailer.id, reference_number: reference, status: "created", amount, currency: "INR",
         cart_hash: cartHash, cart_snapshot: snapshot,
-        totals: { subtotal: roundMoney(pricing.subtotal), discount: roundMoney(pricing.discount), tax: roundMoney(pricing.tax), total, payment_amount: amount },
+        totals: {
+          subtotal: roundMoney(pricing.subtotal), discount: roundMoney(pricing.discount), tax: roundMoney(pricing.tax),
+          total, payment_amount: amount, paid_before: balance.paid, cart_since: cartSince,
+        },
       }).select("id").single();
-    if (insertError) throw insertError;
+    if (insertError) {
+      // Two requests at the same moment: the database lets only one through.
+      if (balanceExceeded(insertError)) return refuse(409, "payment_in_progress", IN_PROGRESS);
+      throw insertError;
+    }
 
     const zoho = await zohoCall(cfg, "POST", "/paymentsessions", {
       amount, currency: "INR", expires_in: 900,
@@ -161,12 +210,15 @@ Deno.serve(async (req) => {
     const sessionId = String(session.payments_session_id);
     const { error: updateError } = await admin.from("zoho_payment_attempts").update({
       status: "pending", payments_session_id: sessionId,
-      session_expires_at: new Date(Date.now() + 900_000).toISOString(),
+      session_expires_at: new Date(now + 900_000).toISOString(),
     }).eq("id", attempt.id);
     if (updateError) throw updateError;
 
     return answer({ id: attempt.id, payments_session_id: sessionId, reference_number: reference });
   } catch (error) {
+    if (error instanceof ZohoCheckFailed) {
+      return refuse(502, "zoho_unreachable", "We could not check the earlier payments for this cart. Please try again in a moment.");
+    }
     console.error("[zoho-payment-create-session]", error instanceof Error ? error.message : error);
     return refuse(500, "failed", "The payment could not be started. Please try again in a moment.");
   }

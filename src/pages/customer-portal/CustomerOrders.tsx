@@ -20,7 +20,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { cn } from '@/lib/utils';
 import { useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
 import { OrderPaymentNote, OrderPaymentSection } from '@/components/customer-portal/OrderPayNow';
-import { orderOutstanding, orderPayNowOffered } from '@/lib/zohoPayments';
+import { orderPayNowOffered, orderRemaining } from '@/lib/zohoPayments';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -273,7 +273,7 @@ const CustomerOrders = () => {
                   <OrderPaymentSection
                     retailer={retailer}
                     orderId={order.id}
-                    amount={orderOutstanding(order)}
+                    amount={orderRemaining(order, testPayment)}
                     orderLabel={format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
                     className="mt-3"
                   />

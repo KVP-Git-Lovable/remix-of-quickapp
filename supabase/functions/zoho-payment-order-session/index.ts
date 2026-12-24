@@ -1,14 +1,16 @@
 // Retailer portal, Pay Now on an order in My Orders (Zoho Payments SANDBOX).
-// Reads what is still owed for one order of the retailer and opens a Zoho
-// Sandbox payment session for the full outstanding or a validated partial amount.
+// Reads what is still owed for one order of the retailer (its total less what
+// was collected less the test payments Zoho confirmed for it) and opens a Zoho
+// Sandbox payment session for that balance or a smaller partial amount.
 // The order is only READ. This function writes to zoho_payment_attempts and
 // nowhere else: no order, invoice, collection, credit record or Tally entry
 // is created or changed, and a test payment never marks an order as paid.
 import { z } from "npm:zod@3.23.8";
 import { sameMoney } from "../_shared/zoho-payments/cartPricing.ts";
-import { orderOutstanding, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
+import { attemptHold, orderOutstanding, paymentBalance, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
-  corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient, zohoCall,
+  ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
+  refuse, serviceClient, settleClosedAttempts, zohoCall, type AttemptRow,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
@@ -25,6 +27,7 @@ const REFUSALS: Record<string, string> = {
   currency_not_supported: "Online payment is available for orders in rupees only.",
 };
 const IN_PROGRESS = "A payment for this order is already open. Please finish it or try again in a few minutes.";
+const HELD = "An earlier payment window for this order can still be used for a few minutes. Pay the same amount again, or try another amount in about 20 minutes.";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -51,7 +54,31 @@ Deno.serve(async (req) => {
 
     const owed = orderOutstanding(order);
     if (!owed.payable) return refuse(409, owed.code ?? "nothing_to_pay", REFUSALS[owed.code ?? "nothing_to_pay"]);
-    const outstanding = owed.amount;
+
+    // An attempt whose time is over, or that never got a session, is closed.
+    const now = Date.now();
+    const closeStale = { status: "expired", failure_reason: "The payment window closed before a payment was made." };
+    const { error: staleError } = await admin.from("zoho_payment_attempts").update(closeStale)
+      .eq("order_id", order.id).in("status", ["created", "pending"])
+      .lte("session_expires_at", new Date(now).toISOString());
+    if (staleError) throw staleError;
+    const { error: orphanError } = await admin.from("zoho_payment_attempts").update(closeStale)
+      .eq("order_id", order.id).eq("status", "created").is("payments_session_id", null)
+      .lt("created_at", new Date(now - 120_000).toISOString());
+    if (orphanError) throw orphanError;
+
+    // Outstanding balance = what the order owes − the payments Zoho confirmed
+    // for it, read again for every request. An attempt that closed without a
+    // final answer is checked with Zoho first, so a late payment is counted.
+    const { data: rows, error: rowsError } = await admin
+      .from("zoho_payment_attempts").select(ATTEMPT_COLUMNS).eq("order_id", order.id)
+      .order("created_at", { ascending: false }).limit(500);
+    if (rowsError) throw rowsError;
+    const settled = await settleClosedAttempts(admin, cfg, (rows ?? []) as AttemptRow[], new Date(now));
+    const attempts = settled.attempts;
+    const balance = paymentBalance(owed.amount, attempts, new Date(now));
+    if (!(balance.remaining > 0)) return refuse(409, "already_paid", "This order is already paid in full.");
+    const outstanding = balance.remaining;
     if (!sameMoney(outstanding, expected_amount)) {
       // Never charge an amount the retailer was not shown.
       return refuse(409, "amount_changed", "The amount to pay for this order has changed. Please check it and try again.", { server_amount: outstanding });
@@ -60,12 +87,7 @@ Deno.serve(async (req) => {
     if (!requested.ok) return refuse(409, requested.code ?? "invalid_amount", requested.message ?? "Invalid payment amount.");
     const amount = requested.amount;
 
-    const { data: paid, error: paidError } = await admin
-      .from("zoho_payment_attempts").select("id").eq("order_id", order.id).eq("status", "succeeded").limit(1);
-    if (paidError) throw paidError;
-    if (paid?.length) return refuse(409, "already_paid", "A test payment for this order was already received.");
-
-    const answer = (a: { id: string; payments_session_id: string; reference_number: string }) => json({
+    const answer = (a: { id: string; payments_session_id: string | null; reference_number: string }) => json({
       ok: true,
       attempt_id: a.id,
       order_id: order.id,
@@ -80,47 +102,42 @@ Deno.serve(async (req) => {
       api_key: cfg.apiKey,
       is_test_mode: true,
     });
+    const tooMuch = () => refuse(409, "amount_too_large", "The payment amount cannot be more than the outstanding balance.", { server_amount: outstanding });
 
-    // One open payment per order. An attempt whose time is over, or that
-    // never got a session, makes room for a new one.
-    const now = Date.now();
-    const closeStale = { status: "expired", failure_reason: "The payment window closed before a payment was made." };
-    const { error: staleError } = await admin.from("zoho_payment_attempts").update(closeStale)
-      .eq("order_id", order.id).in("status", ["created", "pending"])
-      .lte("session_expires_at", new Date(now).toISOString());
-    if (staleError) throw staleError;
-    const { error: orphanError } = await admin.from("zoho_payment_attempts").update(closeStale)
-      .eq("order_id", order.id).eq("status", "created").is("payments_session_id", null)
-      .lt("created_at", new Date(now - 120_000).toISOString());
-    if (orphanError) throw orphanError;
-
-    const openAttempt = async () => {
-      const { data, error } = await admin
-        .from("zoho_payment_attempts").select("id, payments_session_id, reference_number, amount, session_expires_at")
-        .eq("order_id", order.id).in("status", ["created", "pending"])
-        .order("created_at", { ascending: false }).limit(1).maybeSingle();
-      if (error) throw error;
-      return data;
-    };
-    // A second tap on Pay Now continues the open session; it is never doubled.
-    const continueOpen = (open: Awaited<ReturnType<typeof openAttempt>>) => {
-      const usable = open?.payments_session_id && open.session_expires_at
-        && new Date(open.session_expires_at).getTime() > now + 120_000 && sameMoney(Number(open.amount), amount);
-      return usable ? answer(open) : refuse(409, "payment_in_progress", IN_PROGRESS);
-    };
-    const open = await openAttempt();
-    if (open) return continueOpen(open);
+    // A payment window for the same amount that can still be used is
+    // continued, never doubled: a second tap, a second tab, or Pay Now again
+    // after closing the window.
+    const usable = attempts.find((a) => attemptHold(a, new Date(now)) === "held"
+      && ["created", "pending", "cancelled"].includes(a.status) && a.payments_session_id && a.session_expires_at
+      && new Date(a.session_expires_at).getTime() > now + 120_000 && sameMoney(Number(a.amount), amount));
+    if (usable) {
+      if (usable.status === "cancelled") {
+        const { error: reopenError } = await admin.from("zoho_payment_attempts")
+          .update({ status: "pending", failure_reason: null }).eq("id", usable.id).eq("status", "cancelled");
+        if (reopenError) {
+          if (reopenError.code === "23505") return refuse(409, "payment_in_progress", IN_PROGRESS);
+          if (balanceExceeded(reopenError)) return tooMuch();
+          throw reopenError;
+        }
+      }
+      return answer(usable);
+    }
+    // Another amount while a payment is open or on its way: both could be paid.
+    if (settled.inFlight || amount > balance.available + 0.005) {
+      return refuse(409, "payment_in_progress", balance.held > 0 ? HELD : IN_PROGRESS);
+    }
 
     const reference = `QAT-${crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`;
     const { data: attempt, error: insertError } = await admin
       .from("zoho_payment_attempts").insert({
         retailer_id: retailer.id, order_id: order.id, reference_number: reference, status: "created",
         amount, currency: "INR", cart_hash: `order:${order.id}`, cart_snapshot: [],
-        totals: { order_total: Number(order.total_amount) || 0, collected: Number(order.amount_collected) || 0, outstanding, total: amount },
+        totals: { order_total: Number(order.total_amount) || 0, collected: Number(order.amount_collected) || 0, paid_before: balance.paid, outstanding, total: amount },
       }).select("id").single();
     if (insertError) {
-      // Two taps at the same moment: the database lets only one through.
-      if (insertError.code === "23505") return continueOpen(await openAttempt());
+      // Two requests at the same moment: the database lets only one through.
+      if (insertError.code === "23505") return refuse(409, "payment_in_progress", IN_PROGRESS);
+      if (balanceExceeded(insertError)) return tooMuch();
       throw insertError;
     }
 
@@ -146,6 +163,9 @@ Deno.serve(async (req) => {
 
     return answer({ id: attempt.id, payments_session_id: sessionId, reference_number: reference });
   } catch (error) {
+    if (error instanceof ZohoCheckFailed) {
+      return refuse(502, "zoho_unreachable", "We could not check the earlier payments for this order. Please try again in a moment.");
+    }
     console.error("[zoho-payment-order-session]", error instanceof Error ? error.message : error);
     return refuse(500, "failed", "The payment could not be started. Please try again in a moment.");
   }

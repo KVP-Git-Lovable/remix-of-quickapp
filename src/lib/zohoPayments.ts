@@ -20,7 +20,7 @@ export interface OnlinePayment {
   created_at: string;
 }
 
-/** A payment started from an order in My Orders: a success if there is one, otherwise the newest attempt. */
+/** The newest payment attempt for an order, with what Zoho confirmed for the order so far. */
 export interface OrderPayment {
   order_id: string;
   id: string;
@@ -31,6 +31,10 @@ export interface OrderPayment {
   payment_method: string | null;
   reason: string | null;
   created_at: string;
+  /** All test payments Zoho confirmed for this order. */
+  paid_total?: string;
+  /** The order's pending amount less those payments, as the server counts it. */
+  remaining?: string;
 }
 
 export interface PaymentAccess { enabled: boolean; payments: OnlinePayment[]; order_payments?: OrderPayment[] }
@@ -55,21 +59,31 @@ export interface PaymentResult {
   currency: string;
   payment_method: string | null;
   reason: string | null;
+  /** Everything Zoho confirmed for the same cart or order, this payment included. */
+  paid_total?: string;
 }
 
 export interface Who { retailerId: string; phone: string }
 
-/** Only a server-verified checkout for this unchanged cart and the chosen full/partial amount can unlock Place Order. */
+/**
+ * Only server-verified payments for this unchanged cart that cover the chosen
+ * full/partial amount can unlock Place Order. Several part payments for the
+ * same cart count together (the server's paid_total).
+ */
 export function paymentAllowsOrder(result: PaymentResult | null, paidCart: string | null, currentCart: string, total: number): boolean {
-  return result?.status === 'succeeded' && paidCart === currentCart &&
-    Number.isFinite(total) && Math.abs(Number(result.amount) - total) < 0.011;
+  if (result?.status !== 'succeeded' || paidCart !== currentCart || !Number.isFinite(total)) return false;
+  const paid = Number(result.paid_total ?? result.amount);
+  return Number.isFinite(paid) && paid > total - 0.011;
 }
 
 export class PaymentRefusal extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  /** What the server sent with the refusal, such as the payment that already covers a cart. */
+  details: Record<string, unknown>;
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
     super(message);
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -87,7 +101,7 @@ async function call<T>(name: string, body: Record<string, unknown>): Promise<T> 
   }
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.ok) {
-    throw new PaymentRefusal(data?.code || 'failed', data?.message || 'Something went wrong. Please try again.');
+    throw new PaymentRefusal(data?.code || 'failed', data?.message || 'Something went wrong. Please try again.', data ?? {});
   }
   return data as T;
 }
@@ -120,21 +134,39 @@ export const orderOutstanding = (order: PayableOrder): number =>
   Math.round(Math.max(0, (Number(order.total_amount) || 0) - (Number(order.amount_collected) || 0)) * 100) / 100;
 
 /**
- * Pay Now is offered on an order that still has an amount pending, is not
- * cancelled and has no test payment received yet. The server checks the same
- * again (orderOutstanding in supabase/functions/_shared/zoho-payments/rules.ts).
+ * What can still be paid online for an order: its pending amount less the test
+ * payments Zoho confirmed for it. Never below zero. The server works out the
+ * same before every payment (paymentBalance in
+ * supabase/functions/_shared/zoho-payments/rules.ts) and refuses anything above it.
  */
-export function orderPayNowOffered(order: PayableOrder, payment?: Pick<OrderPayment, 'status'> | null): boolean {
+export function orderRemaining(order: PayableOrder, payment?: Pick<OrderPayment, 'paid_total'> | null): number {
+  const paid = Number(payment?.paid_total ?? 0) || 0;
+  return Math.round(Math.max(0, orderOutstanding(order) - paid) * 100) / 100;
+}
+
+/**
+ * Pay Now is offered on an order that is not cancelled or paid and still has
+ * something to pay after the test payments already received for it.
+ */
+export function orderPayNowOffered(order: PayableOrder, payment?: Pick<OrderPayment, 'paid_total'> | null): boolean {
   if ((order.status ?? '').toLowerCase() === 'cancelled') return false;
   if ((order.payment_status ?? '').toLowerCase() === 'paid') return false;
-  if (payment?.status === 'succeeded') return false;
-  return orderOutstanding(order) > 0;
+  return orderRemaining(order, payment) > 0;
 }
 
 export const checkPayment = (who: Who, attemptId: string, clientOutcome?: 'closed' | 'failed') =>
   call<PaymentResult>('zoho-payment-verify', {
     retailer_id: who.retailerId, phone: who.phone, attempt_id: attemptId,
     ...(clientOutcome ? { client_outcome: clientOutcome } : {}),
+  });
+
+/**
+ * After Place Order: attaches the cart's verified payments to the order the
+ * cart became, so My Orders counts them against that order's balance.
+ */
+export const linkPaymentToOrder = (who: Who, attemptId: string, orderId: string) =>
+  call<PaymentResult & { linked?: number }>('zoho-payment-verify', {
+    retailer_id: who.retailerId, phone: who.phone, attempt_id: attemptId, link_order_id: orderId,
   });
 
 /** Zoho's checkout accepts these as the tab to open first; anything else shows all. */

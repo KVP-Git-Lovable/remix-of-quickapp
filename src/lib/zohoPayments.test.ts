@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, orderOutstanding, orderPayNowOffered, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
+  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, orderOutstanding, orderPayNowOffered, orderRemaining, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
 } from './zohoPayments';
 
 describe('pay first for every retailer', () => {
@@ -18,6 +18,11 @@ describe('pay first for every retailer', () => {
     expect(paymentAllowsOrder({ ...paid, amount: '40.00' }, 'cart', 'cart', 40)).toBe(true);
     expect(paymentAllowsOrder({ ...paid, amount: '40.00' }, 'cart', 'cart', 100)).toBe(false);
   });
+  it('counts several part payments for the same cart together, as the server totals them', () => {
+    const second = { ...paid, amount: '60.00', paid_total: '100.00' };
+    expect(paymentAllowsOrder(second, 'cart', 'cart', 100)).toBe(true);
+    expect(paymentAllowsOrder({ ...paid, amount: '40.00', paid_total: '40.00' }, 'cart', 'cart', 100)).toBe(false);
+  });
 });
 
 describe('Pay Now on an order in My Orders', () => {
@@ -34,11 +39,18 @@ describe('Pay Now on an order in My Orders', () => {
   it('is not offered for a cancelled order', () => {
     expect(orderPayNowOffered({ ...order, status: 'cancelled' })).toBe(false);
   });
-  it('is not offered again once a test payment was received, but is after a failed or closed one', () => {
-    expect(orderPayNowOffered(order, { status: 'succeeded' })).toBe(false);
-    for (const status of ['pending', 'failed', 'cancelled', 'expired'] as const) {
-      expect(orderPayNowOffered(order, { status })).toBe(true);
-    }
+  it('after a part payment is offered only for what is left, and not at all once the order is covered', () => {
+    const big = { ...order, total_amount: 3000 };
+    expect(orderRemaining(big, { paid_total: '2000.00' })).toBe(1000);
+    expect(orderPayNowOffered(big, { paid_total: '2000.00' })).toBe(true);
+    expect(orderRemaining(big, { paid_total: '3000.00' })).toBe(0);
+    expect(orderPayNowOffered(big, { paid_total: '3000.00' })).toBe(false);
+    expect(orderRemaining(big, { paid_total: '3500.00' })).toBe(0);
+  });
+  it('is still offered for the full pending amount after a failed or closed attempt', () => {
+    expect(orderRemaining(order, { paid_total: '0.00' })).toBe(380);
+    expect(orderPayNowOffered(order, { paid_total: '0.00' })).toBe(true);
+    expect(orderPayNowOffered(order, null)).toBe(true);
   });
 });
 

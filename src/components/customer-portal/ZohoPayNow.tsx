@@ -92,7 +92,17 @@ export function PayNowButton({ retailer, total, amount = total, method, disabled
     } catch (err) {
       const refusal = err instanceof PaymentRefusal ? err : null;
       if (refusal?.code === 'price_changed') onPriceChanged?.();
-      toast.error(refusal?.message || 'The payment could not be started. Please try again.');
+      // The cart already has payments: the server's check of the last one
+      // tells Place Order how much was received, nothing is paid twice.
+      const earlier = typeof refusal?.details.attempt_id === 'string' ? refusal.details.attempt_id : null;
+      if (earlier) {
+        try {
+          const result = await checkPayment(who, earlier);
+          if (result.status === 'succeeded') onVerified?.(result);
+        } catch { /* the refusal below is what the retailer needs to read */ }
+      }
+      if (refusal?.code === 'already_paid') toast(refusal.message);
+      else toast.error(refusal?.message || 'The payment could not be started. Please try again.');
     } finally {
       setBusy(false);
       queryClient.invalidateQueries({ queryKey: accessKey(retailer.id) });

@@ -165,3 +165,71 @@ export function orderOutstanding(o: OrderForPayment): { payable: boolean; amount
   if ((o.currency_code ?? "INR").toUpperCase() !== "INR") return { payable: false, amount, code: "currency_not_supported" };
   return { payable: true, amount, code: null };
 }
+
+/** An attempt as far as an order's or a cart's balance is concerned. */
+export interface BalanceAttempt {
+  status: AttemptStatus | string;
+  amount: number | string;
+  payments_session_id?: string | null;
+  session_expires_at?: string | null;
+  verified_at?: string | null;
+}
+
+/** How long after its end a payment window still holds its amount, for a payment that was on its way. */
+export const HOLD_AFTER_SESSION_MS = 300_000;
+
+/**
+ * What an attempt takes from the balance: "paid" only when Zoho confirmed it;
+ * "held" while it is open, or closed here while Zoho's payment window can
+ * still be paid (another tab may have it open); nothing once it failed, was
+ * cancelled or expired and its window is over. Same rule as the database
+ * trigger zoho_payment_guard_balance.
+ */
+export function attemptHold(a: BalanceAttempt, now: Date): "paid" | "held" | null {
+  if (a.status === "succeeded") return "paid";
+  if (a.status === "created" || a.status === "pending") return "held";
+  if (a.payments_session_id && a.session_expires_at
+    && new Date(a.session_expires_at).getTime() > now.getTime() - HOLD_AFTER_SESSION_MS) return "held";
+  return null;
+}
+
+export interface PaymentBalance {
+  /** Confirmed by Zoho. */
+  paid: number;
+  /** Not paid, but a payment window for it can still be used. */
+  held: number;
+  /** Owed less paid: what the retailer still has to pay. */
+  remaining: number;
+  /** What a NEW payment may be at most: remaining less what is held. */
+  available: number;
+}
+
+/** Outstanding balance = what is owed − successful payments; unsuccessful attempts never count as paid. */
+export function paymentBalance(owed: number, attempts: BalanceAttempt[], now: Date): PaymentBalance {
+  let paid = 0, held = 0;
+  for (const a of attempts) {
+    const hold = attemptHold(a, now);
+    if (hold === "paid") paid += Number(a.amount) || 0;
+    else if (hold === "held") held += Number(a.amount) || 0;
+  }
+  paid = roundMoney(paid); held = roundMoney(held);
+  const remaining = roundMoney(Math.max(0, roundMoney(owed) - paid));
+  return { paid, held, remaining, available: roundMoney(Math.max(0, remaining - held)) };
+}
+
+/**
+ * An attempt that ended without a success and was not checked with Zoho after
+ * its payment window closed: a payment that was on its way may still have
+ * arrived, so Zoho is asked once more before the amount is given free.
+ */
+export function needsFinalCheck(a: BalanceAttempt, now: Date): boolean {
+  if (a.status === "succeeded" || !a.payments_session_id || !a.session_expires_at) return false;
+  const ended = new Date(a.session_expires_at).getTime();
+  if (ended > now.getTime() || ended < now.getTime() - 86_400_000) return false;
+  return !a.verified_at || new Date(a.verified_at).getTime() < ended;
+}
+
+/** A try Zoho has neither confirmed nor refused yet. */
+export function tryInFlight(status: string | null | undefined): boolean {
+  return !!status && !["succeeded", "failed", "canceled", "cancelled", "blocked"].includes(status);
+}

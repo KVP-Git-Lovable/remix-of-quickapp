@@ -16,7 +16,7 @@ import { inCatalogue } from '@/lib/orderCatalogue';
 import { formatCurrency } from '@/lib/money';
 import { getLocalTodayDate } from '@/utils/dateUtils';
 import { resolveProduct } from '@/utils/resolveProduct';
-import { checkPayment, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
+import { checkPayment, linkPaymentToOrder, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
 import { usePortalPaymentSelection } from '@/hooks/usePortalPaymentSelection';
 import { payableAmount, paymentSelectionError, requiresOnlinePayment } from '@/lib/portalPaymentSelection';
 
@@ -435,6 +435,20 @@ const CustomerCart = () => {
         // Roll back the header so we never leave an order without items.
         await customerPortalSupabase.from('orders').delete().eq('id', order!.id);
         throw itemsError;
+      }
+
+      // The cart's test payments now belong to this order, so My Orders can
+      // never take more for it than is left. The order is placed either way.
+      if (requiresOnlinePayment(paymentSelection) && paidCheckout) {
+        const who = { retailerId: retailer.id, phone: retailer.phone };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await linkPaymentToOrder(who, paidCheckout.result.attempt_id, order!.id);
+            break;
+          } catch (linkError) {
+            console.error('Could not attach the test payment to the order:', linkError);
+          }
+        }
       }
 
 

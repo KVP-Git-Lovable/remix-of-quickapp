@@ -4,7 +4,7 @@
 // of the retailer whose id and phone number were confirmed. Payments started
 // from My Orders are listed apart, by order, and are not in the cart's list.
 import { z } from "npm:zod@3.23.8";
-import { shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
+import { orderOutstanding, paymentBalance, shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
 import {
   corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
 } from "../_shared/zoho-payments/server.ts";
@@ -33,18 +33,25 @@ Deno.serve(async (req) => {
       .eq("retailer_id", retailer.id).is("order_id", null).order("created_at", { ascending: false }).limit(20);
     if (error) throw error;
 
-    // Payments started from My Orders, one per order: a success if there is
-    // one, otherwise the newest attempt.
+    // Payments for orders, one entry per order: the newest attempt, with
+    // what Zoho confirmed for the order so far and what is still to pay.
     const { data: forOrders, error: orderError } = await admin
       .from("zoho_payment_attempts")
-      .select("id, order_id, reference_number, status, amount, currency, payment_method, session_expires_at, failure_reason, created_at")
-      .eq("retailer_id", retailer.id).not("order_id", "is", null).order("created_at", { ascending: false }).limit(500);
+      .select("id, order_id, reference_number, status, amount, currency, payment_method, payments_session_id, session_expires_at, failure_reason, created_at")
+      .eq("retailer_id", retailer.id).not("order_id", "is", null).order("created_at", { ascending: false }).limit(1000);
     if (orderError) throw orderError;
     // deno-lint-ignore no-explicit-any
-    const perOrder = new Map<string, any>();
-    for (const a of forOrders ?? []) {
-      const kept = perOrder.get(a.order_id);
-      if (!kept || (a.status === "succeeded" && kept.status !== "succeeded")) perOrder.set(a.order_id, a);
+    const perOrder = new Map<string, any[]>();
+    for (const a of forOrders ?? []) perOrder.set(a.order_id, [...(perOrder.get(a.order_id) ?? []), a]);
+    const orderIds = [...perOrder.keys()];
+    // deno-lint-ignore no-explicit-any
+    const orders = new Map<string, any>();
+    for (let i = 0; i < orderIds.length; i += 200) {
+      const { data: found, error: ordersError } = await admin
+        .from("orders").select("id, status, payment_status, total_amount, amount_collected, currency_code")
+        .eq("retailer_id", retailer.id).in("id", orderIds.slice(i, i + 200));
+      if (ordersError) throw ordersError;
+      for (const o of found ?? []) orders.set(o.id, o);
     }
 
     const now = new Date();
@@ -59,12 +66,17 @@ Deno.serve(async (req) => {
         payment_method: a.payment_method, payment_id: a.payment_id,
         reason: a.failure_reason, created_at: a.created_at,
       })),
-      order_payments: [...perOrder.values()].map((a) => ({
-        order_id: a.order_id, id: a.id, reference_number: a.reference_number,
-        status: shownStatus(a.status as AttemptStatus, a.session_expires_at, now),
-        amount: Number(a.amount).toFixed(2), currency: a.currency,
-        payment_method: a.payment_method, reason: a.failure_reason, created_at: a.created_at,
-      })),
+      order_payments: [...perOrder.entries()].filter(([id]) => orders.has(id)).map(([id, list]) => {
+        const a = list[0];
+        const balance = paymentBalance(orderOutstanding(orders.get(id)).amount, list, now);
+        return {
+          order_id: id, id: a.id, reference_number: a.reference_number,
+          status: shownStatus(a.status as AttemptStatus, a.session_expires_at, now),
+          amount: Number(a.amount).toFixed(2), currency: a.currency,
+          payment_method: a.payment_method, reason: a.failure_reason, created_at: a.created_at,
+          paid_total: balance.paid.toFixed(2), remaining: balance.remaining.toFixed(2),
+        };
+      }),
     });
   } catch (error) {
     console.error("[zoho-payment-history]", error instanceof Error ? error.message : error);

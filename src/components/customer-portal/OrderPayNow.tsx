@@ -18,7 +18,7 @@ interface Retailer { id: string; name: string; phone: string }
 interface OrderPayNowProps {
   retailer: Retailer;
   orderId: string;
-  /** What the card shows as pending; the server charges only when the order says the same. */
+  /** What is still to pay: the order's pending amount less the test payments received; the server charges only when it counts the same. */
   amount: number;
   /** The full outstanding or a validated partial amount. Defaults to the full outstanding. */
   paymentAmount?: number;
@@ -57,7 +57,10 @@ export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = a
       }
       const paid = formatCurrency(Number(result.amount), result.currency);
       if (result.status === 'succeeded') {
-        toast.success(`Test payment of ${paid} received for this order. The order itself is unchanged.`);
+        const left = Math.round((amount - Number(result.amount)) * 100) / 100;
+        toast.success(left > 0.005
+          ? `Test payment of ${paid} received. ${formatCurrency(left, result.currency)} is still to pay for this order.`
+          : `Test payment of ${paid} received. This order is now paid in full by test payments.`);
       } else if (result.status === 'cancelled') {
         toast('Payment cancelled. Nothing was paid.');
       } else if (result.status === 'pending' && outcome !== 'done') {
@@ -69,7 +72,7 @@ export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = a
       }
     } catch (err) {
       const refusal = err instanceof PaymentRefusal ? err : null;
-      if (refusal?.code === 'amount_changed' || refusal?.code === 'nothing_to_pay' || refusal?.code === 'order_cancelled') {
+      if (['amount_changed', 'amount_too_large', 'already_paid', 'nothing_to_pay', 'order_cancelled'].includes(refusal?.code ?? '')) {
         queryClient.invalidateQueries({ queryKey: ['customer-orders', retailer.id] });
       }
       toast.error(refusal?.message || 'The payment could not be started. Please try again.');
@@ -152,8 +155,22 @@ const NOTE_TEXT: Record<OnlinePaymentStatus, string> = {
   succeeded: 'received',
 };
 
-/** The result of the test payment made for an order, shown on its card. */
+/** The test payments made for an order, shown on its card: what was received and what is left, or the last attempt. */
 export function OrderPaymentNote({ payment, className }: { payment: OrderPayment; className?: string }) {
+  const paid = Number(payment.paid_total ?? (payment.status === 'succeeded' ? payment.amount : 0)) || 0;
+  if (paid > 0) {
+    const remaining = Number(payment.remaining ?? 0) || 0;
+    return (
+      <p className={cn('flex items-center gap-1 text-[11px] font-medium', NOTE_TONE.succeeded, className)}>
+        <FlaskConical size={11} className="shrink-0" aria-hidden />
+        <span className="truncate">
+          {remaining > 0
+            ? `Test payments received · ${formatCurrency(paid, payment.currency)} · ${formatCurrency(remaining, payment.currency)} still to pay`
+            : `Paid in full by test payments · ${formatCurrency(paid, payment.currency)}`}
+        </span>
+      </p>
+    );
+  }
   return (
     <p className={cn('flex items-center gap-1 text-[11px] font-medium', NOTE_TONE[payment.status], className)}>
       <FlaskConical size={11} className="shrink-0" aria-hidden />

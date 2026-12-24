@@ -3,7 +3,10 @@
 // these functions at live payments. Going live is a separate, approved change.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
-import { samePhone } from "./rules.ts";
+import {
+  decideStatus, isSandboxAnswer, needsFinalCheck, samePhone, sessionClosed, tryInFlight,
+  type AttemptStatus,
+} from "./rules.ts";
 
 export { corsHeaders };
 export const ZOHO_SANDBOX_API = "https://paymentssandbox.zoho.in/api/v1";
@@ -111,3 +114,129 @@ export async function findRetailer(admin: any, retailerId: string, phone: string
 export async function readBody(req: Request): Promise<unknown> {
   try { return await req.json(); } catch { return null; }
 }
+
+export const ATTEMPT_COLUMNS =
+  "id, retailer_id, order_id, cart_hash, totals, status, amount, currency, reference_number, payments_session_id, session_expires_at, payment_id, payment_method, failure_reason, verified_at, created_at";
+
+export interface AttemptRow {
+  id: string; retailer_id: string; order_id: string | null; cart_hash: string;
+  // deno-lint-ignore no-explicit-any
+  totals: any;
+  status: string; amount: number | string; currency: string; reference_number: string;
+  payments_session_id: string | null; session_expires_at: string | null;
+  payment_id: string | null; payment_method: string | null; failure_reason: string | null;
+  verified_at: string | null; created_at: string;
+}
+
+/** Zoho could not be asked, or its answer cannot be used. */
+export class ZohoCheckFailed extends Error {
+  code: "zoho_unreachable" | "not_sandbox";
+  constructor(code: "zoho_unreachable" | "not_sandbox") { super(code); this.code = code; }
+}
+
+/**
+ * Asks Zoho what happened in an attempt's payment session and stores the
+ * answer. Zoho's own record decides; the browser's report is only a hint.
+ * Never overwrites a success. `inFlight` tells that Zoho has a try it has
+ * neither confirmed nor refused yet.
+ */
+export async function settleAttempt(
+  // deno-lint-ignore no-explicit-any
+  admin: any, cfg: ZohoConfig, attempt: AttemptRow, clientOutcome: "closed" | "failed" | null = null,
+): Promise<{ row: AttemptRow; inFlight: boolean }> {
+  if (attempt.status === "succeeded" || !attempt.payments_session_id) return { row: attempt, inFlight: false };
+
+  const sessionCall = await zohoCall(cfg, "GET", `/paymentsessions/${encodeURIComponent(attempt.payments_session_id)}`);
+  if (sessionCall.status >= 300 || !sessionCall.data?.payments_session) {
+    console.error("[zoho-payments] session not readable", sessionCall.status, sessionCall.data?.message ?? "");
+    throw new ZohoCheckFailed("zoho_unreachable");
+  }
+  // deno-lint-ignore no-explicit-any
+  const tries: any[] = sessionCall.data.payments_session.payments ?? [];
+  const chosen = tries.find((p) => p.status === "succeeded") ?? tries[tries.length - 1] ?? null;
+
+  // deno-lint-ignore no-explicit-any
+  let payment: any = null;
+  if (chosen?.payment_id) {
+    const paymentCall = await zohoCall(cfg, "GET", `/payments/${encodeURIComponent(String(chosen.payment_id))}`);
+    if (paymentCall.status >= 300 || !paymentCall.data?.payment) throw new ZohoCheckFailed("zoho_unreachable");
+    payment = paymentCall.data.payment;
+  }
+  if (!isSandboxAnswer(sessionCall.data, sessionCall.data.payments_session, payment)) {
+    console.error("[zoho-payments] refused an answer marked live for attempt", attempt.id);
+    throw new ZohoCheckFailed("not_sandbox");
+  }
+
+  const decision = decideStatus(attempt.status as AttemptStatus, {
+    paymentStatus: payment?.status ?? null,
+    sessionMatches: payment ? String(payment.payments_session_id) === attempt.payments_session_id : undefined,
+    amountMatches: payment
+      ? Number(payment.amount) === Number(attempt.amount) && String(payment.currency ?? "INR").toUpperCase() === attempt.currency
+      : undefined,
+    // Zoho's record of the session decides whether it can still be paid.
+    sessionExpired: sessionClosed(sessionCall.data.payments_session.status, tries.length, attempt.session_expires_at, new Date()),
+    hasTries: tries.length > 0,
+    clientOutcome,
+  });
+  const inFlight = tries.some((p) => tryInFlight(p.status)) || tryInFlight(payment?.status);
+
+  // Never overwrites a success a webhook recorded in the meantime. The
+  // database may refuse to count a success above the balance (it is then
+  // stored as not counted); the stored row is what is returned.
+  const { data: saved, error: saveError } = await admin
+    .from("zoho_payment_attempts").update({
+      status: decision.status,
+      failure_reason: decision.reason,
+      zoho_status: payment?.status ?? sessionCall.data.payments_session.status ?? null,
+      payment_id: payment ? String(payment.payment_id) : attempt.payment_id,
+      payment_method: payment?.payment_method?.type ?? attempt.payment_method,
+      verified_at: new Date().toISOString(),
+      verified_via: "api",
+    }).eq("id", attempt.id).neq("status", "succeeded").select(ATTEMPT_COLUMNS).maybeSingle();
+  if (saveError) throw saveError;
+  if (saved) return { row: saved as AttemptRow, inFlight };
+  const { data: latest } = await admin.from("zoho_payment_attempts").select(ATTEMPT_COLUMNS).eq("id", attempt.id).single();
+  return { row: (latest ?? attempt) as AttemptRow, inFlight };
+}
+
+/**
+ * Before a balance is trusted: every attempt whose payment window closed
+ * without a final answer from Zoho is checked with Zoho once more, so that a
+ * payment that arrived late is counted before a new one is opened.
+ */
+export async function settleClosedAttempts(
+  // deno-lint-ignore no-explicit-any
+  admin: any, cfg: ZohoConfig, attempts: AttemptRow[], now: Date,
+): Promise<{ attempts: AttemptRow[]; inFlight: boolean }> {
+  let inFlight = false;
+  let asked = 0;
+  const out: AttemptRow[] = [];
+  for (const a of attempts) {
+    if (!needsFinalCheck(a, now)) { out.push(a); continue; }
+    // Too many to ask in one request: treated as still on their way.
+    if (asked >= 6) { inFlight = true; out.push(a); continue; }
+    asked++;
+    const settled = await settleAttempt(admin, cfg, a);
+    inFlight = inFlight || settled.inFlight;
+    out.push(settled.row);
+  }
+  return { attempts: out, inFlight };
+}
+
+/** The attempts that share a balance with this one: its order's, or its cart's. */
+// deno-lint-ignore no-explicit-any
+export async function balanceGroup(admin: any, a: Pick<AttemptRow, "retailer_id" | "order_id" | "cart_hash" | "totals">): Promise<AttemptRow[]> {
+  let q = admin.from("zoho_payment_attempts").select(ATTEMPT_COLUMNS).eq("retailer_id", a.retailer_id);
+  if (a.order_id) q = q.eq("order_id", a.order_id);
+  else {
+    q = q.is("order_id", null).eq("cart_hash", a.cart_hash);
+    if (a.totals?.cart_since) q = q.gte("created_at", a.totals.cart_since);
+  }
+  const { data, error } = await q.order("created_at", { ascending: false }).limit(500);
+  if (error) throw error;
+  return (data ?? []) as AttemptRow[];
+}
+
+/** The database's refusal of an attempt above the balance (trigger zoho_payment_guard_balance). */
+// deno-lint-ignore no-explicit-any
+export const balanceExceeded = (error: any): boolean => String(error?.message ?? "").includes("ZOHO_BALANCE_EXCEEDED");

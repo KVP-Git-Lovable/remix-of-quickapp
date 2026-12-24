@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { decideStatus, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
+import { attemptHold, decideStatus, needsFinalCheck, paymentBalance, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
 
 Deno.test("a webhook is accepted only with the signature of '<t>.<body>'", async () => {
   const key = "test-signing-key";
@@ -84,4 +84,92 @@ Deno.test("an order can be paid for exactly what is still owed, unless it is can
   assertEquals(orderOutstanding({ ...order, amount_collected: 380 }).payable, false);
   assertEquals(orderOutstanding({ ...order, amount_collected: 500 }).payable, false);
   assertEquals(orderOutstanding({ ...order, currency_code: "USD" }).code, "currency_not_supported");
+});
+
+// ---- Outstanding balance: order total − successful payments --------------------------------
+const NOW = new Date("2026-12-24T10:00:00Z");
+const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000).toISOString();
+const paidAttempt = (amount: number) => ({ status: "succeeded", amount, payments_session_id: "s", session_expires_at: at(-60) });
+
+/** What the session functions do with a request: the balance, then the amount rule. */
+const request = (orderTotal: number, attempts: Parameters<typeof paymentBalance>[1], amount?: number) => {
+  const balance = paymentBalance(orderTotal, attempts, NOW);
+  if (!(balance.remaining > 0)) return "already_paid";
+  const decision = resolvePaymentAmount(balance.remaining, amount);
+  if (!decision.ok) return decision.code;
+  return decision.amount > balance.available + 0.005 ? "payment_in_progress" : `accept ${decision.amount}`;
+};
+
+Deno.test("3,000 order: 2,000 accepted, then 2,000 refused, 1,000 accepted, then paid in full", () => {
+  assertEquals(request(3000, [], 2000), "accept 2000");
+  const afterFirst = [paidAttempt(2000)];
+  assertEquals(paymentBalance(3000, afterFirst, NOW).remaining, 1000);
+  assertEquals(request(3000, afterFirst, 2000), "amount_too_large");
+  assertEquals(request(3000, afterFirst, 1000.01), "amount_too_large");
+  assertEquals(request(3000, afterFirst, 1000), "accept 1000");
+  // Full Payment after a part payment is the rest, never the order total again.
+  assertEquals(request(3000, afterFirst), "accept 1000");
+  const afterSecond = [paidAttempt(2000), paidAttempt(1000)];
+  assertEquals(paymentBalance(3000, afterSecond, NOW), { paid: 3000, held: 0, remaining: 0, available: 0 });
+  assertEquals(request(3000, afterSecond, 1), "already_paid");
+  assertEquals(request(3000, afterSecond), "already_paid");
+});
+
+Deno.test("several part payments in a row can never add up to more than the order", () => {
+  const attempts: ReturnType<typeof paidAttempt>[] = [];
+  for (const amount of [700, 700, 700, 700, 700]) {
+    const answer = request(3000, attempts, amount);
+    if (answer === `accept ${amount}`) attempts.push(paidAttempt(amount));
+  }
+  assertEquals(attempts.length, 4);
+  assertEquals(paymentBalance(3000, attempts, NOW).remaining, 200);
+  assertEquals(request(3000, attempts, 200), "accept 200");
+  // Paise do not drift: 3 x 0.1 is exactly 0.3.
+  assertEquals(paymentBalance(0.3, [paidAttempt(0.1), paidAttempt(0.1), paidAttempt(0.1)], NOW).remaining, 0);
+});
+
+Deno.test("failed, cancelled and expired attempts never count as paid", () => {
+  const over = { payments_session_id: "s", session_expires_at: at(-30) };
+  const attempts = [
+    { status: "failed", amount: 2000, ...over },
+    { status: "cancelled", amount: 2000, ...over },
+    { status: "expired", amount: 2000, ...over },
+    { status: "created", amount: 2000, payments_session_id: null, session_expires_at: null },
+  ];
+  assertEquals(paymentBalance(3000, attempts.slice(0, 3), NOW), { paid: 0, held: 0, remaining: 3000, available: 3000 });
+  assertEquals(request(3000, attempts.slice(0, 3), 3000), "accept 3000");
+  // An attempt that is still open is not paid either, but holds its amount.
+  assertEquals(paymentBalance(3000, attempts, NOW), { paid: 0, held: 2000, remaining: 3000, available: 1000 });
+});
+
+Deno.test("an open payment, or a closed one whose window can still be paid, holds its amount", () => {
+  const open = { status: "pending", amount: 2000, payments_session_id: "s", session_expires_at: at(10) };
+  assertEquals(request(3000, [open], 2000), "payment_in_progress");
+  assertEquals(request(3000, [open], 1000), "accept 1000");
+  // Closed in this tab, but another tab may still have Zoho's window open.
+  const closedHere = { ...open, status: "cancelled" };
+  assertEquals(attemptHold(closedHere, NOW), "held");
+  assertEquals(request(3000, [paidAttempt(1000), closedHere], 2000), "payment_in_progress");
+  // The window is over, and so is the time a payment on its way may take.
+  assertEquals(attemptHold({ ...closedHere, session_expires_at: at(-4) }, NOW), "held");
+  assertEquals(attemptHold({ ...closedHere, session_expires_at: at(-6) }, NOW), null);
+});
+
+Deno.test("an attempt that ended without Zoho's final word is checked once more, a settled one is not", () => {
+  const ended = { status: "expired", amount: 100, payments_session_id: "s", session_expires_at: at(-10) };
+  assertEquals(needsFinalCheck({ ...ended, verified_at: null }, NOW), true);
+  assertEquals(needsFinalCheck({ ...ended, status: "cancelled", verified_at: at(-20) }, NOW), true);
+  assertEquals(needsFinalCheck({ ...ended, verified_at: at(-5) }, NOW), false);
+  assertEquals(needsFinalCheck({ ...ended, status: "succeeded" }, NOW), false);
+  assertEquals(needsFinalCheck({ ...ended, session_expires_at: at(5) }, NOW), false);
+  assertEquals(needsFinalCheck({ ...ended, payments_session_id: null }, NOW), false);
+});
+
+Deno.test("the same success reported twice (webhook and check) stays one payment", () => {
+  const evidence = { paymentStatus: "succeeded", sessionMatches: true, amountMatches: true };
+  const first = decideStatus("pending", evidence).status;
+  const again = decideStatus(first, evidence).status;
+  assertEquals([first, again], ["succeeded", "succeeded"]);
+  // One row per attempt: its amount is counted once however often it is confirmed.
+  assertEquals(paymentBalance(3000, [{ status: again, amount: 2000 }], NOW).paid, 2000);
 });
