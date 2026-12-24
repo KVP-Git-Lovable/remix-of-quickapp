@@ -26,6 +26,12 @@ async function walkThrough() {
     const window = started.window();
     if (window.webContents.isLoading()) await new Promise((done) => window.webContents.once("did-finish-load", done));
     await wait(1500);
+    // TestSprite's account and Claude Code are asked in the background (both free): give them a moment.
+    for (let tries = 0; tries < 40; tries += 1) {
+      const known = await window.webContents.executeJavaScript("window.qac.getSnapshot().then((s) => s.tools.claude.version !== '' || s.tools.claude.problem !== '')");
+      if (known) break;
+      await wait(500);
+    }
     mkdirSync(outDir, { recursive: true });
 
     const report = { dataFolder, projectFolder, screens: [] };

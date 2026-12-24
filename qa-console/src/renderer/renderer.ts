@@ -4,6 +4,7 @@ import type { ConsoleApi, ConsoleSnapshot } from "../shared/ipc.ts";
 import { casesUi, renderCases } from "./cases.ts";
 import { button, h, keepPlace, plural, when } from "./dom.ts";
 import { addScreen, screens, type Shell } from "./screens.ts";
+import "./check.ts";
 import "./records.ts";
 import "./settings.ts";
 
@@ -63,6 +64,12 @@ function header(state: ConsoleSnapshot): HTMLElement[] {
       project.fetchedAt ? h("span", { class: "muted", text: `server copy asked ${when(project.fetchedAt)}` }) : null));
   }
   if (!project.ok) parts.push(h("div", { class: "banner bad", text: project.problem }));
+  if (state.needsCheck && openScreen !== "check") {
+    parts.push(h("div", { class: "banner info" }, h("span", { text: state.needsCheck }), button("Open the check", () => shell.open("check"), "link")));
+  }
+  if (state.check?.question && openScreen !== "check") {
+    parts.push(h("div", { class: "banner warn" }, h("span", { text: `The check is waiting for your answer: ${state.check.question.title}` }), button("Answer", () => shell.open("check"), "link")));
+  }
   if (project.fetchProblem) parts.push(h("div", { class: "banner warn", text: project.fetchProblem }));
   const notice = said ?? state.notice;
   if (notice) {

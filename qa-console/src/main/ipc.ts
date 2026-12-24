@@ -26,7 +26,7 @@ export function registerIpc(
 ): () => void {
   const handlers: Record<string, (payload: unknown) => unknown> = {
     [CHANNELS.getSnapshot]: () => controller.getSnapshot(),
-    [CHANNELS.refresh]: () => controller.refresh(true),
+    [CHANNELS.refresh]: () => controller.refresh(true, true),
     [CHANNELS.chooseFolder]: (payload) => {
       const kind = validateFolderKind(payload);
       return kind.ok ? controller.chooseFolder(kind.value) : invalid(kind.message);

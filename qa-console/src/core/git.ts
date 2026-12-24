@@ -97,6 +97,35 @@ export class Git {
     return out.split("\0").filter(Boolean);
   }
 
+  /** The lines that are new or changed in `to`, per file, against what the two branches have in common. */
+  async changedLines(from: string, to: string): Promise<{ path: string; ranges: string[] }[]> {
+    const { out } = await this.#git(["diff", "--no-color", "--unified=0", `${from}...${to}`]);
+    const files: { path: string; ranges: string[] }[] = [];
+    let current: { path: string; ranges: string[] } | null = null;
+    for (const line of out.split(/\r?\n/)) {
+      const file = /^\+\+\+ b\/(.+)$/.exec(line);
+      if (file) {
+        current = { path: file[1], ranges: [] };
+        files.push(current);
+        continue;
+      }
+      if (line.startsWith("+++ ")) { current = null; continue; }
+      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (hunk && current) {
+        const start = Number(hunk[1]);
+        const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+        if (count > 0) current.ranges.push(count === 1 ? String(start) : `${start}-${start + count - 1}`);
+      }
+    }
+    return files;
+  }
+
+  /** The names directly inside a folder of a commit (empty when the folder is not in it). */
+  async list(ref: string, folder: string): Promise<string[]> {
+    const result = await this.#git(["ls-tree", "--name-only", "-z", ref, `${folder.replace(/\/+$/, "")}/`], true);
+    return result.code === 0 ? result.out.split("\0").filter(Boolean) : [];
+  }
+
   async diffStat(from: string, to: string): Promise<string> {
     return (await this.#git(["diff", "--stat=120", `${from}...${to}`])).out.trimEnd();
   }

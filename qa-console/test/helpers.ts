@@ -9,7 +9,7 @@ export function tempDir(name = "qa-console-test-"): string {
 }
 
 export function remove(dir: string): void {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
 export function write(root: string, file: string, content: string): void {

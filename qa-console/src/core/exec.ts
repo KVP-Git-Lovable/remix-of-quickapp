@@ -18,10 +18,12 @@ export interface RunSpec {
   cwd: string;
   /** Sent to the program's standard input, then closed. */
   stdin?: string;
-  /** Added to the environment of this start only. Never recorded. */
-  env?: Record<string, string>;
+  /** Added to the environment of this start only (undefined takes a variable away). Never recorded. */
+  env?: Record<string, string | undefined>;
   onLine?: (line: string) => void;
   timeoutMs?: number;
+  /** Stops the program, and everything it started, when it fires. */
+  signal?: AbortSignal;
 }
 
 export interface RunResult {
@@ -74,8 +76,17 @@ export function commandLine(program: Program, args: readonly string[]): string {
   return parts.join(" ");
 }
 
+/** Variables a Claude Code session sets for the programs it starts; a Claude Code the console starts must not inherit them. */
+const NESTED_SESSION = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID"];
+
 function start(spec: RunSpec): ChildProcess {
-  const env = { ...process.env, ...spec.env, FORCE_COLOR: "0", NO_COLOR: "1" };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...spec.env, FORCE_COLOR: "0", NO_COLOR: "1" };
+  if (spec.program === "claude") {
+    for (const name of NESTED_SESSION) delete env[name];
+  }
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined) delete env[name];
+  }
   if (process.platform === "win32" && VIA_CMD.has(spec.program)) {
     return spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${commandLine(spec.program, spec.args)}"`], {
       cwd: spec.cwd, env, windowsVerbatimArguments: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
@@ -134,10 +145,15 @@ export function createRunner(secrets: () => readonly string[] = () => []): Runne
     const timer = spec.timeoutMs
       ? setTimeout(() => { timedOut = true; stopTree(child); }, spec.timeoutMs)
       : null;
+    let stopped = false;
+    const onAbort = () => { stopped = true; stopTree(child); };
+    if (spec.signal?.aborted) onAbort();
+    else spec.signal?.addEventListener("abort", onAbort, { once: true });
     const finish = (code: number) => {
       if (timer) clearTimeout(timer);
+      spec.signal?.removeEventListener("abort", onAbort);
       split.end();
-      resolve({ code, out: clean(out), timedOut });
+      resolve({ code: stopped ? -1 : code, out: clean(out), timedOut });
     };
     child.on("error", (error) => { out += `\n${error.message}`; finish(-1); });
     child.on("close", (code) => finish(timedOut ? -1 : code ?? -1));

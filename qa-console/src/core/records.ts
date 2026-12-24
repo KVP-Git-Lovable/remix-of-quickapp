@@ -77,6 +77,8 @@ export interface Memory {
   /** Cases TestSprite generated for a described feature: the description they came from. */
   generated: Map<string, { at: string; description: string }>;
   lastCheck: { id: string; at: string; finishedAt: string | null } | null;
+  /** The last check that ran to its end: the commit it checked, and whether it ran every case that is not ignored. */
+  lastFinished: { id: string; at: string; head: string; full: boolean } | null;
   lastFixAt: string | null;
   lastPush: { at: string; head: string; branch: string } | null;
   lastBackupAt: string | null;
@@ -90,7 +92,7 @@ function str(value: unknown): string {
 export function remember(records: readonly QaRecord[]): Memory {
   const memory: Memory = {
     ignored: new Map(), declined: new Map(), results: new Map(), fixes: new Map(), discarded: new Map(),
-    generated: new Map(), lastCheck: null, lastFixAt: null, lastPush: null, lastBackupAt: null,
+    generated: new Map(), lastCheck: null, lastFinished: null, lastFixAt: null, lastPush: null, lastBackupAt: null,
   };
   for (const record of records) {
     const data = record.data ?? {};
@@ -102,6 +104,9 @@ export function remember(records: readonly QaRecord[]): Memory {
         memory.declined.clear();
         break;
       case "check_finished":
+        memory.lastFinished = { id: record.checkId ?? "", at: record.at, head: str(data.head), full: data.full === true };
+        if (memory.lastCheck && memory.lastCheck.id === record.checkId) memory.lastCheck.finishedAt = record.at;
+        break;
       case "check_stopped":
         if (memory.lastCheck && memory.lastCheck.id === record.checkId) memory.lastCheck.finishedAt = record.at;
         break;
@@ -169,7 +174,7 @@ function cleanValue(value: unknown, secrets: readonly string[], depth = 0): unkn
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
       // A field that names a credential is never kept, whatever it holds.
-      if (/pass(word)?|secret|token|api[_-]?key|authorization|credential/i.test(key)) continue;
+      if (/passw(or)?d|passphrase|secret|token|api[_-]?key|authorization|credential/i.test(key)) continue;
       result[key] = cleanValue(item, secrets, depth + 1);
     }
     return result;

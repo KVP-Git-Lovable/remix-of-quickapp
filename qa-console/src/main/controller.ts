@@ -8,17 +8,21 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { backUp, backupDue } from "../core/backup.ts";
 import { readPlan, readReport, readRunResults, TESTS_DIR } from "../core/cases.ts";
+import { ClaudeCode, type ClaudePort, type ClaudeState } from "../core/claude.ts";
 import type { Runner } from "../core/exec.ts";
 import { Git } from "../core/git.ts";
 import { readAppMap, type AppMap } from "../core/pages.ts";
+import { ReadonlyBuild, type ReadonlyPort } from "../core/readonly.ts";
 import { RecordStore, RECORD_TYPES, type QaRecord, type RecordType } from "../core/records.ts";
 import { looksLikeProject, normalise, SettingsStore, type Settings } from "../core/settings.ts";
+import { TestSprite, type TestSpriteAccount, type TestSpritePort } from "../core/testsprite.ts";
 import { affectsApp, buildCases } from "../core/view.ts";
 import {
   EVENTS, type AnswerRequest, type CaseView, type CheckView, type ConsoleSnapshot, type DecideRequest, type ExportRequest,
   type FixView, type GateView, type ProjectView, type PushPreview, type PushRequest, type RecordView, type Result,
   type SearchRequest, type ToolsView,
 } from "../shared/ipc.ts";
+import { CheckRun } from "./check.ts";
 
 export interface ControllerPorts {
   app: { name: string; version: string; packaged: boolean };
@@ -33,13 +37,17 @@ export interface ControllerPorts {
   pickFolder(title: string, startAt: string): Promise<string | null>;
   saveFile(suggestedName: string, content: string): Promise<string | null>;
   now?: () => Date;
+  /** Stand-ins for the outside programs (tests). The real ones are made when these are left out. */
+  testsprite?: (repo: string) => TestSpritePort;
+  readonly?: (repo: string) => ReadonlyPort;
+  claude?: ClaudePort;
 }
 
 const FETCH_EVERY_MS = 5 * 60_000;
 const LOOK_EVERY_MS = 2 * 60_000;
 const BACKUP_EVERY_MS = 30 * 60_000;
 
-const NOT_READY: Result = { ok: false, message: "The project folder is not ready. Look at Settings." };
+const NOT_READY = { ok: false as const, message: "The project folder is not ready. Look at Settings." };
 
 function emptyProject(settings: Settings, problem: string): ProjectView {
   return {
@@ -75,6 +83,10 @@ export class ConsoleController {
   #reading: Promise<void> | null = null;
   #timers: ReturnType<typeof setInterval>[] = [];
   #sendTimer: ReturnType<typeof setTimeout> | null = null;
+  #outside: { repo: string; testsprite: TestSpritePort; readonly: ReadonlyPort } | null = null;
+  readonly claude: ClaudePort;
+  #check: CheckRun | null = null;
+  #settingUp = false;
 
   constructor(ports: ControllerPorts) {
     this.ports = ports;
@@ -83,6 +95,28 @@ export class ConsoleController {
     this.store = new RecordStore(join(ports.dataFolder, "records.jsonl"), () => ports.secrets);
     this.project = emptyProject(this.settings, "Not read yet.");
     this.#backup = { folder: this.settings.backupFolder, lastAt: this.store.memory().lastBackupAt, lastFile: "", problem: "" };
+    this.claude = ports.claude ?? new ClaudeCode(ports.runner, () => this.repo);
+  }
+
+  /** TestSprite and the read-only build, for the project folder as it is set now. */
+  #outsideNow(): { repo: string; testsprite: TestSpritePort; readonly: ReadonlyPort } {
+    if (!this.#outside || this.#outside.repo !== this.repo) {
+      const repo = this.repo;
+      this.#outside = {
+        repo,
+        testsprite: this.ports.testsprite?.(repo) ?? new TestSprite({ repo, runner: this.ports.runner, secrets: this.ports.secrets }),
+        readonly: this.ports.readonly?.(repo) ?? new ReadonlyBuild({ repo, runner: this.ports.runner, secrets: () => this.ports.secrets }),
+      };
+    }
+    return this.#outside;
+  }
+
+  get testsprite(): TestSpritePort {
+    return this.#outsideNow().testsprite;
+  }
+
+  get readonly(): ReadonlyPort {
+    return this.#outsideNow().readonly;
   }
 
   now(): Date {
@@ -105,6 +139,7 @@ export class ConsoleController {
   async init(): Promise<void> {
     await this.refresh(true);
     this.#runBackup(false);
+    void this.refreshTools(true);
     this.#timers.push(
       setInterval(() => { void this.refresh(Date.now() - this.#fetchedAt > FETCH_EVERY_MS); }, LOOK_EVERY_MS),
       setInterval(() => this.#runBackup(false), BACKUP_EVERY_MS),
@@ -121,6 +156,11 @@ export class ConsoleController {
   /** Called when the console closes: stops everything it started. */
   async shutDown(): Promise<void> {
     this.dispose();
+    await this.#check?.stop();
+    if (this.#outside) {
+      this.#outside.testsprite.stop();
+      await this.#outside.readonly.stop().catch(() => {});
+    }
   }
 
   // --- the picture of the state ------------------------------------------------
@@ -134,6 +174,7 @@ export class ConsoleController {
       cases: this.cases,
       planProblem: this.#planProblem,
       check: this.checkView(),
+      needsCheck: this.needsCheck(),
       fix: this.fixView(),
       gate: this.gateView(),
       records: { count: this.store.count, file: this.store.file, unreadable: this.store.unreadable },
@@ -174,8 +215,105 @@ export class ConsoleController {
     return this.#tools;
   }
 
+  // --- TestSprite and Claude Code ---------------------------------------------------
+
+  /** Looks again at whether TestSprite and Claude Code can be used. `account` also asks TestSprite for the credits (free). */
+  async refreshTools(account: boolean): Promise<void> {
+    if (!this.project.folder || !looksLikeProject(this.repo).ok) return;
+    const state = this.testsprite.state();
+    this.#tools = { ...this.#tools, testsprite: { ...this.#tools.testsprite, found: state.found, setUp: state.setUp, problem: state.problem } };
+    this.changed();
+    const waiting: Promise<unknown>[] = [this.refreshClaude()];
+    if (account && state.found) waiting.push(this.testsprite.account().then((answer) => this.noteAccount(answer)));
+    await Promise.all(waiting);
+  }
+
+  async refreshClaude(): Promise<ClaudeState> {
+    const state = await this.claude.state();
+    this.#tools = { ...this.#tools, claude: state };
+    this.changed();
+    return state;
+  }
+
+  /** Keeps what TestSprite said about the account: the plan and the credits left. */
+  noteAccount(account: TestSpriteAccount): void {
+    const state = this.testsprite.state();
+    this.#tools = {
+      ...this.#tools,
+      testsprite: {
+        found: state.found, setUp: state.setUp,
+        credits: account.credits ?? this.#tools.testsprite.credits, plan: account.plan || this.#tools.testsprite.plan,
+        problem: state.problem || account.problem,
+      },
+    };
+    this.changed();
+  }
+
+  async setUpTestSprite(): Promise<Result> {
+    if (!this.project.folder || !looksLikeProject(this.repo).ok) return NOT_READY;
+    if (this.#settingUp) return { ok: false, message: "TestSprite's page is already open: finish there first." };
+    if (!this.testsprite.state().found) return { ok: false, message: this.testsprite.state().problem };
+    this.#settingUp = true;
+    this.setBusy("Waiting for you on TestSprite's own page (in the browser)...");
+    try {
+      const done = await this.testsprite.setUp(() => {});
+      this.store.append({ type: "note", text: done.ok ? "TestSprite was set up for this folder." : `TestSprite's set-up did not finish: ${done.message}` });
+      await this.refreshTools(false);
+      return done.ok ? { ok: true } : { ok: false, message: done.message };
+    } finally {
+      this.#settingUp = false;
+      this.setBusy("");
+    }
+  }
+
+  // --- the check ---------------------------------------------------------------------
+
+  checkView(): CheckView | null {
+    return this.#check?.view ?? null;
+  }
+
+  /** Why a check is due: the development branch has commits the main branch lacks and they were not checked. */
+  needsCheck(): string {
+    const project = this.project;
+    if (!project.ok || this.#check?.active) return "";
+    const ahead = project.ahead ?? 0;
+    if (ahead === 0 && project.uncommitted.length === 0) return "";
+    const last = this.store.memory().lastFinished;
+    if (ahead > 0 && (!last || last.head !== project.head)) {
+      return `${project.devBranch} has ${ahead} commit${ahead === 1 ? "" : "s"} that ${project.mainBranch} does not have, and ${last ? "the newest of them has not been checked" : "they have not been checked"}.`;
+    }
+    if (project.uncommitted.length > 0) return "Files of the app changed since the last commit. A check tests them as they are; the final Approve needs them committed.";
+    return "";
+  }
+
+  async runCheck(): Promise<Result> {
+    if (this.isWorking()) return { ok: false, message: "A check or a fix is already under way." };
+    await this.refresh(true);
+    if (!this.project.ok) return { ok: false, message: this.project.problem || NOT_READY.message };
+    const check = new CheckRun(this);
+    this.#check = check;
+    this.#notice = null;
+    this.changed();
+    void check.run();
+    return { ok: true };
+  }
+
+  async answerCheck(answer: AnswerRequest): Promise<Result> {
+    if (!this.#check?.active) return { ok: false, message: "No check is asking anything." };
+    return this.#check.answer(answer);
+  }
+
+  async stopCheck(): Promise<Result> {
+    if (!this.#check?.active) return { ok: false, message: "No check is running." };
+    await this.#check.stop();
+    return { ok: true };
+  }
+
+  get checkActive(): boolean {
+    return this.#check?.active === true;
+  }
+
   // The parts later sections fill in. ---------------------------------------------
-  checkView(): CheckView | null { return null; }
   fixView(): FixView | null { return null; }
   gateView(): GateView {
     return { open: false, blockers: ["The check is not part of this version yet."], declined: [], ignored: [], passed: 0, total: this.cases.length };
@@ -184,7 +322,8 @@ export class ConsoleController {
   // --- reading the project folder ------------------------------------------------
 
   /** Reads the cases and the state of the project folder again. `fetch` also asks the server copy. */
-  async refresh(fetch: boolean): Promise<Result> {
+  async refresh(fetch: boolean, tools = false): Promise<Result> {
+    if (tools) void this.refreshTools(true);
     if (!this.#reading) {
       this.#reading = this.#read(fetch).finally(() => { this.#reading = null; });
     }
@@ -314,7 +453,7 @@ export class ConsoleController {
 
   /** True while something runs that the settings must not change under. */
   isWorking(): boolean {
-    return false;
+    return this.checkActive || this.#settingUp;
   }
 
   // --- the record and its daily copy ---------------------------------------------
@@ -357,10 +496,6 @@ export class ConsoleController {
 
   // --- requests that later sections answer ------------------------------------------
   async exportRecords(_request: ExportRequest): Promise<Result<{ file: string }>> { return { ok: false, message: "Not part of this version yet." }; }
-  async runCheck(): Promise<Result> { return this.project.ok ? { ok: false, message: "Not part of this version yet." } : NOT_READY; }
-  async answerCheck(_answer: AnswerRequest): Promise<Result> { return { ok: false, message: "No check is asking anything." }; }
-  async stopCheck(): Promise<Result> { return { ok: false, message: "No check is running." }; }
-  async setUpTestSprite(): Promise<Result> { return { ok: false, message: "Not part of this version yet." }; }
   async decide(_request: DecideRequest): Promise<Result> { return { ok: false, message: "Not part of this version yet." }; }
   async answerFix(_answer: AnswerRequest): Promise<Result> { return { ok: false, message: "No fix is waiting for an answer." }; }
   async previewPush(): Promise<PushPreview> {

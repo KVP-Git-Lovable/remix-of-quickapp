@@ -217,6 +217,8 @@ export interface ConsoleSnapshot {
   /** Why the cases cannot be shown, when they cannot. */
   planProblem: string;
   check: CheckView | null;
+  /** Why a check is due ("" when the code as it is has been checked, or nothing is new). */
+  needsCheck: string;
   fix: FixView | null;
   gate: GateView;
   records: { count: number; file: string; unreadable: number };

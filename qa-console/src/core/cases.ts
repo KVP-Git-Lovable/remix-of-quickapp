@@ -1,11 +1,13 @@
 // Reads what TestSprite wrote into testsprite_tests/: the test cases (the plan)
 // and the results of its runs. The console only ever reads these files to show
-// them; it does not write a case and does not change what one expects.
+// them; it does not write a case and does not change what one expects. The one
+// thing it writes is the plan file when TestSprite has written new cases for a
+// feature: those are added to it as they are (addGeneratedCases).
 //
 //   testsprite_frontend_test_plan.json   the cases: title, description, steps
 //   tmp/test_results.json                TestSprite's last run on this PC (not in git)
 //   testsprite-mcp-test-report.md        the written report of the earlier runs
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { matchesRoute, type Route } from "./pages.ts";
 
@@ -175,4 +177,41 @@ export function pagesOfCase(item: PlanCase, routes: readonly Route[]): string[] 
     if (route) pages.add(route.path);
   }
   return [...pages];
+}
+
+/**
+ * Adds the cases TestSprite wrote for a feature (into `fromFolder`) to the
+ * project's plan. Each case is taken over exactly as TestSprite wrote it. Only
+ * its number changes: TestSprite numbers every plan from TC001, so a new case
+ * gets the next free number of the project's plan.
+ */
+export function addGeneratedCases(repo: string, fromFolder: string): { added: { id: string; title: string }[]; problem: string } {
+  const read = (file: string): unknown[] | null => {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+      return Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const planFile = join(repo, PLAN_FILE);
+  const existing = existsSync(planFile) ? read(planFile) : [];
+  if (!existing) return { added: [], problem: `${PLAN_FILE} cannot be read, so nothing was added to it.` };
+  const fresh = read(join(fromFolder, PLAN_FILE));
+  if (!fresh) return { added: [], problem: "The cases TestSprite wrote cannot be read." };
+  let highest = 0;
+  for (const entry of existing) {
+    const match = /^TC(\d+)$/i.exec(text((entry as Record<string, unknown> | null)?.id));
+    if (match) highest = Math.max(highest, Number(match[1]));
+  }
+  const added: { id: string; title: string }[] = [];
+  for (const entry of fresh) {
+    if (!entry || typeof entry !== "object" || !Array.isArray((entry as Record<string, unknown>).steps)) continue;
+    highest += 1;
+    const id = `TC${String(highest).padStart(3, "0")}`;
+    existing.push({ ...(entry as Record<string, unknown>), id });
+    added.push({ id, title: text((entry as Record<string, unknown>).title) || id });
+  }
+  if (added.length > 0) writeFileSync(planFile, `${JSON.stringify(existing, null, 2)}\n`, "utf8");
+  return { added, problem: "" };
 }
