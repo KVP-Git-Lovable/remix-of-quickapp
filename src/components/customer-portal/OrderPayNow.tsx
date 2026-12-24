@@ -97,12 +97,27 @@ export function OrderPayNowButton({ retailer, orderId, amount, paymentAmount = a
 
 /** The same mode/method choice as the cart, scoped to one pending order. */
 export function OrderPaymentSection({ retailer, orderId, amount, orderLabel, className }: Omit<OrderPayNowProps, 'paymentAmount' | 'method' | 'disabled'>) {
+  const [expanded, setExpanded] = useState(false);
   const { selection, updateSelection } = usePortalPaymentSelection(`${retailer.id}:${orderId}`);
   const chosenAmount = payableAmount(selection, amount);
   const error = paymentSelectionError(selection, amount);
   return (
     <div onClick={(event) => event.stopPropagation()} className={className}>
-      <PaymentModeMethodSection
+      {!expanded ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1 rounded-full border-primary/40 px-2.5 text-xs font-semibold text-primary"
+          aria-label={`Pay Now: choose payment for the order of ${orderLabel}`}
+          aria-expanded={false}
+          onClick={() => setExpanded(true)}
+        >
+          <Wallet size={14} aria-hidden />
+          Pay Now
+        </Button>
+      ) : (
+        <PaymentModeMethodSection
         selection={selection}
         onChange={updateSelection}
         outstanding={amount}
@@ -117,7 +132,8 @@ export function OrderPaymentSection({ retailer, orderId, amount, orderLabel, cla
             disabled={!!error}
           />
         ) : undefined}
-      />
+        />
+      )}
     </div>
   );
 }

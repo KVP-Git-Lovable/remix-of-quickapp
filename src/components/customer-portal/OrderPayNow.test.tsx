@@ -12,7 +12,7 @@ vi.mock('@/lib/zohoPayments', async (original) => ({
   checkPayment: payment.verify,
 }));
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
-import { OrderPayNowButton } from './OrderPayNow';
+import { OrderPayNowButton, OrderPaymentSection } from './OrderPayNow';
 
 const retailer = { id: 'test-shop', name: 'Test Shop', phone: '9000000001' };
 const who = { retailerId: retailer.id, phone: retailer.phone };
@@ -57,6 +57,23 @@ it('sends a partial amount while still proving the full outstanding balance', as
 it('does not open the order when Pay Now is tapped', async () => {
   show();
   await act(async () => button().click());
+  expect(opened).toBe(0);
+});
+
+it('reveals payment options only after Pay Now is tapped, without starting checkout or opening the order', () => {
+  act(() => root.render(
+    <QueryClientProvider client={new QueryClient()}>
+      <div onClick={() => { opened++; }}>
+        <OrderPaymentSection retailer={retailer} orderId="order-1" amount={380} orderLabel="23 Dec 2026" />
+      </div>
+    </QueryClientProvider>,
+  ));
+  expect(button().textContent).toBe('Pay Now');
+  expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+  act(() => button().click());
+  expect(container.querySelector('[role="radiogroup"][aria-label="Payment Mode"]')).not.toBeNull();
+  expect(container.querySelector('[role="radiogroup"][aria-label="Payment Method"]')).not.toBeNull();
+  expect(payment.start).not.toHaveBeenCalled();
   expect(opened).toBe(0);
 });
 
