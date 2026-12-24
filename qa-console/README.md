@@ -24,6 +24,7 @@ To have it in the Start menu instead, build the installer once with `npm run dis
 2. **TestSprite.** The console uses the TestSprite connection Claude Code already has for this folder. On the Check tab, press **Set up TestSprite**. TestSprite's own page opens in the browser: choose the frontend, port 8080, and enter the test sign-in there. The console never asks for the sign-in and never stores it.
 3. **Claude Code.** Open a terminal and run `claude auth login` once. Claude Code is needed for Approve and for writing cases for a new feature.
 4. **Port 8080** must be free. The console builds and serves the read-only copy of the app there itself, and stops it afterwards.
+5. **Git's sign-in to GitHub.** The final Approve pushes with git as it is set up on this PC. If git has no saved sign-in for GitHub yet, Git's own sign-in window appears at the first push; the console never sees that sign-in. To have it saved beforehand, push any branch once from a terminal.
 
 ## The tabs
 
