@@ -1,0 +1,92 @@
+// The Records screen: the permanent record of what happened, newest first,
+// and its daily copy.
+import type { ConsoleSnapshot, RecordView } from "../shared/ipc.ts";
+import { button, h, plural, when } from "./dom.ts";
+import { addScreen, ask, type Shell } from "./screens.ts";
+
+export const TYPE_WORDS: Record<string, string> = {
+  check_started: "Check started",
+  free_check: "Free check",
+  readonly_build: "Read-only copy",
+  case_result: "Case result",
+  cases_generated: "New cases",
+  pages_affected: "Pages affected",
+  check_stopped: "Check stopped",
+  check_finished: "Check finished",
+  decision: "Decision",
+  fix_started: "Fix started",
+  fix_round: "Fix try",
+  fix_accepted: "Fix accepted",
+  fix_discarded: "Fix discarded",
+  push: "Push",
+  backup: "Backup",
+  settings: "Settings",
+  note: "Note",
+};
+
+export const recordsUi = { rows: [] as RecordView[], loadedFor: -1, open: new Set<number>(), text: "", types: new Set<string>(), caseId: "" };
+
+export function loadRecords(shell: Shell): void {
+  void shell.api.searchRecords({ text: recordsUi.text, types: [...recordsUi.types], caseId: recordsUi.caseId, limit: 300 }).then((rows) => {
+    recordsUi.rows = rows;
+    shell.redraw();
+  });
+}
+
+export function recordRow(row: RecordView, redraw: () => void): HTMLElement {
+  const open = recordsUi.open.has(row.seq);
+  return h("li", { class: `record ${row.type}` },
+    h("button", {
+      class: "record-head", attrs: { type: "button", "aria-expanded": String(open) },
+      on: { click: () => { if (open) recordsUi.open.delete(row.seq); else recordsUi.open.add(row.seq); redraw(); } },
+    },
+      h("span", { class: "record-when", text: when(row.at), title: row.at }),
+      h("span", { class: "tag", text: TYPE_WORDS[row.type] ?? row.type }),
+      row.caseId ? h("span", { class: "case-id", text: row.caseId }) : null,
+      h("span", { class: "record-text", text: row.text })),
+    open ? h("div", { class: "record-body" },
+      h("p", { class: "muted", text: `Record ${row.seq} · ${new Date(row.at).toLocaleString()}${row.checkId ? ` · check ${row.checkId}` : ""}` }),
+      row.details ? h("pre", { class: "selectable", text: row.details }) : h("p", { class: "muted", text: "No further details." })) : null);
+}
+
+export function backupPanel(snapshot: ConsoleSnapshot, shell: Shell): HTMLElement {
+  const backup = snapshot.backup;
+  return h("div", { class: "panel" },
+    h("h3", { text: "Daily copy of the record" }),
+    h("p", {
+      text: backup.folder
+        ? `A copy goes to ${backup.folder} once a day (one file per day; earlier days are never written over).`
+        : "No backup folder is chosen yet. Until one is, the record exists in one place only.",
+    }),
+    backup.lastAt ? h("p", { class: "muted", text: `Last copy: ${when(backup.lastAt)}${backup.lastFile ? ` (${backup.lastFile})` : ""}` }) : null,
+    backup.problem ? h("p", { class: "reason failed", text: backup.problem }) : null,
+    h("div", { class: "row" },
+      button(backup.folder ? "Change folder" : "Choose folder", () => { void ask(shell, shell.api.chooseFolder("backup"), "The backup folder is set."); }, backup.folder ? "" : "primary"),
+      button("Copy now", () => { void ask(shell, shell.api.backupNow(), "The record was copied."); }, "", !backup.folder)));
+}
+
+/** The part above the list. The search section replaces it with its own. */
+export type RecordsTools = (snapshot: ConsoleSnapshot, shell: Shell) => HTMLElement | null;
+let tools: RecordsTools = () => null;
+export function setRecordsTools(next: RecordsTools): void { tools = next; }
+
+addScreen({
+  id: "records",
+  label: "Records",
+  order: 30,
+  opened: loadRecords,
+  render(snapshot, shell) {
+    if (recordsUi.loadedFor !== snapshot.records.count) {
+      recordsUi.loadedFor = snapshot.records.count;
+      loadRecords(shell);
+    }
+    return h("section", { class: "screen" },
+      h("p", { class: "lead", text: `Everything the console did and everything you decided is kept here for good: ${plural(snapshot.records.count, "record")} so far, in ${snapshot.records.file}.` }),
+      snapshot.records.unreadable > 0 ? h("div", { class: "banner warn", text: `${plural(snapshot.records.unreadable, "line")} of the record could not be read. They are still in the file.` }) : null,
+      backupPanel(snapshot, shell),
+      tools(snapshot, shell),
+      recordsUi.rows.length === 0
+        ? h("p", { class: "empty", text: snapshot.records.count === 0 ? "Nothing has been recorded yet." : "No record fits this search." })
+        : h("ul", { class: "records" }, ...recordsUi.rows.map((row) => recordRow(row, shell.redraw))));
+  },
+});

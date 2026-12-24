@@ -1,0 +1,55 @@
+# Windows installer for QuickApp QA Console.
+# Build with `npm run dist:win` in qa-console/.
+# The installer contains the compiled console only: no key, no sign-in and no
+# records. Records are kept on the PC it runs on, outside the project folder.
+appId: com.quickapp.qaconsole
+productName: QuickApp QA Console
+copyright: Copyright © 2026 QuickApp
+
+directories:
+  output: release
+  buildResources: build
+
+# Only the build output and the manifest are packaged. Sources, tests, scripts
+# and development tools stay out of the installer.
+files:
+  - dist/**/*
+  - package.json
+asar: true
+npmRebuild: false
+publish: null
+
+# The packaged program cannot be used as a general Node.js runtime, cannot be
+# steered by NODE_OPTIONS or --inspect, and only runs the code it was built with.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  enableCookieEncryption: true
+  grantFileProtocolExtraPrivileges: false
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+  executableName: QuickApp QA Console
+  requestedExecutionLevel: asInvoker
+  # Code signing is off: the console is used on the developer's own PC only.
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: QuickApp QA Console
+  uninstallDisplayName: QuickApp QA Console
+  artifactName: QuickApp-QA-Console-Setup.${ext}
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  runAfterFinish: true
+  # Uninstalling leaves the records where they are.
+  deleteAppDataOnUninstall: false

@@ -1,0 +1,28 @@
+{
+  "name": "quickapp-qa-console",
+  "productName": "QuickApp QA Console",
+  "private": true,
+  "version": "0.1.0",
+  "description": "QuickApp QA Console - shows TestSprite's test cases and results in plain words, runs the check before development code goes to the main branch, and keeps a record of every decision. Runs on this PC only.",
+  "author": "QuickApp",
+  "type": "module",
+  "main": "dist/src/main/main.js",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && electron .",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "smoke": "node scripts/build.mjs && node scripts/smoke.mjs",
+    "pack:win": "node scripts/build.mjs && electron-builder --win --x64 --dir --publish never",
+    "dist:win": "node scripts/build.mjs && electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "typescript": "7.0.2"
+  }
+}
