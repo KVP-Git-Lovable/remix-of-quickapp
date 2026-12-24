@@ -50,4 +50,5 @@
 - [x] Support server-priced partial Sandbox payments for the cart and an order's outstanding balance
 - [x] Tested with a stubbed checkout and captured requests: UPI full/partial, choice-only Cash, Full Credit unpaid orders, remaining-balance validation, order payloads and My Orders without opening the order; no live business writes
 - [x] Deployed `zoho-payment-create-session` and `zoho-payment-order-session` with server-side partial-amount checks
-- [ ] A real Sandbox payment completed by the user from My Orders (the only remaining end-to-end payment check)
+- [x] Payments for one order or one cart can never add up to more than is owed (server balance check, database safeguard, tests incl. simultaneous attempts)
+- [ ] A real Sandbox run by the user: part payment, a refused over-payment, then the rest, from My Orders
