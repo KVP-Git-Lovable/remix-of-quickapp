@@ -116,21 +116,34 @@ export const METHOD_LABEL: Record<string, string> = {
 };
 
 const WIDGET_SRC = 'https://static.zohocdn.com/zpay/zpay-js/v1/zpayments.js';
+/** Zoho's Sandbox checkout page; its messages tell whether the window has opened. */
+const CHECKOUT_ORIGIN = 'https://paymentssandbox.zoho.in';
+/** Zoho's code never reports a window that fails to load, so the wait ends here. */
+export const CHECKOUT_OPEN_TIMEOUT_MS = 25_000;
+const SCRIPT_TIMEOUT_MS = 20_000;
 let widgetLoading: Promise<void> | null = null;
+
+const notOpened = () => new PaymentRefusal(
+  'widget_unavailable',
+  "Zoho's payment window did not open. Check your internet, switch off any ad or tracker blocker for this page, and tap Pay Now again. Nothing was paid.",
+);
 
 function loadWidget(): Promise<void> {
   if ((window as any).ZPayments) return Promise.resolve();
   if (!widgetLoading) {
     widgetLoading = new Promise<void>((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = WIDGET_SRC;
-      script.async = true;
-      script.onload = () => resolve();
-      script.onerror = () => {
+      const fail = () => {
+        clearTimeout(timer);
         widgetLoading = null;
         script.remove();
-        reject(new PaymentRefusal('widget_unavailable', 'The payment window could not be opened. Please try again.'));
+        reject(notOpened());
       };
+      const timer = setTimeout(fail, SCRIPT_TIMEOUT_MS);
+      script.src = WIDGET_SRC;
+      script.async = true;
+      script.onload = () => { clearTimeout(timer); resolve(); };
+      script.onerror = fail;
       document.head.appendChild(script);
     });
   }
@@ -140,6 +153,7 @@ function loadWidget(): Promise<void> {
 /**
  * Opens Zoho's checkout window for a session and resolves when it is done.
  * The return value is only a hint for the server check that follows.
+ * A window that does not open is a refusal with a message, never an endless wait.
  */
 export async function openCheckout(
   session: PaymentSession,
@@ -148,27 +162,52 @@ export async function openCheckout(
 ): Promise<'done' | 'closed' | 'failed'> {
   await loadWidget();
   const ZPayments = (window as any).ZPayments;
-  const instance = new ZPayments({
-    account_id: session.account_id,
-    domain: 'IN',
-    otherOptions: { api_key: session.api_key, is_test_mode: true },
-  });
+  if (typeof ZPayments !== 'function') throw notOpened();
+
+  let giveUp: (reason: PaymentRefusal) => void = () => {};
+  const stalled = new Promise<never>((_, reject) => { giveUp = reject; });
+  stalled.catch(() => { /* reported through the race below */ });
+  const timer = setTimeout(() => giveUp(notOpened()), CHECKOUT_OPEN_TIMEOUT_MS);
+  const onMessage = (event: MessageEvent) => {
+    if (event.origin !== CHECKOUT_ORIGIN) return;
+    const action = (event.data as { action?: string } | null)?.action;
+    if (action === 'widget_booted') clearTimeout(timer);
+    else if (action === 'widget_boot_failed') giveUp(notOpened());
+  };
+  window.addEventListener('message', onMessage);
+
+  let instance: any;
   try {
-    const method = widgetMethodFor(preferredMethod);
-    await instance.requestPaymentMethod({
-      amount: session.amount,
-      currency_code: session.currency,
-      currency_symbol: '₹',
-      payments_session_id: session.payments_session_id,
-      description: session.description,
-      reference_number: session.reference_number,
-      ...(method ? { payment_method: method } : {}),
-      address: { name: customer.name || '', phone: customer.phone || '' },
+    instance = new ZPayments({
+      account_id: session.account_id,
+      domain: 'IN',
+      otherOptions: { api_key: session.api_key, is_test_mode: true },
     });
+    const method = widgetMethodFor(preferredMethod);
+    await Promise.race([
+      instance.requestPaymentMethod({
+        amount: session.amount,
+        currency_code: session.currency,
+        currency_symbol: '₹',
+        payments_session_id: session.payments_session_id,
+        description: session.description,
+        reference_number: session.reference_number,
+        ...(method ? { payment_method: method } : {}),
+        address: { name: customer.name || '', phone: customer.phone || '' },
+      }),
+      stalled,
+    ]);
     return 'done';
   } catch (err: any) {
-    return err?.code === 'widget_closed' ? 'closed' : 'failed';
+    if (err instanceof PaymentRefusal) throw err;
+    if (err?.code === 'widget_closed') return 'closed';
+    if (!instance || err?.code === 'widget_failed_to_load' || err?.code === 'inadequate_params_to_load_widget') throw notOpened();
+    return 'failed';
   } finally {
-    try { await instance.close(); } catch { /* already closed */ }
+    clearTimeout(timer);
+    window.removeEventListener('message', onMessage);
+    try { await instance?.close(); } catch { /* already closed */ }
+    // Takes Zoho's own backdrop and spinner off the page as well.
+    try { instance?.destroy?.(); } catch { /* already gone */ }
   }
 }
