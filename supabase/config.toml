@@ -151,3 +151,8 @@ verify_jwt = false
 
 [functions.zoho-payment-order-session]
 verify_jwt = false
+
+# Refunds of test payments: called by a signed-in system administrator, whose
+# token and administrator status are checked in the function itself.
+[functions.zoho-payment-refund]
+verify_jwt = false

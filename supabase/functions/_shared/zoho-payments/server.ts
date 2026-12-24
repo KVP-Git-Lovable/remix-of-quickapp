@@ -1,4 +1,4 @@
-// Shared by the four Zoho Payments functions. SANDBOX ONLY: the address of
+// Shared by the Zoho Payments functions. SANDBOX ONLY: the address of
 // Zoho's test environment is fixed here and there is no setting that points
 // these functions at live payments. Going live is a separate, approved change.
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -134,6 +134,8 @@ export interface AttemptRow {
   payments_session_id: string | null; session_expires_at: string | null;
   payment_id: string | null; payment_method: string | null; failure_reason: string | null;
   verified_at: string | null; created_at: string;
+  /** Confirmed refunds of this payment, once attachRefunds has read them. */
+  refunded?: number;
 }
 
 /** Zoho could not be asked, or its answer cannot be used. */
@@ -237,7 +239,24 @@ export async function balanceGroup(admin: Db, a: Pick<AttemptRow, "retailer_id" 
   }
   const { data, error } = await q.order("created_at", { ascending: false }).limit(500);
   if (error) throw error;
-  return (data ?? []) as AttemptRow[];
+  return await attachRefunds(admin, (data ?? []) as AttemptRow[]);
+}
+
+/**
+ * Adds to each attempt what Zoho confirmed as refunded of it
+ * (zoho_payment_refunds), so that a balance counts a payment for its amount
+ * less its refunds. Call it before paymentBalance.
+ */
+export async function attachRefunds<T extends { id: string; status: string }>(admin: Db, attempts: T[]): Promise<(T & { refunded: number })[]> {
+  const ids = attempts.filter((a) => a.status === "succeeded").map((a) => a.id);
+  const sums = new Map<string, number>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await admin.from("zoho_payment_refunds").select("attempt_id, amount")
+      .in("attempt_id", ids.slice(i, i + 200)).eq("status", "succeeded");
+    if (error) throw error;
+    for (const r of data ?? []) sums.set(r.attempt_id, (sums.get(r.attempt_id) ?? 0) + (Number(r.amount) || 0));
+  }
+  return attempts.map((a) => ({ ...a, refunded: Math.round(((sums.get(a.id) ?? 0) + Number.EPSILON) * 100) / 100 }));
 }
 
 /** The database's refusal of an attempt above the balance (trigger zoho_payment_guard_balance). */

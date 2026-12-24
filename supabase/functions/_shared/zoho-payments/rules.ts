@@ -175,6 +175,8 @@ export function orderOutstanding(o: OrderForPayment): { payable: boolean; amount
 export interface BalanceAttempt {
   status: AttemptStatus | string;
   amount: number | string;
+  /** What Zoho confirmed as refunded of this payment; it no longer counts as paid. */
+  refunded?: number | string | null;
   payments_session_id?: string | null;
   session_expires_at?: string | null;
   verified_at?: string | null;
@@ -209,12 +211,15 @@ export interface PaymentBalance {
   available: number;
 }
 
-/** Outstanding balance = what is owed − successful payments; unsuccessful attempts never count as paid. */
+/**
+ * Outstanding balance = what is owed − successful payments, each less what was
+ * refunded of it; unsuccessful attempts never count as paid.
+ */
 export function paymentBalance(owed: number, attempts: BalanceAttempt[], now: Date): PaymentBalance {
   let paid = 0, held = 0;
   for (const a of attempts) {
     const hold = attemptHold(a, now);
-    if (hold === "paid") paid += Number(a.amount) || 0;
+    if (hold === "paid") paid += Math.max(0, (Number(a.amount) || 0) - (Number(a.refunded) || 0));
     else if (hold === "held") held += Number(a.amount) || 0;
   }
   paid = roundMoney(paid); held = roundMoney(held);
@@ -258,4 +263,150 @@ export function sameCartLines(a: CartLineForBalance[] | null | undefined, b: Car
 /** A try Zoho has neither confirmed nor refused yet. */
 export function tryInFlight(status: string | null | undefined): boolean {
   return !!status && !["succeeded", "failed", "canceled", "cancelled", "blocked"].includes(status);
+}
+
+// ---------------------------------------------------------------- refunds
+
+/**
+ * requested: sent (or about to be sent) to Zoho, no answer yet. pending: Zoho
+ * accepted it and is working on it. succeeded / failed: Zoho's final word.
+ * rejected: Zoho refused the request, no refund exists at Zoho.
+ */
+export type RefundStatus = "requested" | "pending" | "succeeded" | "failed" | "rejected";
+
+export const REFUND_REASONS = ["requested_by_customer", "duplicate", "fraudulent", "others"] as const;
+export type RefundReason = typeof REFUND_REASONS[number];
+
+/** A refund that takes its amount from what can still be refunded: confirmed, or still possible. */
+export const refundHolds = (status: RefundStatus | string): boolean =>
+  status === "requested" || status === "pending" || status === "succeeded";
+
+export interface RefundForBalance { status: RefundStatus | string; amount: number | string }
+
+export interface RefundBalance {
+  /** Confirmed by Zoho as refunded. */
+  refunded: number;
+  /** Asked for, not confirmed yet. */
+  inProgress: number;
+  /** What a NEW refund may be at most: the payment less confirmed and unconfirmed refunds. */
+  refundable: number;
+  /** What the payment still counts for: its amount less confirmed refunds. */
+  net: number;
+  state: "none" | "partial" | "full";
+}
+
+/** Same rule as the database trigger zoho_payment_refund_guard. */
+export function refundBalance(paid: number | string, refunds: RefundForBalance[]): RefundBalance {
+  let refunded = 0, inProgress = 0;
+  for (const r of refunds) {
+    if (r.status === "succeeded") refunded += Number(r.amount) || 0;
+    else if (refundHolds(r.status)) inProgress += Number(r.amount) || 0;
+  }
+  const amount = roundMoney(Number(paid) || 0);
+  refunded = roundMoney(Math.min(amount, refunded)); inProgress = roundMoney(inProgress);
+  const net = roundMoney(Math.max(0, amount - refunded));
+  return {
+    refunded, inProgress, net,
+    refundable: roundMoney(Math.max(0, amount - refunded - inProgress)),
+    state: refunded <= 0 ? "none" : net > 0 ? "partial" : "full",
+  };
+}
+
+export interface RefundAmountDecision {
+  ok: boolean;
+  amount: number;
+  code: "invalid_amount" | "nothing_to_refund" | "refund_too_large" | null;
+  message: string | null;
+}
+
+/** A full refund is everything still refundable; a partial one is smaller, never zero or more. */
+export function resolveRefundAmount(refundable: number, requested?: number): RefundAmountDecision {
+  const full = roundMoney(refundable);
+  if (!(full > 0)) {
+    return { ok: false, amount: 0, code: "nothing_to_refund", message: "Nothing of this payment is left to refund." };
+  }
+  const amount = roundMoney(requested ?? full);
+  if (!Number.isFinite(amount) || !(amount > 0)) {
+    return { ok: false, amount: 0, code: "invalid_amount", message: "Enter a refund amount greater than zero." };
+  }
+  if (amount > full) {
+    return { ok: false, amount, code: "refund_too_large", message: `The refund cannot be more than ₹${full.toFixed(2)}, what is left of this payment.` };
+  }
+  return { ok: true, amount, code: null, message: null };
+}
+
+/** Zoho's refund statuses (initiated, pending, succeeded, failed, canceled) in ours; null for one that is not known. */
+export function refundStatusFromZoho(status: string | null | undefined): Exclude<RefundStatus, "requested" | "rejected"> | null {
+  const s = (status ?? "").toLowerCase();
+  if (s === "succeeded") return "succeeded";
+  if (s === "failed" || s === "canceled" || s === "cancelled") return "failed";
+  if (s === "initiated" || s === "pending") return "pending";
+  return null;
+}
+
+/**
+ * What a report from Zoho means for a refund. A success is final. A report
+ * that arrives late never takes a refund back: "pending" after a final
+ * answer changes nothing, and "failed" never undoes a success. A success
+ * after a failure is taken (Zoho's money has moved); the database still
+ * refuses it when it no longer fits in the payment.
+ */
+export function decideRefundStatus(current: RefundStatus, reported: "pending" | "succeeded" | "failed" | null): RefundStatus {
+  if (current === "succeeded" || !reported) return current;
+  if (reported === "succeeded") return "succeeded";
+  if (reported === "failed") return current === "rejected" ? "rejected" : "failed";
+  return current === "requested" ? "pending" : current;
+}
+
+/** Zoho's failure reasons in words. */
+export function refundFailureText(reason: string | null | undefined): string {
+  const r = (reason ?? "").trim();
+  if (!r) return "Zoho could not make this refund.";
+  return `Zoho could not make this refund (${r.replace(/_/g, " ")}).`;
+}
+
+/** A refund as Zoho's API and notifications describe it, as far as it is read here. */
+export interface ZohoRefundRecord {
+  refund_id?: string | number; payment_id?: string | number; amount?: number | string; status?: string;
+  failure_reason?: string; live_mode?: boolean | string;
+}
+export interface ZohoRefundAnswer { refund?: ZohoRefundRecord | null; message?: unknown; live_mode?: boolean | string }
+
+/**
+ * How Zoho's answer to a refund request is read. Only an answer that tells a
+ * refund exists, or that Zoho certainly did not make one, decides; anything
+ * else (no answer, a server error) leaves the request open and holding its
+ * amount, and it is never sent a second time.
+ */
+export function readRefundAnswer(
+  httpStatus: number | null,
+  data: ZohoRefundAnswer | null | undefined,
+  expected: { paymentId: string; amount: number },
+): { status: RefundStatus; refundId: string | null; zohoStatus: string | null; reason: string | null } {
+  const refund = data?.refund;
+  if (httpStatus !== null && httpStatus >= 200 && httpStatus < 300 && refund?.refund_id) {
+    const mapped = refundStatusFromZoho(refund.status);
+    const fits = String(refund.payment_id ?? expected.paymentId) === expected.paymentId
+      && Math.abs(Number(refund.amount) - expected.amount) < 0.005;
+    if (!fits || !mapped) {
+      return {
+        status: "pending", refundId: String(refund.refund_id), zohoStatus: refund.status ?? null,
+        reason: fits ? "Zoho answered with a status that is not known here. Check this refund in Zoho."
+          : "Zoho's answer names another payment or amount. Check this refund in Zoho.",
+      };
+    }
+    return {
+      status: mapped, refundId: String(refund.refund_id), zohoStatus: refund.status ?? null,
+      reason: mapped === "failed" ? refundFailureText(refund.failure_reason) : null,
+    };
+  }
+  // Zoho did not carry the request out: a refusal (4xx), no permission, or too many requests.
+  if (httpStatus !== null && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) {
+    const said = typeof data?.message === "string" && data.message.trim() ? ` Zoho says: ${data.message.trim().slice(0, 200)}` : "";
+    return { status: "rejected", refundId: null, zohoStatus: null, reason: `Zoho refused the refund request.${said}` };
+  }
+  return {
+    status: "requested", refundId: null, zohoStatus: null,
+    reason: "Zoho did not answer. The refund may or may not have been made; it is not sent again and keeps its amount reserved until Zoho reports on it.",
+  };
 }

@@ -18,6 +18,9 @@ export interface OnlinePayment {
   payment_id: string | null;
   reason: string | null;
   created_at: string;
+  /** What Zoho confirmed as refunded of this payment; absent when nothing was. */
+  refunded?: string;
+  refund_state?: 'partial' | 'full';
 }
 
 /** The newest payment attempt for an order, with what Zoho confirmed for the order so far. */
@@ -31,8 +34,13 @@ export interface OrderPayment {
   payment_method: string | null;
   reason: string | null;
   created_at: string;
-  /** All test payments Zoho confirmed for this order. */
+  /** All test payments Zoho confirmed for this order, less what was refunded of them. */
   paid_total?: string;
+  /** Everything refunded of this order's test payments. */
+  refunded_total?: string;
+  /** Refunds of the newest attempt itself. */
+  refunded?: string;
+  refund_state?: 'partial' | 'full';
   /** The order's pending amount less those payments, as the server counts it. */
   remaining?: string;
 }
@@ -228,6 +236,16 @@ export const STATUS_LABEL: Record<OnlinePaymentStatus, string> = {
   cancelled: 'Cancelled',
   expired: 'Expired',
 };
+
+/**
+ * What a payment reads as: a refunded payment is never shown as plain "Paid".
+ * The refund itself is confirmed by Zoho through the server.
+ */
+export function paymentStatusLabel(p: Pick<OnlinePayment, 'status' | 'refund_state'>): string {
+  if (p.status === 'succeeded' && p.refund_state === 'full') return 'Refunded';
+  if (p.status === 'succeeded' && p.refund_state === 'partial') return 'Partly refunded';
+  return STATUS_LABEL[p.status];
+}
 
 export const METHOD_LABEL: Record<string, string> = {
   upi: 'UPI', card: 'Card', net_banking: 'Net Banking', wallet: 'Wallet', bank_transfer: 'Bank transfer',

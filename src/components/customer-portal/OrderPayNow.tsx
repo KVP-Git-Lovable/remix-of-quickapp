@@ -170,6 +170,8 @@ const NOTE_TEXT: Record<OnlinePaymentStatus, string> = {
 /** The test payments made for an order, shown on its card: what was received and what is left, or the last attempt. */
 export function OrderPaymentNote({ payment, className }: { payment: OrderPayment; className?: string }) {
   const paid = Number(payment.paid_total ?? (payment.status === 'succeeded' ? payment.amount : 0)) || 0;
+  const refunded = Number(payment.refunded_total ?? 0) || 0;
+  const refundedText = refunded > 0 ? ` · ${formatCurrency(refunded, payment.currency)} refunded` : '';
   if (paid > 0) {
     const remaining = Number(payment.remaining ?? 0) || 0;
     return (
@@ -177,9 +179,18 @@ export function OrderPaymentNote({ payment, className }: { payment: OrderPayment
         <FlaskConical size={11} className="shrink-0" aria-hidden />
         <span className="truncate">
           {remaining > 0
-            ? `Test payments received · ${formatCurrency(paid, payment.currency)} · ${formatCurrency(remaining, payment.currency)} still to pay`
-            : `Paid in full by test payments · ${formatCurrency(paid, payment.currency)}`}
+            ? `Test payments received · ${formatCurrency(paid, payment.currency)} · ${formatCurrency(remaining, payment.currency)} still to pay${refundedText}`
+            : `Paid in full by test payments · ${formatCurrency(paid, payment.currency)}${refundedText}`}
         </span>
+      </p>
+    );
+  }
+  // Everything that was paid online was refunded: nothing counts as paid any more.
+  if (refunded > 0) {
+    return (
+      <p className={cn('flex items-center gap-1 text-[11px] font-medium', NOTE_TONE.pending, className)}>
+        <FlaskConical size={11} className="shrink-0" aria-hidden />
+        <span className="truncate">Test payment refunded · {formatCurrency(refunded, payment.currency)}</span>
       </p>
     );
   }

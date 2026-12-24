@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, cartPaidTotal, openCheckout, orderOutstanding, orderPayNowOffered, orderPaymentView, orderRemaining, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
+  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, cartPaidTotal, openCheckout, orderOutstanding, orderPayNowOffered, orderPaymentView, orderRemaining, paymentAllowsOrder, paymentStatusLabel, widgetMethodFor, type PaymentResult,
 } from './zohoPayments';
 
 describe('pay first for every retailer', () => {
@@ -138,5 +138,24 @@ describe('what was already paid for the cart on screen', () => {
     expect(cartPaidTotal(null, 3000)).toBe(0);
     expect(cartPaidTotal(undefined, 3000)).toBe(0);
     expect(cartPaidTotal({ ...cart, paid_total: '0.00' }, 3000)).toBe(0);
+  });
+});
+
+describe('a refunded test payment no longer counts as paid', () => {
+  const order = { status: 'confirmed', payment_status: 'pending', total_amount: 3000, amount_collected: 0 };
+  it('reads Refunded or Partly refunded, never plain Paid', () => {
+    expect(paymentStatusLabel({ status: 'succeeded' })).toBe('Paid');
+    expect(paymentStatusLabel({ status: 'succeeded', refund_state: 'partial' })).toBe('Partly refunded');
+    expect(paymentStatusLabel({ status: 'succeeded', refund_state: 'full' })).toBe('Refunded');
+    expect(paymentStatusLabel({ status: 'failed', refund_state: 'full' })).toBe('Failed');
+  });
+  it('takes the order back to partly paid or unpaid, with Pay Now for what was refunded', () => {
+    // 3,000 paid in full online, then 500 refunded: the server reports 2,500 paid.
+    expect(orderPaymentView(order, { paid_total: '3000.00' }).state).toBe('paid');
+    expect(orderPaymentView(order, { paid_total: '2500.00' })).toEqual({ paidOnline: 2500, remaining: 500, state: 'partial' });
+    expect(orderPayNowOffered(order, { paid_total: '2500.00' })).toBe(true);
+    // Refunded in full: nothing counts as paid.
+    expect(orderPaymentView(order, { paid_total: '0.00' })).toEqual({ paidOnline: 0, remaining: 3000, state: 'unpaid' });
+    expect(orderRemaining(order, { paid_total: '0.00' })).toBe(3000);
   });
 });

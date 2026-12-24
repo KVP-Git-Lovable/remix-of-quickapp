@@ -55,3 +55,13 @@
 - [x] Decision confirmed (24 Dec): keep the Place Order tap after a verified Sandbox payment; no automatic order placement
 - [ ] A real Sandbox run by the user: part payment, a refused over-payment, then the rest, from My Orders
 - [x] Partial Payment amount starts empty (`Enter amount`), is never remembered; remaining balance in Cart and My Orders follows the server after each confirmed payment (24 Dec)
+
+## Refunds of test payments (requested 24 Dec 2026)
+- [x] Refund history table and database safeguards (never above the payment, one waiting refund, history kept)
+- [x] Function `zoho-payment-refund` for system administrators; refund notifications handled by the webhook; all six payment functions deployed
+- [x] Refunded amounts no longer count as paid (server balance, database safeguard, retailer portal display)
+- [x] Refund action and refund history in the payment list of the Zoho Payments (Sandbox) page
+- [x] Automated tests with a stand-in Zoho and a throwaway database (full, partial, several, too much, duplicates, pending, failed, late and unsigned notifications)
+- [ ] Refresh token with the refund scopes (`ZohoPay.refunds.CREATE`, `ZohoPay.refunds.READ`) — waits for the user
+- [ ] `refund.succeeded` and `refund.failed` switched on for the webhook in Zoho's Sandbox — waits for the user
+- [ ] One real Sandbox refund — only with the user's explicit approval

@@ -236,22 +236,7 @@ Deno.test("when Zoho cannot be asked, or answers as live, nothing is decided and
   assertEquals([attempt(db).status, db.writes.length], ["pending", 0]);
 });
 
-// ---- 2. Refunds: NOT implemented -------------------------------------------------------
-// The integration has no refund: no function asks Zoho for one and no table
-// holds one. These tests pin down what happens today, so that nobody takes a
-// passing run for a tested refund.
-
-Deno.test("refunds are not implemented: a refund notification from Zoho is stored and changes no payment", opts, async () => {
-  const db = setup();
-  await notify(db, "payment.succeeded", payment("succeeded"));
-  for (const type of ["refund.succeeded", "refund.failed"]) {
-    const res = await notify(db, type, { refund: { refund_id: "rf1", payment_id: "p1", amount: "500.00", status: type.split(".")[1] } });
-    assertEquals([res.status, res.body.outcome], [200, "ignored_type"]);
-  }
-  assertEquals(db.tables.zoho_payment_events.map((e) => e.outcome), ["applied", "ignored_type", "ignored_type"]);
-  // The payment is still counted in full: a refund made at Zoho is not known here.
-  assertEquals([attempt(db).status, balance(db).paid, balance(db).remaining], ["succeeded", 2000, 1000]);
-});
+// ---- 2. Refunds are tested in refunds.test.ts ----------------------------------------
 
 Deno.test("checking payments only reads from Zoho's Sandbox: no payment or refund is ever created by it", opts, async () => {
   const db = setup();

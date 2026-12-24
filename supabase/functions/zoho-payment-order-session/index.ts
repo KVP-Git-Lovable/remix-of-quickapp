@@ -9,7 +9,7 @@ import { z } from "npm:zod@3.23.8";
 import { sameMoney } from "../_shared/zoho-payments/cartPricing.ts";
 import { attemptHold, orderOutstanding, paymentBalance, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
-  ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
+  attachRefunds, ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
   refuse, serviceClient, settleClosedAttempts, zohoCall, type AttemptRow,
 } from "../_shared/zoho-payments/server.ts";
 
@@ -75,7 +75,8 @@ Deno.serve(async (req) => {
       .order("created_at", { ascending: false }).limit(500);
     if (rowsError) throw rowsError;
     const settled = await settleClosedAttempts(admin, cfg, (rows ?? []) as AttemptRow[], new Date(now));
-    const attempts = settled.attempts;
+    // A payment counts for its amount less what Zoho confirmed as refunded of it.
+    const attempts = await attachRefunds(admin, settled.attempts);
     const balance = paymentBalance(owed.amount, attempts, new Date(now));
     if (!(balance.remaining > 0)) return refuse(409, "already_paid", "This order is already paid in full.");
     const outstanding = balance.remaining;

@@ -112,18 +112,13 @@ BEGIN
   IF (SELECT payment_id FROM public.zoho_payment_attempts WHERE id = c) <> 'late-pay' THEN failures := array_append(failures, 'Zoho''s payment number of the uncounted payment was not kept'); END IF;
 
   -- 8. The same notification stored twice is refused; a refund notification
-  -- is only a stored event (there is no refund table or column).
+  -- is only a stored event. Refunds are tested in 62_zoho_payment_refunds.sql.
   INSERT INTO public.zoho_payment_events (event_id, event_type, attempt_id, outcome, payload) VALUES ('qa-evt-1', 'payment.failed', a, 'applied', '{}');
   BEGIN
     INSERT INTO public.zoho_payment_events (event_id, event_type, attempt_id, outcome, payload) VALUES ('qa-evt-1', 'payment.failed', a, 'applied', '{}');
     failures := array_append(failures, 'the same notification was stored twice');
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
-  SELECT count(*) INTO n FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name LIKE 'zoho_payment%' AND column_name ILIKE '%refund%';
-  IF n <> 0 OR to_regclass('public.zoho_payment_refunds') IS NOT NULL THEN
-    failures := array_append(failures, 'refund records exist now: this test and the refund tests need to be written for them');
-  END IF;
 
   -- 9. Nothing in the orders changed.
   IF (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM public.orders t WHERE id IN (o, o2)) IS DISTINCT FROM before_orders THEN

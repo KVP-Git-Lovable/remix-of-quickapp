@@ -4,9 +4,9 @@
 // of the retailer whose id and phone number were confirmed. Payments started
 // from My Orders are listed apart, by order, and are not in the cart's list.
 import { z } from "npm:zod@3.23.8";
-import { orderOutstanding, paymentBalance, sameCartLines, shownStatus, type AttemptStatus, type CartLineForBalance, type OrderForPayment } from "../_shared/zoho-payments/rules.ts";
+import { orderOutstanding, paymentBalance, refundBalance, sameCartLines, shownStatus, type AttemptStatus, type CartLineForBalance, type OrderForPayment } from "../_shared/zoho-payments/rules.ts";
 import {
-  corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
+  attachRefunds, corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
@@ -32,14 +32,21 @@ Deno.serve(async (req) => {
       .select("id, reference_number, status, amount, currency, payment_method, payment_id, session_expires_at, failure_reason, created_at")
       .eq("retailer_id", retailer.id).is("order_id", null).order("created_at", { ascending: false }).limit(20);
     if (error) throw error;
+    // What Zoho confirmed as refunded of each payment: it no longer counts as paid.
+    const cartPayments = await attachRefunds(admin, data ?? []);
+    const refundFields = (a: { status: string; amount: number | string; refunded: number }) => {
+      const r = refundBalance(a.status === "succeeded" ? a.amount : 0, [{ status: "succeeded", amount: a.refunded }]);
+      return r.state === "none" ? {} : { refunded: r.refunded.toFixed(2), refund_state: r.state };
+    };
 
     // Payments for orders, one entry per order: the newest attempt, with
     // what Zoho confirmed for the order so far and what is still to pay.
-    const { data: forOrders, error: orderError } = await admin
+    const { data: orderRows, error: orderError } = await admin
       .from("zoho_payment_attempts")
       .select("id, order_id, reference_number, status, amount, currency, payment_method, payments_session_id, session_expires_at, failure_reason, created_at")
       .eq("retailer_id", retailer.id).not("order_id", "is", null).order("created_at", { ascending: false }).limit(1000);
     if (orderError) throw orderError;
+    const forOrders = await attachRefunds(admin, orderRows ?? []);
     type OrderAttempt = NonNullable<typeof forOrders>[number];
     const perOrder = new Map<string, OrderAttempt[]>();
     for (const a of forOrders ?? []) perOrder.set(a.order_id, [...(perOrder.get(a.order_id) ?? []), a]);
@@ -71,10 +78,11 @@ Deno.serve(async (req) => {
         .eq("retailer_id", retailer.id).is("order_id", null).gte("created_at", cartSince)
         .order("created_at", { ascending: false }).limit(500);
       if (cartAttemptsError) throw cartAttemptsError;
-      const current = (cartAttempts ?? []).find((a) =>
+      const netCartAttempts = await attachRefunds(admin, cartAttempts ?? []);
+      const current = netCartAttempts.find((a) =>
         sameCartLines(a.cart_snapshot as CartLineForBalance[] | null, cartRows as CartLineForBalance[]));
       if (current) {
-        const group = (cartAttempts ?? []).filter((a) => a.cart_hash === current.cart_hash);
+        const group = netCartAttempts.filter((a) => a.cart_hash === current.cart_hash);
         const total = Number(current.totals?.total) || 0;
         const balance = paymentBalance(total, group, now);
         cartBalance = {
@@ -89,12 +97,12 @@ Deno.serve(async (req) => {
       enabled,
       test_mode: true,
       cart: cartBalance,
-      payments: (data ?? []).map((a) => ({
+      payments: cartPayments.map((a) => ({
         id: a.id, reference_number: a.reference_number,
         status: shownStatus(a.status as AttemptStatus, a.session_expires_at, now),
         amount: Number(a.amount).toFixed(2), currency: a.currency,
         payment_method: a.payment_method, payment_id: a.payment_id,
-        reason: a.failure_reason, created_at: a.created_at,
+        reason: a.failure_reason, created_at: a.created_at, ...refundFields(a),
       })),
       order_payments: [...perOrder.entries()].filter(([id]) => orders.has(id)).map(([id, list]) => {
         const a = list[0];
@@ -105,6 +113,9 @@ Deno.serve(async (req) => {
           amount: Number(a.amount).toFixed(2), currency: a.currency,
           payment_method: a.payment_method, reason: a.failure_reason, created_at: a.created_at,
           paid_total: balance.paid.toFixed(2), remaining: balance.remaining.toFixed(2),
+          // Everything refunded of this order's payments; paid_total is already less this.
+          refunded_total: list.reduce((sum, x) => sum + (x.status === "succeeded" ? x.refunded : 0), 0).toFixed(2),
+          ...refundFields(a),
         };
       }),
     });

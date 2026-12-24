@@ -58,6 +58,26 @@ check "paid after the repeated confirmations" "$("${PSQL[@]}" -c "SELECT coalesc
 for _ in $(seq 20); do attempt "'$ORDER'" "order:$ORDER" 1000 & done; wait
 check "20 x 1,000 at once on the remaining 1,000" "$(held "order_id = '$ORDER'")" "3000.00 in 2"
 
-"${PSQL[@]}" -c "DELETE FROM public.zoho_payment_attempts WHERE retailer_id = '$RETAILER'" >/dev/null
-[ "$fail" -eq 0 ] && echo "== simultaneous payments can never exceed what is owed"
+# 6. Refunds at the same moment (two administrators, a request beside Zoho's
+#    notification) can never take the refunds of a payment above the payment.
+PAID="$("${PSQL[@]}" -c "UPDATE public.zoho_payment_attempts SET payment_id = 'pay-$RUN' WHERE id = (SELECT id FROM public.zoho_payment_attempts WHERE order_id = '$ORDER' AND status = 'succeeded' AND amount = 2000 LIMIT 1) RETURNING id" | head -n 1)"
+refund() { # $1 = amount, $2 = status
+  "${PSQL[@]}" -c "INSERT INTO public.zoho_payment_refunds (attempt_id, retailer_id, payment_id, reference_number, request_key, status, amount)
+    VALUES ('$PAID', '$RETAILER', 'pay-$RUN', 'QAR-' || replace(gen_random_uuid()::text, '-', ''), gen_random_uuid()::text, '$2', $1)" >/dev/null 2>&1 || true
+}
+refunds() { "${PSQL[@]}" -c "SELECT coalesce(sum(amount), 0)::text || ' in ' || count(*) FROM public.zoho_payment_refunds WHERE attempt_id = '$PAID' AND status IN ('requested', 'pending', 'succeeded')"; }
+for _ in $(seq 20); do refund 1500 succeeded & done; wait
+check "20 refunds of 1,500 at once on a 2,000 payment" "$(refunds)" "1500.00 in 1"
+# Twenty requests for 300 at once: one waits for Zoho, never two.
+for _ in $(seq 20); do refund 300 requested & done; wait
+check "20 refund requests of 300 at once" "$(refunds)" "1800.00 in 2"
+# 200 is left: twenty refunds of 500 are all refused, of twenty of 200 one fits.
+for _ in $(seq 20); do refund 500 succeeded & done; wait
+check "20 refunds of 500 with 200 left" "$(refunds)" "1800.00 in 2"
+for _ in $(seq 20); do refund 200 succeeded & done; wait
+check "20 refunds of 200 at once on the last 200" "$(refunds)" "2000.00 in 3"
+
+# Refunds are history and cannot be deleted, so their payment stays in this throwaway database.
+"${PSQL[@]}" -c "DELETE FROM public.zoho_payment_attempts a WHERE a.retailer_id = '$RETAILER' AND NOT EXISTS (SELECT 1 FROM public.zoho_payment_refunds r WHERE r.attempt_id = a.id)" >/dev/null
+[ "$fail" -eq 0 ] && echo "== simultaneous payments can never exceed what is owed, simultaneous refunds never the payment"
 exit "$fail"

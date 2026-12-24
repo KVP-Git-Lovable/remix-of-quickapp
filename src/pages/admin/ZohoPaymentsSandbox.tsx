@@ -12,7 +12,9 @@ import { Input } from '@/components/ui/input';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { formatCurrency } from '@/lib/money';
+import { RefundHistory, RefundPayment } from '@/components/admin/ZohoPaymentRefunds';
 import { STATUS_LABEL, type OnlinePaymentStatus } from '@/lib/zohoPayments';
+import type { PaymentRefund } from '@/lib/zohoRefunds';
 
 interface RetailerRow { id: string; name: string | null; phone: string | null }
 interface TestRetailer { retailer_id: string; created_at: string; retailer: RetailerRow | null }
@@ -75,6 +77,24 @@ const ZohoPaymentsSandbox = () => {
       return (data as Attempt[]).map((a) => ({ ...a, retailer: names.get(a.retailer_id) ?? null }));
     },
   });
+
+  // The refund history of the payments shown. Read only: a refund is made by the server function.
+  const attemptIds = (attempts.data ?? []).map((a) => a.id);
+  const refunds = useQuery({
+    queryKey: ['zoho-payment-refunds', attemptIds],
+    enabled: isAdmin === true && attemptIds.length > 0,
+    queryFn: async (): Promise<Map<string, PaymentRefund[]>> => {
+      const { data, error } = await db
+        .from('zoho_payment_refunds')
+        .select('id, attempt_id, reference_number, status, amount, currency, reason, note, source, zoho_refund_id, failure_reason, created_at')
+        .in('attempt_id', attemptIds).order('created_at', { ascending: false }).limit(500);
+      if (error) throw error;
+      const byAttempt = new Map<string, PaymentRefund[]>();
+      for (const r of data as PaymentRefund[]) byAttempt.set(r.attempt_id, [...(byAttempt.get(r.attempt_id) ?? []), r]);
+      return byAttempt;
+    },
+  });
+  const refundsChanged = () => queryClient.invalidateQueries({ queryKey: ['zoho-payment-refunds'] });
 
   const results = useQuery({
     queryKey: ['zoho-payment-retailer-search', term],
@@ -207,31 +227,54 @@ const ZohoPaymentsSandbox = () => {
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Test payments</CardTitle>
-                <CardDescription>The last 50 Pay Now attempts. They are kept apart from orders and collections.</CardDescription>
+                <CardDescription>
+                  The last 50 Pay Now attempts. They are kept apart from orders and collections. A paid one can be refunded
+                  through Zoho's Sandbox, in full or in part.
+                </CardDescription>
               </CardHeader>
               <CardContent>
                 {attempts.isLoading ? (
                   <p className="text-xs text-muted-foreground">Loading…</p>
                 ) : attempts.isError ? (
                   <p className="text-xs text-destructive">The payments could not be loaded.</p>
+                ) : refunds.isError ? (
+                  <p className="text-xs text-destructive">The refunds could not be loaded, so no refund is offered. Please reload this page.</p>
                 ) : (attempts.data ?? []).length === 0 ? (
                   <p className="text-sm text-muted-foreground">No test payments yet.</p>
                 ) : (
                   <ul className="divide-y divide-border/50 rounded-xl border border-border/60">
-                    {(attempts.data ?? []).map((a) => (
-                      <li key={a.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">
-                            {formatCurrency(Number(a.amount), a.currency)} · {a.retailer?.name || 'Retailer not found'}
-                          </p>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {format(new Date(a.created_at), 'd MMM yyyy, h:mm a')} · {a.reference_number}
-                            {a.payment_method ? ` · ${a.payment_method}` : ''}
-                          </p>
-                        </div>
-                        <Badge variant={shown(a) === 'succeeded' ? 'default' : 'secondary'}>{STATUS_LABEL[shown(a)]}</Badge>
-                      </li>
-                    ))}
+                    {(attempts.data ?? []).map((a) => {
+                      const ofPayment = refunds.data?.get(a.id) ?? [];
+                      return (
+                        <li key={a.id} className="px-3 py-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium">
+                                {formatCurrency(Number(a.amount), a.currency)} · {a.retailer?.name || 'Retailer not found'}
+                              </p>
+                              <p className="truncate text-xs text-muted-foreground">
+                                {format(new Date(a.created_at), 'd MMM yyyy, h:mm a')} · {a.reference_number}
+                                {a.payment_method ? ` · ${a.payment_method}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {/* Offered once the refunds of this payment are known, so the amount left is right. */}
+                              {a.status === 'succeeded' && refunds.isSuccess && (
+                                <RefundPayment
+                                  payment={{
+                                    id: a.id, amount: Number(a.amount), currency: a.currency, reference_number: a.reference_number,
+                                    retailerName: a.retailer?.name || 'Retailer not found',
+                                  }}
+                                  refunds={ofPayment} onChanged={refundsChanged}
+                                />
+                              )}
+                              <Badge variant={shown(a) === 'succeeded' ? 'default' : 'secondary'}>{STATUS_LABEL[shown(a)]}</Badge>
+                            </div>
+                          </div>
+                          <RefundHistory refunds={ofPayment} onChanged={refundsChanged} />
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </CardContent>

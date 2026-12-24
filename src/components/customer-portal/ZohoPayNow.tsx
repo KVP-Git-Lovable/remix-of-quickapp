@@ -1,14 +1,14 @@
 import { useCallback, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { CheckCircle2, CircleAlert, Clock, FlaskConical, Loader2, Wallet } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Clock, FlaskConical, Loader2, Undo2, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import { formatCurrency } from '@/lib/money';
 import {
-  METHOD_LABEL, PaymentRefusal, STATUS_LABEL, checkPayment, fetchPaymentAccess, openCheckout, startPayment,
+  METHOD_LABEL, PaymentRefusal, STATUS_LABEL, paymentStatusLabel, checkPayment, fetchPaymentAccess, openCheckout, startPayment,
   type OnlinePayment, type OnlinePaymentStatus, type PaymentResult,
 } from '@/lib/zohoPayments';
 
@@ -160,10 +160,15 @@ export function OnlinePaymentHistory({ payments, className }: { payments: Online
                 {p.payment_method ? ` · ${METHOD_LABEL[p.payment_method] ?? p.payment_method}` : ''}
                 {` · ${p.reference_number}`}
               </p>
+              {p.refund_state && (
+                <p className="text-[10px] text-muted-foreground">
+                  {formatCurrency(Number(p.refunded), p.currency)} refunded
+                </p>
+              )}
             </div>
-            <span className={cn('inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold', STATUS_TONE[p.status])}>
-              <StatusIcon status={p.status} />
-              {STATUS_LABEL[p.status]}
+            <span className={cn('inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold', p.refund_state ? STATUS_TONE.pending : STATUS_TONE[p.status])}>
+              {p.refund_state ? <Undo2 size={12} aria-hidden /> : <StatusIcon status={p.status} />}
+              {paymentStatusLabel(p)}
             </span>
           </div>
         ))}

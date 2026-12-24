@@ -166,7 +166,10 @@ const CustomerOrderDetail = () => {
   const status = statusConfig[order.status] || { label: order.status, class: 'bg-muted text-muted-foreground' };
   const SourceIcon = source.icon;
   const items = order.order_items || [];
-  const payView = orderPaymentView(order, onlinePayments?.order_payments?.find((p) => p.order_id === order.id));
+  const testPayment = onlinePayments?.order_payments?.find((p) => p.order_id === order.id);
+  const payView = orderPaymentView(order, testPayment);
+  // Refunded test payments no longer count as paid (already taken off above); shown so the history is clear.
+  const onlineRefunded = Number(testPayment?.refunded_total ?? 0) || 0;
   const pending = payView.remaining;
   const currentStep = getStepIndex(order.status);
   const isCancelled = order.status === 'cancelled';
@@ -296,6 +299,12 @@ const CustomerOrderDetail = () => {
             <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
               <span>Paid online (test payment)</span>
               <span>₹{payView.paidOnline.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+            </div>
+          )}
+          {onlineRefunded > 0 && (
+            <div className="flex justify-between text-muted-foreground">
+              <span>Refunded (test payment)</span>
+              <span>₹{onlineRefunded.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
             </div>
           )}
           {pending > 0 && (

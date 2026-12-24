@@ -37033,6 +37033,7 @@ export type Database = {
           payment_id: string | null
           payments_session_id: string | null
           received_at: string
+          refund_id: string | null
         }
         ComputedFields: never
         Insert: {
@@ -37046,6 +37047,7 @@ export type Database = {
           payment_id?: string | null
           payments_session_id?: string | null
           received_at?: string
+          refund_id?: string | null
         }
         Update: {
           attempt_id?: string | null
@@ -37058,10 +37060,92 @@ export type Database = {
           payment_id?: string | null
           payments_session_id?: string | null
           received_at?: string
+          refund_id?: string | null
         }
         Relationships: [
           {
             foreignKeyName: "zoho_payment_events_attempt_id_fkey"
+            columns: ["attempt_id"]
+            isOneToOne: false
+            referencedRelation: "zoho_payment_attempts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      zoho_payment_refunds: {
+        Row: {
+          amount: number
+          attempt_id: string
+          confirmed_at: string | null
+          confirmed_via: string | null
+          created_at: string
+          currency: string
+          environment: string
+          failure_reason: string | null
+          id: string
+          note: string | null
+          payment_id: string
+          reason: string
+          reference_number: string
+          request_key: string
+          requested_by: string | null
+          retailer_id: string
+          source: string
+          status: string
+          updated_at: string
+          zoho_refund_id: string | null
+          zoho_status: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          attempt_id: string
+          confirmed_at?: string | null
+          confirmed_via?: string | null
+          created_at?: string
+          currency?: string
+          environment?: string
+          failure_reason?: string | null
+          id?: string
+          note?: string | null
+          payment_id: string
+          reason?: string
+          reference_number: string
+          request_key: string
+          requested_by?: string | null
+          retailer_id: string
+          source?: string
+          status?: string
+          updated_at?: string
+          zoho_refund_id?: string | null
+          zoho_status?: string | null
+        }
+        Update: {
+          amount?: number
+          attempt_id?: string
+          confirmed_at?: string | null
+          confirmed_via?: string | null
+          created_at?: string
+          currency?: string
+          environment?: string
+          failure_reason?: string | null
+          id?: string
+          note?: string | null
+          payment_id?: string
+          reason?: string
+          reference_number?: string
+          request_key?: string
+          requested_by?: string | null
+          retailer_id?: string
+          source?: string
+          status?: string
+          updated_at?: string
+          zoho_refund_id?: string | null
+          zoho_status?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "zoho_payment_refunds_attempt_id_fkey"
             columns: ["attempt_id"]
             isOneToOne: false
             referencedRelation: "zoho_payment_attempts"
