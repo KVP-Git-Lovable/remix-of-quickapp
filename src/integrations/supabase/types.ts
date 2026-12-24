@@ -36958,6 +36958,7 @@ export type Database = {
           environment: string
           failure_reason: string | null
           id: string
+          order_id: string | null
           payment_id: string | null
           payment_method: string | null
           payments_session_id: string | null
@@ -36981,6 +36982,7 @@ export type Database = {
           environment?: string
           failure_reason?: string | null
           id?: string
+          order_id?: string | null
           payment_id?: string | null
           payment_method?: string | null
           payments_session_id?: string | null
@@ -37003,6 +37005,7 @@ export type Database = {
           environment?: string
           failure_reason?: string | null
           id?: string
+          order_id?: string | null
           payment_id?: string | null
           payment_method?: string | null
           payments_session_id?: string | null

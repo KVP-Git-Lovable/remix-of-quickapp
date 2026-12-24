@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
+  CHECKOUT_OPEN_TIMEOUT_MS, PaymentRefusal, openCheckout, orderOutstanding, orderPayNowOffered, paymentAllowsOrder, widgetMethodFor, type PaymentResult,
 } from './zohoPayments';
 
 describe('pay first for every retailer', () => {
@@ -15,6 +15,28 @@ describe('pay first for every retailer', () => {
     expect(paymentAllowsOrder(paid, 'cart', 'cart', 100)).toBe(true);
     expect(paymentAllowsOrder(paid, 'cart', 'changed', 100)).toBe(false);
     expect(paymentAllowsOrder(paid, 'cart', 'cart', 101)).toBe(false);
+  });
+});
+
+describe('Pay Now on an order in My Orders', () => {
+  const order = { status: 'confirmed', payment_status: 'pending', total_amount: 380, amount_collected: 0 };
+  it('is offered for a pending order, for exactly what is still owed', () => {
+    expect(orderPayNowOffered(order)).toBe(true);
+    expect(orderOutstanding(order)).toBe(380);
+    expect(orderOutstanding({ ...order, total_amount: '651.00', amount_collected: '150.50' })).toBe(500.5);
+  });
+  it('is not offered for a fully paid order', () => {
+    expect(orderPayNowOffered({ ...order, payment_status: 'paid' })).toBe(false);
+    expect(orderPayNowOffered({ ...order, amount_collected: 380 })).toBe(false);
+  });
+  it('is not offered for a cancelled order', () => {
+    expect(orderPayNowOffered({ ...order, status: 'cancelled' })).toBe(false);
+  });
+  it('is not offered again once a test payment was received, but is after a failed or closed one', () => {
+    expect(orderPayNowOffered(order, { status: 'succeeded' })).toBe(false);
+    for (const status of ['pending', 'failed', 'cancelled', 'expired'] as const) {
+      expect(orderPayNowOffered(order, { status })).toBe(true);
+    }
   });
 });
 

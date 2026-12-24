@@ -148,3 +148,6 @@ verify_jwt = false
 
 [functions.zoho-payment-webhook]
 verify_jwt = false
+
+[functions.zoho-payment-order-session]
+verify_jwt = false

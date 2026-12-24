@@ -1,0 +1,114 @@
+import { useCallback, useState, type MouseEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { FlaskConical, Loader2, Wallet } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { formatCurrency } from '@/lib/money';
+import {
+  PaymentRefusal, STATUS_LABEL, checkPayment, openCheckout, startOrderPayment,
+  type OnlinePaymentStatus, type OrderPayment, type PaymentResult,
+} from '@/lib/zohoPayments';
+
+interface Retailer { id: string; name: string; phone: string }
+
+interface OrderPayNowProps {
+  retailer: Retailer;
+  orderId: string;
+  /** What the card shows as pending; the server charges only when the order says the same. */
+  amount: number;
+  /** Tells the orders apart for someone who cannot see the card. */
+  orderLabel: string;
+  className?: string;
+}
+
+/**
+ * Pay Now on an order card in My Orders. Test payments only (Zoho Payments
+ * Sandbox): the order, its payment status and its pending amount stay as they are.
+ */
+export function OrderPayNowButton({ retailer, orderId, amount, orderLabel, className }: OrderPayNowProps) {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const pay = useCallback(async (event: MouseEvent) => {
+    // The card around the button opens the order; the button only pays.
+    event.stopPropagation();
+    if (busy) return;
+    const who = { retailerId: retailer.id, phone: retailer.phone };
+    setBusy(true);
+    try {
+      const session = await startOrderPayment(who, orderId, amount);
+      // No method is passed on: the retailer chooses it in Zoho's window.
+      const outcome = await openCheckout(session, { name: retailer.name, phone: retailer.phone });
+      // Whatever the window reported, only the server's check counts.
+      let result: PaymentResult = await checkPayment(who, session.attempt_id, outcome === 'done' ? undefined : outcome);
+      for (let i = 0; i < 3 && outcome === 'done' && result.status === 'pending'; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        result = await checkPayment(who, session.attempt_id);
+      }
+      const paid = formatCurrency(Number(result.amount), result.currency);
+      if (result.status === 'succeeded') {
+        toast.success(`Test payment of ${paid} received for this order. The order itself is unchanged.`);
+      } else if (result.status === 'cancelled') {
+        toast('Payment cancelled. Nothing was paid.');
+      } else if (result.status === 'pending' && outcome !== 'done') {
+        toast(result.reason || 'The payment was not completed. You can tap Pay Now to try again.');
+      } else if (result.status === 'pending') {
+        toast('We are still waiting for the payment result. It will show on this order in a moment.');
+      } else {
+        toast.error(result.reason || 'The payment did not go through. Nothing was paid.');
+      }
+    } catch (err) {
+      const refusal = err instanceof PaymentRefusal ? err : null;
+      if (refusal?.code === 'amount_changed' || refusal?.code === 'nothing_to_pay' || refusal?.code === 'order_cancelled') {
+        queryClient.invalidateQueries({ queryKey: ['customer-orders', retailer.id] });
+      }
+      toast.error(refusal?.message || 'The payment could not be started. Please try again.');
+    } finally {
+      setBusy(false);
+      queryClient.invalidateQueries({ queryKey: ['zoho-payment-access', retailer.id] });
+    }
+  }, [busy, retailer.id, retailer.phone, retailer.name, orderId, amount, queryClient]);
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className={cn('h-7 gap-1 rounded-full border-primary/40 px-2.5 text-xs font-semibold text-primary', className)}
+      onClick={pay}
+      disabled={busy}
+      aria-label={`Pay Now: ${formatCurrency(amount, 'INR')} for the order of ${orderLabel}`}
+    >
+      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Wallet size={14} aria-hidden />}
+      {busy ? 'Opening…' : 'Pay Now'}
+    </Button>
+  );
+}
+
+const NOTE_TONE: Record<OnlinePaymentStatus, string> = {
+  succeeded: 'text-emerald-700 dark:text-emerald-400',
+  failed: 'text-rose-700 dark:text-rose-300',
+  cancelled: 'text-muted-foreground',
+  expired: 'text-muted-foreground',
+  pending: 'text-amber-800 dark:text-amber-300',
+  created: 'text-amber-800 dark:text-amber-300',
+};
+
+const NOTE_TEXT: Record<OnlinePaymentStatus, string> = {
+  ...STATUS_LABEL,
+  succeeded: 'received',
+};
+
+/** The result of the test payment made for an order, shown on its card. */
+export function OrderPaymentNote({ payment, className }: { payment: OrderPayment; className?: string }) {
+  return (
+    <p className={cn('flex items-center gap-1 text-[11px] font-medium', NOTE_TONE[payment.status], className)}>
+      <FlaskConical size={11} className="shrink-0" aria-hidden />
+      <span className="truncate">
+        Test payment {NOTE_TEXT[payment.status].toLowerCase()}
+        {` · ${formatCurrency(Number(payment.amount), payment.currency)} · ${payment.reference_number}`}
+      </span>
+    </p>
+  );
+}

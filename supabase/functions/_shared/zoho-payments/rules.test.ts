@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { decideStatus, hmacSha256Hex, isSandboxAnswer, parseSignatureHeader, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
+import { decideStatus, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
 
 Deno.test("a webhook is accepted only with the signature of '<t>.<body>'", async () => {
   const key = "test-signing-key";
@@ -64,4 +64,15 @@ Deno.test("a session is closed when its time is over, its five tries are used or
 Deno.test("an answer marked live is never used", () => {
   assertEquals(isSandboxAnswer({ live_mode: false }, { amount: "1" }, null), true);
   assertEquals(isSandboxAnswer({ amount: "1" }, { live_mode: true }), false);
+});
+
+Deno.test("an order can be paid for exactly what is still owed, unless it is cancelled or paid", () => {
+  const order = { status: "confirmed", payment_status: "pending", total_amount: 380, amount_collected: 0 };
+  assertEquals(orderOutstanding(order), { payable: true, amount: 380, code: null });
+  assertEquals(orderOutstanding({ ...order, payment_status: "partial", total_amount: "651.00", amount_collected: "150.50" }).amount, 500.5);
+  assertEquals(orderOutstanding({ ...order, status: "cancelled" }).code, "order_cancelled");
+  assertEquals(orderOutstanding({ ...order, payment_status: "paid" }).code, "nothing_to_pay");
+  assertEquals(orderOutstanding({ ...order, amount_collected: 380 }).payable, false);
+  assertEquals(orderOutstanding({ ...order, amount_collected: 500 }).payable, false);
+  assertEquals(orderOutstanding({ ...order, currency_code: "USD" }).code, "currency_not_supported");
 });

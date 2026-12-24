@@ -18,6 +18,9 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { cn } from '@/lib/utils';
+import { useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
+import { OrderPayNowButton, OrderPaymentNote } from '@/components/customer-portal/OrderPayNow';
+import { orderOutstanding, orderPayNowOffered } from '@/lib/zohoPayments';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -92,6 +95,13 @@ const CustomerOrders = () => {
     },
     staleTime: 30_000,
   });
+
+  // Test payments started from an order, by order (Zoho Payments Sandbox).
+  const { data: onlinePayments } = useOnlinePayments(retailer);
+  const orderPayments = useMemo(
+    () => new Map((onlinePayments?.order_payments ?? []).map((p) => [p.order_id, p])),
+    [onlinePayments],
+  );
 
   const timeFilteredOrders = useMemo(() => {
     const now = new Date();
@@ -224,6 +234,8 @@ const CustomerOrders = () => {
             const status = statusConfig[order.status] || { label: order.status, class: 'bg-muted text-muted-foreground' };
             const SourceIcon = source.icon;
             const pending = Math.max(0, Number(order.total_amount || 0) - Number(order.amount_collected || 0));
+            const testPayment = orderPayments.get(order.id);
+            const canPay = !!onlinePayments?.enabled && orderPayNowOffered(order, testPayment);
             return (
               <Card
                 key={order.id}
@@ -253,7 +265,17 @@ const CustomerOrders = () => {
                       {format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
                       {order.order_items?.length ? ` • ${order.order_items.length} items` : ''}
                     </p>
+                    {testPayment && <OrderPaymentNote payment={testPayment} className="mt-1" />}
                   </div>
+                  {canPay && (
+                    <OrderPayNowButton
+                      retailer={retailer}
+                      orderId={order.id}
+                      amount={orderOutstanding(order)}
+                      orderLabel={format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
+                      className="mr-1 shrink-0"
+                    />
+                  )}
                   <ChevronRight size={18} className="text-muted-foreground shrink-0" />
                 </div>
               </Card>

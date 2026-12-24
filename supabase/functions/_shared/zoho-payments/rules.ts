@@ -119,3 +119,24 @@ export function samePhone(a: string | null | undefined, b: string | null | undef
   const x = last10(a);
   return x.length === 10 && x === last10(b);
 }
+
+export interface OrderForPayment {
+  status: string | null;
+  payment_status: string | null;
+  total_amount: number | string | null;
+  amount_collected: number | string | null;
+  currency_code?: string | null;
+}
+
+/**
+ * What can still be paid for an order from My Orders: the order's total less
+ * what was collected, as the order card shows it. A cancelled or fully paid
+ * order has nothing to pay. Only read from the order, which is never changed.
+ */
+export function orderOutstanding(o: OrderForPayment): { payable: boolean; amount: number; code: string | null } {
+  const amount = Math.round((Math.max(0, (Number(o.total_amount) || 0) - (Number(o.amount_collected) || 0)) + Number.EPSILON) * 100) / 100;
+  if ((o.status ?? "").toLowerCase() === "cancelled") return { payable: false, amount: 0, code: "order_cancelled" };
+  if ((o.payment_status ?? "").toLowerCase() === "paid" || !(amount > 0)) return { payable: false, amount: 0, code: "nothing_to_pay" };
+  if ((o.currency_code ?? "INR").toUpperCase() !== "INR") return { payable: false, amount, code: "currency_not_supported" };
+  return { payable: true, amount, code: null };
+}

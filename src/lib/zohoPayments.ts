@@ -20,7 +20,20 @@ export interface OnlinePayment {
   created_at: string;
 }
 
-export interface PaymentAccess { enabled: boolean; payments: OnlinePayment[] }
+/** A payment started from an order in My Orders: a success if there is one, otherwise the newest attempt. */
+export interface OrderPayment {
+  order_id: string;
+  id: string;
+  reference_number: string;
+  status: OnlinePaymentStatus;
+  amount: string;
+  currency: string;
+  payment_method: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface PaymentAccess { enabled: boolean; payments: OnlinePayment[]; order_payments?: OrderPayment[] }
 
 export interface PaymentSession {
   attempt_id: string;
@@ -86,6 +99,35 @@ export const startPayment = (who: Who, expectedTotal: number) =>
   call<PaymentSession>('zoho-payment-create-session', {
     retailer_id: who.retailerId, phone: who.phone, expected_total: expectedTotal,
   });
+
+/** Starts a test payment for what is still owed on one order; the server reads the amount from the order itself. */
+export const startOrderPayment = (who: Who, orderId: string, expectedAmount: number) =>
+  call<PaymentSession>('zoho-payment-order-session', {
+    retailer_id: who.retailerId, phone: who.phone, order_id: orderId, expected_amount: expectedAmount,
+  });
+
+export interface PayableOrder {
+  status?: string | null;
+  payment_status?: string | null;
+  total_amount?: number | string | null;
+  amount_collected?: number | string | null;
+}
+
+/** What is still owed on an order, as its card shows it. */
+export const orderOutstanding = (order: PayableOrder): number =>
+  Math.round(Math.max(0, (Number(order.total_amount) || 0) - (Number(order.amount_collected) || 0)) * 100) / 100;
+
+/**
+ * Pay Now is offered on an order that still has an amount pending, is not
+ * cancelled and has no test payment received yet. The server checks the same
+ * again (orderOutstanding in supabase/functions/_shared/zoho-payments/rules.ts).
+ */
+export function orderPayNowOffered(order: PayableOrder, payment?: Pick<OrderPayment, 'status'> | null): boolean {
+  if ((order.status ?? '').toLowerCase() === 'cancelled') return false;
+  if ((order.payment_status ?? '').toLowerCase() === 'paid') return false;
+  if (payment?.status === 'succeeded') return false;
+  return orderOutstanding(order) > 0;
+}
 
 export const checkPayment = (who: Who, attemptId: string, clientOutcome?: 'closed' | 'failed') =>
   call<PaymentResult>('zoho-payment-verify', {
