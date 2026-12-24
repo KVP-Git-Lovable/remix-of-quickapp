@@ -115,13 +115,21 @@ export async function readBody(req: Request): Promise<unknown> {
   try { return await req.json(); } catch { return null; }
 }
 
+/** The service-role client of these functions. */
+export type Db = ReturnType<typeof serviceClient>;
+/** One try in a Zoho payment session, and Zoho's record of a payment. */
+interface ZohoTry { payment_id?: string | number; status?: string }
+interface ZohoPayment extends ZohoTry {
+  payments_session_id?: string | number; amount?: number | string; currency?: string;
+  payment_method?: { type?: string }; live_mode?: boolean | string;
+}
+
 export const ATTEMPT_COLUMNS =
   "id, retailer_id, order_id, cart_hash, totals, status, amount, currency, reference_number, payments_session_id, session_expires_at, payment_id, payment_method, failure_reason, verified_at, created_at";
 
 export interface AttemptRow {
   id: string; retailer_id: string; order_id: string | null; cart_hash: string;
-  // deno-lint-ignore no-explicit-any
-  totals: any;
+  totals: { total?: number | string; cart_since?: string } | null;
   status: string; amount: number | string; currency: string; reference_number: string;
   payments_session_id: string | null; session_expires_at: string | null;
   payment_id: string | null; payment_method: string | null; failure_reason: string | null;
@@ -141,8 +149,7 @@ export class ZohoCheckFailed extends Error {
  * neither confirmed nor refused yet.
  */
 export async function settleAttempt(
-  // deno-lint-ignore no-explicit-any
-  admin: any, cfg: ZohoConfig, attempt: AttemptRow, clientOutcome: "closed" | "failed" | null = null,
+  admin: Db, cfg: ZohoConfig, attempt: AttemptRow, clientOutcome: "closed" | "failed" | null = null,
 ): Promise<{ row: AttemptRow; inFlight: boolean }> {
   if (attempt.status === "succeeded" || !attempt.payments_session_id) return { row: attempt, inFlight: false };
 
@@ -151,12 +158,10 @@ export async function settleAttempt(
     console.error("[zoho-payments] session not readable", sessionCall.status, sessionCall.data?.message ?? "");
     throw new ZohoCheckFailed("zoho_unreachable");
   }
-  // deno-lint-ignore no-explicit-any
-  const tries: any[] = sessionCall.data.payments_session.payments ?? [];
+  const tries: ZohoTry[] = sessionCall.data.payments_session.payments ?? [];
   const chosen = tries.find((p) => p.status === "succeeded") ?? tries[tries.length - 1] ?? null;
 
-  // deno-lint-ignore no-explicit-any
-  let payment: any = null;
+  let payment: ZohoPayment | null = null;
   if (chosen?.payment_id) {
     const paymentCall = await zohoCall(cfg, "GET", `/payments/${encodeURIComponent(String(chosen.payment_id))}`);
     if (paymentCall.status >= 300 || !paymentCall.data?.payment) throw new ZohoCheckFailed("zoho_unreachable");
@@ -205,8 +210,7 @@ export async function settleAttempt(
  * payment that arrived late is counted before a new one is opened.
  */
 export async function settleClosedAttempts(
-  // deno-lint-ignore no-explicit-any
-  admin: any, cfg: ZohoConfig, attempts: AttemptRow[], now: Date,
+  admin: Db, cfg: ZohoConfig, attempts: AttemptRow[], now: Date,
 ): Promise<{ attempts: AttemptRow[]; inFlight: boolean }> {
   let inFlight = false;
   let asked = 0;
@@ -224,8 +228,7 @@ export async function settleClosedAttempts(
 }
 
 /** The attempts that share a balance with this one: its order's, or its cart's. */
-// deno-lint-ignore no-explicit-any
-export async function balanceGroup(admin: any, a: Pick<AttemptRow, "retailer_id" | "order_id" | "cart_hash" | "totals">): Promise<AttemptRow[]> {
+export async function balanceGroup(admin: Db, a: Pick<AttemptRow, "retailer_id" | "order_id" | "cart_hash" | "totals">): Promise<AttemptRow[]> {
   let q = admin.from("zoho_payment_attempts").select(ATTEMPT_COLUMNS).eq("retailer_id", a.retailer_id);
   if (a.order_id) q = q.eq("order_id", a.order_id);
   else {
@@ -238,5 +241,5 @@ export async function balanceGroup(admin: any, a: Pick<AttemptRow, "retailer_id"
 }
 
 /** The database's refusal of an attempt above the balance (trigger zoho_payment_guard_balance). */
-// deno-lint-ignore no-explicit-any
-export const balanceExceeded = (error: any): boolean => String(error?.message ?? "").includes("ZOHO_BALANCE_EXCEEDED");
+export const balanceExceeded = (error: { message?: string } | null): boolean =>
+  String(error?.message ?? "").includes("ZOHO_BALANCE_EXCEEDED");
