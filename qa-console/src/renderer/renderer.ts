@@ -5,6 +5,7 @@ import { casesUi, renderCases } from "./cases.ts";
 import { button, h, keepPlace, plural, when } from "./dom.ts";
 import { addScreen, screens, type Shell } from "./screens.ts";
 import "./check.ts";
+import "./fix.ts";
 import "./records.ts";
 import "./settings.ts";
 
@@ -33,9 +34,9 @@ addScreen({
   id: "cases",
   label: "Cases",
   order: 10,
-  render: (state) => renderCases(state, shell.redraw),
+  render: (state) => renderCases(state, shell),
   badge: (state) => {
-    const undecided = state.cases.filter((item) => item.status === "failed" && item.decision === null).length;
+    const undecided = state.cases.filter((item) => (item.status === "failed" || item.status === "blocked") && item.decision === null).length;
     return undecided > 0 ? String(undecided) : "";
   },
 });
@@ -66,6 +67,11 @@ function header(state: ConsoleSnapshot): HTMLElement[] {
   if (!project.ok) parts.push(h("div", { class: "banner bad", text: project.problem }));
   if (state.needsCheck && openScreen !== "check") {
     parts.push(h("div", { class: "banner info" }, h("span", { text: state.needsCheck }), button("Open the check", () => shell.open("check"), "link")));
+  }
+  if (state.fix && openScreen !== "fix") {
+    parts.push(h("div", { class: "banner warn" },
+      h("span", { text: state.fix.question ? `The fix for ${state.fix.caseId} is waiting for your choice.` : `A fix for ${state.fix.caseId} is under way: ${state.fix.stage}` }),
+      button("Open the fix", () => shell.open("fix"), "link")));
   }
   if (state.check?.question && openScreen !== "check") {
     parts.push(h("div", { class: "banner warn" }, h("span", { text: `The check is waiting for your answer: ${state.check.question.title}` }), button("Answer", () => shell.open("check"), "link")));

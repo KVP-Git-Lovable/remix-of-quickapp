@@ -23,6 +23,7 @@ import {
   type SearchRequest, type ToolsView,
 } from "../shared/ipc.ts";
 import { CheckRun } from "./check.ts";
+import { FixRun } from "./fix.ts";
 
 export interface ControllerPorts {
   app: { name: string; version: string; packaged: boolean };
@@ -86,6 +87,7 @@ export class ConsoleController {
   #outside: { repo: string; testsprite: TestSpritePort; readonly: ReadonlyPort } | null = null;
   readonly claude: ClaudePort;
   #check: CheckRun | null = null;
+  #fix: FixRun | null = null;
   #settingUp = false;
 
   constructor(ports: ControllerPorts) {
@@ -139,6 +141,7 @@ export class ConsoleController {
   async init(): Promise<void> {
     await this.refresh(true);
     this.#runBackup(false);
+    await this.#resumeFix();
     void this.refreshTools(true);
     this.#timers.push(
       setInterval(() => { void this.refresh(Date.now() - this.#fetchedAt > FETCH_EVERY_MS); }, LOOK_EVERY_MS),
@@ -157,6 +160,7 @@ export class ConsoleController {
   async shutDown(): Promise<void> {
     this.dispose();
     await this.#check?.stop();
+    await this.#fix?.close();
     if (this.#outside) {
       this.#outside.testsprite.stop();
       await this.#outside.readonly.stop().catch(() => {});
@@ -313,8 +317,101 @@ export class ConsoleController {
     return this.#check?.active === true;
   }
 
-  // The parts later sections fill in. ---------------------------------------------
-  fixView(): FixView | null { return null; }
+  // --- decisions and fixes -------------------------------------------------------------
+
+  fixView(): FixView | null {
+    return this.#fix?.view ?? null;
+  }
+
+  get fixActive(): boolean {
+    return this.#fix?.active === true;
+  }
+
+  /** Approve, Decline, Ignore or Un-ignore for one case. Nothing here happens without the user's press. */
+  async decide(request: DecideRequest): Promise<Result> {
+    const item = this.cases.find((candidate) => candidate.id === request.caseId);
+    if (!item) return { ok: false, message: `${request.caseId} is not one of the cases.` };
+    if (this.checkActive) return { ok: false, message: "A check is running. Decide when it has ended." };
+    if (this.#fix?.caseId === item.id) return { ok: false, message: `A fix for ${item.id} is open. Finish it on the Fix tab first.` };
+    const write = (text: string) => {
+      this.store.append({
+        type: "decision", caseId: item.id, checkId: this.store.memory().lastCheck?.id ?? "", text,
+        data: { decision: request.decision, note: request.note, status: item.status, reason: item.reason, head: this.project.head, title: item.title },
+      });
+      this.readCases();
+      this.changed();
+    };
+    if (request.decision === "unignore") {
+      if (item.decision !== "ignored") return { ok: false, message: `${item.id} is not ignored.` };
+      write(`${item.id} is no longer ignored: it runs in the next check and is raised again when it does not pass.`);
+      return { ok: true };
+    }
+    if (item.decision === "ignored") return { ok: false, message: `${item.id} is ignored. Un-ignore it first.` };
+    if (item.status !== "failed" && item.status !== "blocked") return { ok: false, message: "Only a case that failed or could not run needs a decision." };
+    const note = request.note ? ` Note: ${request.note}` : "";
+    if (request.decision === "decline") {
+      write(`${item.id} was declined: nothing is changed now, and it is shown again in the next check.${note}`);
+      return { ok: true };
+    }
+    if (request.decision === "ignore") {
+      write(`${item.id} is ignored: accepted as it is, not run and not raised again until it is un-ignored.${note}`);
+      return { ok: true };
+    }
+    // Approve: the one way a fix starts.
+    if (this.isWorking()) return { ok: false, message: "A check or another fix is under way. One at a time." };
+    await this.refresh(false);
+    if (!this.project.ok) return { ok: false, message: this.project.problem || NOT_READY.message };
+    if (this.project.uncommitted.length > 0) {
+      return { ok: false, message: `The project folder has changes that are not committed (${this.project.uncommitted.slice(0, 5).join(", ")}). A fix starts from committed code, so that its commit holds only the fix.` };
+    }
+    const claude = await this.refreshClaude();
+    if (!claude.found || !claude.signedIn) return { ok: false, message: claude.problem || "Claude Code is not ready." };
+    const current = this.cases.find((candidate) => candidate.id === item.id) ?? item;
+    write(`A fix for ${item.id} was approved.${note}`);
+    const fix = new FixRun(this, current);
+    this.#fix = fix;
+    this.#notice = null;
+    this.changed();
+    void fix.run();
+    return { ok: true };
+  }
+
+  async answerFix(answer: AnswerRequest): Promise<Result> {
+    if (!this.#fix?.active) return { ok: false, message: "No fix is waiting for an answer." };
+    return this.#fix.answer(answer);
+  }
+
+  /** Called by a fix when it is over (accepted, discarded, or the console is closing). */
+  async fixEnded(fix: FixRun): Promise<void> {
+    try {
+      await this.refresh(false);
+    } finally {
+      if (this.#fix === fix) this.#fix = null;
+      this.changed();
+    }
+  }
+
+  /** A fix that was open when the console was closed is taken up again where the user can judge it. */
+  async #resumeFix(): Promise<void> {
+    const open = this.store.memory().openFix;
+    if (!open || this.#fix || !this.project.ok) return;
+    const changed = (await this.git().changes()).map((change) => change.path);
+    if (!open.files.some((file) => changed.includes(file))) {
+      this.store.append({
+        type: "fix_discarded", caseId: open.caseId, checkId: open.fixId,
+        text: `The fix for ${open.caseId} was open when the console was closed; its changes are no longer in the project folder, so it is closed without a commit.`,
+        data: { fixId: open.fixId, reason: "The console was closed while the fix was open, and its changes were not in the folder afterwards.", rounds: open.round, files: open.files },
+      });
+      this.readCases();
+      return;
+    }
+    const item = this.cases.find((candidate) => candidate.id === open.caseId);
+    if (!item) return;
+    const fix = new FixRun(this, item, open).resumeWith(open.files);
+    this.#fix = fix;
+    void fix.run();
+  }
+
   gateView(): GateView {
     return { open: false, blockers: ["The check is not part of this version yet."], declined: [], ignored: [], passed: 0, total: this.cases.length };
   }
@@ -453,7 +550,7 @@ export class ConsoleController {
 
   /** True while something runs that the settings must not change under. */
   isWorking(): boolean {
-    return this.checkActive || this.#settingUp;
+    return this.checkActive || this.#settingUp || this.fixActive;
   }
 
   // --- the record and its daily copy ---------------------------------------------
@@ -496,8 +593,6 @@ export class ConsoleController {
 
   // --- requests that later sections answer ------------------------------------------
   async exportRecords(_request: ExportRequest): Promise<Result<{ file: string }>> { return { ok: false, message: "Not part of this version yet." }; }
-  async decide(_request: DecideRequest): Promise<Result> { return { ok: false, message: "Not part of this version yet." }; }
-  async answerFix(_answer: AnswerRequest): Promise<Result> { return { ok: false, message: "No fix is waiting for an answer." }; }
   async previewPush(): Promise<PushPreview> {
     return { ok: false, problem: "Not part of this version yet.", from: "", to: "", head: "", commits: [], stat: "", declined: [], consequences: [] };
   }

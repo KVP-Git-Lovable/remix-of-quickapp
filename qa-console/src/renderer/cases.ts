@@ -1,6 +1,7 @@
 // The Cases screen: TestSprite's cases and their results in plain words.
 import type { CaseStatus, CaseView, ConsoleSnapshot } from "../shared/ipc.ts";
 import { button, h, plural, when } from "./dom.ts";
+import type { Shell } from "./screens.ts";
 
 export const STATUS_WORDS: Record<CaseStatus, string> = {
   passed: "Passed",
@@ -26,7 +27,7 @@ export interface CasesUi {
 export const casesUi: CasesUi = { filter: "all", area: "", text: "", open: new Set() };
 
 /** Extra buttons and blocks for a case, added by the sections that decide and fix. */
-export type CaseExtras = (item: CaseView, snapshot: ConsoleSnapshot) => HTMLElement | null;
+export type CaseExtras = (item: CaseView, snapshot: ConsoleSnapshot, shell: Shell) => HTMLElement | null;
 let extras: CaseExtras = () => null;
 export function setCaseExtras(next: CaseExtras): void { extras = next; }
 
@@ -40,7 +41,7 @@ function shown(item: CaseView): boolean {
   const ui = casesUi;
   if (ui.area && item.area !== ui.area) return false;
   if (ui.filter === "ignored" && item.decision !== "ignored") return false;
-  if (ui.filter === "undecided" && !(item.status === "failed" && item.decision === null)) return false;
+  if (ui.filter === "undecided" && !((item.status === "failed" || item.status === "blocked") && item.decision === null)) return false;
   if (ui.filter !== "all" && ui.filter !== "ignored" && ui.filter !== "undecided" && (item.status !== ui.filter || item.decision === "ignored")) return false;
   const words = ui.text.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
@@ -55,7 +56,8 @@ function list(title: string, items: string[], ordered: boolean): HTMLElement | n
     h(ordered ? "ol" : "ul", {}, ...items.map((item) => h("li", { text: item }))));
 }
 
-function card(item: CaseView, snapshot: ConsoleSnapshot, redraw: () => void): HTMLElement {
+function card(item: CaseView, snapshot: ConsoleSnapshot, shell: Shell): HTMLElement {
+  const redraw = shell.redraw;
   const open = casesUi.open.has(item.id);
   const head = h("button", {
     class: "case-head", attrs: { type: "button", "aria-expanded": String(open) },
@@ -101,12 +103,13 @@ function card(item: CaseView, snapshot: ConsoleSnapshot, redraw: () => void): HT
       h("h4", { text: "Fixes made for this case" }),
       h("ul", {}, ...item.fixes.map((fix) => h("li", { text: `${when(fix.at)} — commit ${fix.commit.slice(0, 8)}: ${fix.summary}` })))) : null,
     item.discarded > 0 ? h("p", { class: "muted", text: `${plural(item.discarded, "fix", "fixes")} for this case ${item.discarded === 1 ? "was" : "were"} discarded. The Records screen has the reasons.` }) : null,
-    extras(item, snapshot)) : null;
+    extras(item, snapshot, shell)) : null;
 
   return h("article", { class: `case ${open ? "open" : ""}` }, head, body);
 }
 
-export function renderCases(snapshot: ConsoleSnapshot, redraw: () => void): HTMLElement {
+export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElement {
+  const redraw = shell.redraw;
   const cases = snapshot.cases;
   const root = h("section", { class: "screen" });
   if (snapshot.planProblem) root.append(h("div", { class: "banner warn", text: snapshot.planProblem }));
@@ -118,7 +121,7 @@ export function renderCases(snapshot: ConsoleSnapshot, redraw: () => void): HTML
   const active = cases.filter((item) => item.decision !== "ignored");
   const count = (status: CaseStatus) => active.filter((item) => item.status === status).length;
   const ignored = cases.length - active.length;
-  const undecided = active.filter((item) => item.status === "failed" && item.decision === null).length;
+  const undecided = active.filter((item) => (item.status === "failed" || item.status === "blocked") && item.decision === null).length;
   const chips: [CasesUi["filter"], string][] = [
     ["all", `All ${cases.length}`],
     ["passed", `Passed ${count("passed")}`],
@@ -155,7 +158,7 @@ export function renderCases(snapshot: ConsoleSnapshot, redraw: () => void): HTML
         h("span", { class: "muted", text: `${plural(inArea.length, "case")}${pages.length > 0 ? ` · ${pages.join(", ")}` : ""}` }),
         button("Open all", () => { for (const item of inArea) casesUi.open.add(item.id); redraw(); }, "link"),
         button("Close all", () => { for (const item of inArea) casesUi.open.delete(item.id); redraw(); }, "link")),
-      ...inArea.map((item) => card(item, snapshot, redraw))));
+      ...inArea.map((item) => card(item, snapshot, shell))));
   }
   return root;
 }

@@ -50,6 +50,61 @@ async function walkThrough() {
       report.screens.push({ label, file, text });
     }
     report.header = await window.webContents.executeJavaScript("document.getElementById('top').innerText");
+
+    // Screens that only exist in the middle of a check or a fix are drawn from a
+    // made-up state, sent to the window the way the console sends its own. Nothing
+    // is started and nothing is written: it only shows that the window can draw them.
+    const real = started.controller.getSnapshot();
+    const sample = {
+      ...real,
+      check: {
+        id: "check-sample", startedAt: new Date().toISOString(), finishedAt: null, state: "asking", head: real.project.head,
+        steps: [
+          { key: "free", title: "Free checks: type check, lint, build and unit tests", state: "ok", summary: "All four passed.", items: ["Type check", "Lint", "Build", "Unit tests"].map((name) => ({ name, ok: true, detail: "" })), lines: [] },
+          { key: "readonly", title: "Read-only copy of the development code", state: "ok", summary: "Built, served on this PC and confirmed as a read-only test session.", items: [], lines: [] },
+          { key: "existing", title: "Existing cases", state: "asking", summary: "", items: [], lines: [] },
+          { key: "feature", title: "Cases for the new feature", state: "waiting", summary: "", items: [], lines: [] },
+          { key: "pages", title: "Pages the change affects", state: "waiting", summary: "", items: [], lines: [] },
+        ],
+        question: {
+          kind: "run_existing", title: "Run the existing cases?", text: "26 cases are waiting. TestSprite runs them three at a time against the read-only copy, and every case costs credits.",
+          areas: [{ name: "Sign-in", cases: 4, selected: true }, { name: "Orders", cases: 6, selected: true }],
+          options: [{ id: "run", label: "Run the ticked areas", primary: true }, { id: "skip", label: "Skip this run" }, { id: "stop", label: "Stop the check", danger: true }],
+        },
+        pages: null, summary: "",
+      },
+      fix: {
+        caseId: "TC000", title: "A made-up case for this picture", round: 2, maxRounds: 5, state: "review",
+        stage: "TC000 passes with this change. TestSprite credits used by this fix: 2 (125.8 left).",
+        explanation: "The list was read before the sign-in had finished, so it stayed empty.\nIt now waits for the session. Changed: src/pages/Sample.tsx.",
+        files: [{ path: "src/pages/Sample.tsx", kind: "changed",
+          before: Array.from({ length: 14 }, (_, i) => i === 6 ? "  const rows = load();" : `  // line ${i + 1}`).join("\n"),
+          after: Array.from({ length: 14 }, (_, i) => i === 6 ? "  const session = useSession();\n  const rows = session ? load() : [];" : `  // line ${i + 1}`).join("\n") }],
+        results: [{ caseId: "TC000", title: "A made-up case for this picture", status: "passed", reason: "" }, { caseId: "TC001", title: "Another made-up case", status: "failed", reason: "The total was not shown." }],
+        problem: "", canRetry: true, lines: [],
+        question: { kind: "fix_review", title: "Accept this fix, try again, or discard it?", text: "Accept makes one commit \"Fix TC000: ...\" with exactly the file below.", textLabel: "A note for the next try, or why you discard (optional)",
+          options: [{ id: "accept", label: "Accept", primary: true }, { id: "retry", label: "Try again" }, { id: "discard", label: "Discard", danger: true }] },
+      },
+    };
+    started.controller.dispose();
+    window.webContents.send("qac:snapshot", sample);
+    await wait(400);
+    report.samples = [];
+    for (const label of ["Check", "Fix", "Cases"]) {
+      const at = labels.indexOf(label);
+      if (at < 0) continue;
+      await window.webContents.executeJavaScript(`document.querySelectorAll('#tabs .tab')[${at}].click()`);
+      await wait(500);
+      if (label === "Cases") {
+        await window.webContents.executeJavaScript("(() => { const chips = [...document.querySelectorAll('.chip')]; chips.find((chip) => chip.textContent.startsWith('Failed'))?.click(); })()");
+        await wait(300);
+        await window.webContents.executeJavaScript("(() => { const open = document.querySelector('.case.open .case-head'); if (!open) document.querySelector('.case-head')?.click(); document.querySelector('.decide')?.scrollIntoView({ block: 'center' }); })()");
+        await wait(300);
+      }
+      const file = join(outDir, `sample-${label.toLowerCase()}.png`);
+      writeFileSync(file, (await window.webContents.capturePage()).toPNG());
+      report.samples.push({ label, file, text: await window.webContents.executeJavaScript("document.getElementById('main').innerText.slice(0, 1200)") });
+    }
     report.snapshot = await window.webContents.executeJavaScript(`window.qac.getSnapshot().then((s) => ({
       project: s.project, cases: s.cases.length, statuses: s.cases.reduce((m, c) => (m[c.status] = (m[c.status] || 0) + 1, m), {}),
       tools: s.tools, records: s.records.count, gate: s.gate, planProblem: s.planProblem }))`);

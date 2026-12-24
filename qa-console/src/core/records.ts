@@ -80,6 +80,8 @@ export interface Memory {
   /** The last check that ran to its end: the commit it checked, and whether it ran every case that is not ignored. */
   lastFinished: { id: string; at: string; head: string; full: boolean } | null;
   lastFixAt: string | null;
+  /** A fix that was started and neither accepted nor discarded yet. */
+  openFix: { fixId: string; caseId: string; at: string; round: number; files: string[]; explanation: string } | null;
   lastPush: { at: string; head: string; branch: string } | null;
   lastBackupAt: string | null;
 }
@@ -92,8 +94,11 @@ function str(value: unknown): string {
 export function remember(records: readonly QaRecord[]): Memory {
   const memory: Memory = {
     ignored: new Map(), declined: new Map(), results: new Map(), fixes: new Map(), discarded: new Map(),
-    generated: new Map(), lastCheck: null, lastFinished: null, lastFixAt: null, lastPush: null, lastBackupAt: null,
+    generated: new Map(), lastCheck: null, lastFinished: null, lastFixAt: null, openFix: null, lastPush: null, lastBackupAt: null,
   };
+  // What each case's result was before a fix ran it again, so a discarded fix leaves no result behind.
+  const beforeFix = new Map<string, Map<string, RememberedResult | null>>();
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
   for (const record of records) {
     const data = record.data ?? {};
     const caseId = record.caseId ?? "";
@@ -113,6 +118,8 @@ export function remember(records: readonly QaRecord[]): Memory {
       case "case_result": {
         const status = str(data.status);
         if (!caseId || (status !== "passed" && status !== "failed" && status !== "blocked")) break;
+        const earlier = beforeFix.get(str(data.fixId));
+        if (earlier && !earlier.has(caseId)) earlier.set(caseId, memory.results.get(caseId) ?? null);
         memory.results.set(caseId, {
           status, at: record.at, checkId: record.checkId ?? "", head: str(data.head),
           uncommitted: data.uncommitted === true, reason: str(data.reason), link: str(data.link),
@@ -136,7 +143,21 @@ export function remember(records: readonly QaRecord[]): Memory {
         else if (decision === "approve") memory.declined.delete(caseId);
         break;
       }
+      case "fix_started":
+        memory.openFix = { fixId: str(data.fixId), caseId, at: record.at, round: 1, files: [], explanation: "" };
+        beforeFix.set(str(data.fixId), new Map());
+        break;
+      case "fix_round":
+        if (memory.openFix && memory.openFix.fixId === str(data.fixId)) {
+          memory.openFix = {
+            ...memory.openFix, round: typeof data.round === "number" ? data.round : memory.openFix.round,
+            files: strings(data.files), explanation: str(data.explanation),
+          };
+        }
+        break;
       case "fix_accepted": {
+        if (memory.openFix?.fixId === str(data.fixId)) memory.openFix = null;
+        beforeFix.delete(str(data.fixId));
         if (!caseId) break;
         const fix: RememberedFix = {
           at: record.at, commit: str(data.commit), summary: str(data.summary),
@@ -147,12 +168,19 @@ export function remember(records: readonly QaRecord[]): Memory {
         memory.lastFixAt = record.at;
         break;
       }
-      case "fix_discarded":
+      case "fix_discarded": {
+        if (memory.openFix?.fixId === str(data.fixId)) memory.openFix = null;
+        // The results the discarded fix produced are for code that no longer exists.
+        for (const [id, earlier] of beforeFix.get(str(data.fixId)) ?? []) {
+          if (earlier) memory.results.set(id, earlier); else memory.results.delete(id);
+        }
+        beforeFix.delete(str(data.fixId));
         if (!caseId) break;
         memory.discarded.set(caseId, [...(memory.discarded.get(caseId) ?? []), {
           at: record.at, reason: str(data.reason), rounds: typeof data.rounds === "number" ? data.rounds : 1,
         }]);
         break;
+      }
       case "push":
         if (data.ok === true) memory.lastPush = { at: record.at, head: str(data.head), branch: str(data.branch) };
         break;
