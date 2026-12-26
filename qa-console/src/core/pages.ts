@@ -200,3 +200,74 @@ export function matchesRoute(routePath: string, address: string): boolean {
   return new RegExp(`^${pattern}$`).test(address);
 }
 
+
+/** The files behind one page, as far as the code tells. */
+export interface CodeBehind {
+  /** The page's address in the app. */
+  page: string;
+  /** The file the page is written in ("" when it could not be found). */
+  file: string;
+  /** The parts the page is built from that few other pages use, nearest first; `pages` is how many pages use the part. */
+  parts: { path: string; pages: number }[];
+  /** How many more such parts there are. */
+  more: number;
+}
+
+/** A part used by more pages than this is shared code: a fix for one page rarely belongs there. */
+export const SHARED_BY_MOST = 4;
+
+interface Analysis { closures: Map<string, Map<string, number>>; usedBy: Map<string, number>; shell: Set<string> }
+const analyses = new WeakMap<AppMap, Analysis>();
+
+/** For every page file: what it reaches and how far away; for every file: how many page files reach it. */
+function analyse(map: AppMap): Analysis {
+  const known = analyses.get(map);
+  if (known) return known;
+  const routeFiles = new Set(map.routes.map((route) => route.file).filter((file): file is string => file !== null));
+  const shell = reach(SHELL.filter((file) => map.imports.has(file)), map.imports, routeFiles);
+  const closures = new Map<string, Map<string, number>>();
+  const usedBy = new Map<string, number>();
+  for (const start of routeFiles) {
+    const depth = new Map<string, number>([[start, 0]]);
+    const queue = [start];
+    for (let index = 0; index < queue.length; index += 1) {
+      const file = queue[index];
+      for (const next of map.imports.get(file) ?? []) {
+        if (depth.has(next)) continue;
+        depth.set(next, depth.get(file)! + 1);
+        queue.push(next);
+      }
+    }
+    closures.set(start, depth);
+    for (const file of depth.keys()) usedBy.set(file, (usedBy.get(file) ?? 0) + 1);
+  }
+  const made = { closures, usedBy, shell };
+  analyses.set(map, made);
+  return made;
+}
+
+/**
+ * The files behind the given pages: each page's own file, and the parts it is
+ * built from that at most SHARED_BY_MOST pages use. This is where the cause of
+ * a failure on that page most likely is; it is read from the import statements
+ * and promises nothing.
+ */
+export function codeBehind(map: AppMap, pagePaths: readonly string[], allowed: (path: string) => boolean = () => true, most = 6): CodeBehind[] {
+  const { closures, usedBy, shell } = analyse(map);
+  const behind: CodeBehind[] = [];
+  for (const page of pagePaths) {
+    const route = map.routes.find((candidate) => candidate.path === page);
+    if (!route) continue;
+    if (!route.file) {
+      behind.push({ page, file: "", parts: [], more: 0 });
+      continue;
+    }
+    const depth = closures.get(route.file) ?? new Map<string, number>();
+    const parts = [...depth.entries()]
+      .filter(([path]) => path !== route.file && !shell.has(path) && allowed(path) && (usedBy.get(path) ?? 0) <= SHARED_BY_MOST)
+      .sort((a, b) => a[1] - b[1] || (usedBy.get(a[0]) ?? 0) - (usedBy.get(b[0]) ?? 0) || a[0].localeCompare(b[0]))
+      .map(([path]) => ({ path, pages: usedBy.get(path) ?? 1 }));
+    behind.push({ page, file: route.file, parts: parts.slice(0, most), more: Math.max(0, parts.length - most) });
+  }
+  return behind;
+}

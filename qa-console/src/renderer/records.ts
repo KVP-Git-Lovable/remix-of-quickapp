@@ -73,6 +73,9 @@ export function setRecordsTools(next: RecordsTools): void { tools = next; }
 addScreen({
   id: "records",
   label: "Records",
+  hint: "Everything the console did and everything you decided, kept for good.",
+  icon: "records",
+  group: "keep",
   order: 30,
   opened: loadRecords,
   render(snapshot, shell) {
@@ -81,7 +84,7 @@ addScreen({
       loadRecords(shell);
     }
     return h("section", { class: "screen" },
-      h("p", { class: "lead", text: `Everything the console did and everything you decided is kept here for good: ${plural(snapshot.records.count, "record")} so far, in ${snapshot.records.file}.` }),
+      h("p", { class: "muted selectable", text: `${plural(snapshot.records.count, "record")} so far, in ${snapshot.records.file}.` }),
       snapshot.records.unreadable > 0 ? h("div", { class: "banner warn", text: `${plural(snapshot.records.unreadable, "line")} of the record could not be read. They are still in the file.` }) : null,
       backupPanel(snapshot, shell),
       tools(snapshot, shell),

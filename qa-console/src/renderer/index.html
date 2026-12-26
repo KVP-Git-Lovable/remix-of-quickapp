@@ -7,9 +7,15 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header id="top"></header>
-  <nav id="tabs" aria-label="Sections"></nav>
-  <main id="main" tabindex="-1"></main>
+  <aside id="side">
+    <div id="brand"></div>
+    <nav id="tabs" aria-label="Sections"></nav>
+    <div id="status"></div>
+  </aside>
+  <div id="stage">
+    <header id="top"></header>
+    <main id="main" tabindex="-1"></main>
+  </div>
   <div id="dialog-root"></div>
   <script type="module" src="renderer.js"></script>
 </body>

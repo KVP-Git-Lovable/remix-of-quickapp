@@ -3,7 +3,7 @@
 // confirms. The window decides nothing: the main process works out the rule
 // again at the moment of the push.
 import type { ConsoleSnapshot, PushPreview } from "../shared/ipc.ts";
-import { button, h, plural } from "./dom.ts";
+import { button, h, icon, plural } from "./dom.ts";
 import { addScreen, ask, type Shell } from "./screens.ts";
 import { addRecordsSearch } from "./search.ts";
 
@@ -55,12 +55,15 @@ function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
   const gate = state.gate;
   const project = state.project;
   const screen = h("div", { class: "screen" });
-  screen.append(h("section", { class: `panel ${gate.open ? "attention" : ""}` },
-    h("h2", { text: gate.open ? `Ready: ${project.devBranch || project.branch} can go to ${project.mainBranch}` : `Not ready to push to ${project.mainBranch} yet` }),
-    h("p", { text: `${gate.passed} of ${gate.total} cases passed in the last full check${gate.declined.length > 0 ? `, ${gate.declined.length} declined` : ""}${gate.ignored.length > 0 ? `, ${gate.ignored.length} ignored` : ""}.` }),
+  screen.append(h("section", { class: `panel gate ${gate.open ? "open" : "closed"}` },
+    h("div", { class: "gate-head" },
+      h("span", { class: "gate-mark" }, icon(gate.open ? "open" : "lock", 22)),
+      h("div", { class: "block" },
+        h("h2", { text: gate.open ? `Ready: ${project.devBranch || project.branch} can go to ${project.mainBranch}` : `Not ready to push to ${project.mainBranch} yet` }),
+        h("p", { text: `${gate.passed} of ${gate.total} cases passed in the last full check${gate.declined.length > 0 ? `, ${gate.declined.length} declined` : ""}${gate.ignored.length > 0 ? `, ${gate.ignored.length} ignored` : ""}.` }))),
     gate.blockers.length > 0 ? h("div", { class: "block" },
       h("h4", { text: "What still stands in the way" }),
-      h("ul", {}, ...gate.blockers.map((line) => h("li", { class: "selectable", text: line })))) : null,
+      h("ul", { class: "blockers" }, ...gate.blockers.map((line) => h("li", { class: "selectable", text: line })))) : null,
     gate.declined.length > 0 ? h("div", { class: "block" },
       h("h4", { text: "Declined: these do not pass, and you will be asked to confirm them" }),
       h("ul", {}, ...gate.declined.map((item) => h("li", { text: `${item.id} ${item.title}` })))) : null,
@@ -90,6 +93,9 @@ function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
 addScreen({
   id: "approve",
   label: "Final Approve",
+  hint: "The push of the checked code to the main branch, and what still stands in its way.",
+  icon: "approve",
+  group: "work",
   order: 28,
   render,
   badge: (state) => (state.gate.open ? "✓" : ""),

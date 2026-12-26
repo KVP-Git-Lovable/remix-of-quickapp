@@ -16,21 +16,23 @@ npm run dev
 
 After that, `npm run dev` in `qa-console` opens it.
 
-To have it in the Start menu instead, build the installer once with `npm run dist:win` in `qa-console`, then run `qa-console\release\QuickApp-QA-Console-Setup.exe`. The installed program asks for the project folder on its Settings tab.
+To have it in the Start menu instead, build the installer once with `npm run dist:win` in `qa-console`, then run `qa-console\release\QuickApp-QA-Console-Setup.exe`. The installed program asks for the project folder on its Settings screen.
 
 ## Before the first check (once)
 
-1. **Settings tab.** Check the project folder and the main branch. The main branch is the one approved code is pushed to; it starts as `tally_connector`. The development branch is whatever branch the project folder is on. Choose a backup folder for the daily copy of the record.
-2. **TestSprite.** The console uses the TestSprite connection Claude Code already has for this folder. On the Check tab, press **Set up TestSprite**. TestSprite's own page opens in the browser: choose the frontend, port 8080, and enter the test sign-in there. The console never asks for the sign-in and never stores it.
+1. **Settings screen.** Check the project folder and the main branch. The main branch is the one approved code is pushed to; it starts as `tally_connector`. The development branch is whatever branch the project folder is on. Choose a backup folder for the daily copy of the record.
+2. **TestSprite.** The console uses the TestSprite connection Claude Code already has for this folder. On the Check screen, press **Set up TestSprite**. TestSprite's own page opens in the browser: choose the frontend, port 8080, and enter the test sign-in there. The console never asks for the sign-in and never stores it.
 3. **Claude Code.** Open a terminal and run `claude auth login` once. Claude Code is needed for Approve and for writing cases for a new feature.
 4. **Port 8080** must be free. The console builds and serves the read-only copy of the app there itself, and stops it afterwards.
 5. **Git's sign-in to GitHub.** The final Approve pushes with git as it is set up on this PC. If git has no saved sign-in for GitHub yet, Git's own sign-in window appears at the first push; the console never sees that sign-in. To have it saved beforehand, push any branch once from a terminal.
 
-## The tabs
+## The window
 
-| Tab | What it is for |
+The side bar on the left lists the sections. Under them it shows the two branches and how many commits wait for the main branch, whether TestSprite and Claude Code are ready, and the **Look again** button, which asks the server and reads the project folder again.
+
+| Section | What it is for |
 | --- | --- |
-| Cases | Every test case: what it does, what it expects, which page it covers, and how it ended. Failed cases have the Approve, Decline and Ignore buttons. |
+| Cases | Every test case: what it does, what it expects, which page it covers with the file that page is written in, and how it ended. The counts at the top are also the filters. Failed cases name the files a fix would most likely change and have the Approve, Decline and Ignore buttons. |
 | Check | The **Run check** button and the five steps of a check as they happen. |
 | Fix | The fix that is open, if any: what changed, before and after, and the new results. |
 | Final Approve | What still stands in the way of the push, and the push itself. |
@@ -57,6 +59,12 @@ Every case that failed or could not run has three buttons:
 - **Decline**: nothing is changed now. The case is shown again in the next check.
 - **Ignore**: accepted as it is. The case is not run and not raised again until you press **Un-ignore**.
 
+## Which files a fix would change
+
+Before you approve, every case that failed or could not run lists the **files a fix would most likely change**: the file of each page the case covers, and the parts of that page that at most four pages use. The console reads this from the app's own code (the pages in `src/App.tsx` and the import statements); nothing is run for it. The list holds only files a fix is allowed to change.
+
+It is where the cause most likely is, not a promise. Claude Code gets the same list as a place to start reading and decides the exact files while it works. The files it really changed are named on the Fix screen and under the case as soon as it has changed them, and an accepted fix keeps its file names under the case and in the record.
+
 ## A fix
 
 A fix starts only by your Approve, for that one case. There are no automatic fixes.
@@ -65,7 +73,7 @@ A fix starts only by your Approve, for that one case. There are no automatic fix
 2. The console looks at every file that differs afterwards. A fix may change app code only: files under `src/`, `index.html` and `public/`. If it touched a test, `supabase/`, `tally-agent/`, a settings file, an `.env` file, the read-only guard or anything else, the console puts everything back and says so.
 3. The type check runs. If it fails, nothing is sent to TestSprite.
 4. The read-only copy is built with the change and confirmed, and the failed case runs again, together with the cases for the pages the change reaches. If that is more than three cases, the console asks first.
-5. The Fix tab shows each changed file before and after, what Claude Code said, and the new results. You choose:
+5. The Fix screen shows each changed file before and after, what Claude Code said, and the new results. You choose:
    - **Accept**: one commit named `Fix TC012: <title of the case>`, holding exactly the changed files.
    - **Try again**: Claude Code gets what happened and your note. At most 5 tries per failure.
    - **Discard**: every changed file is put back.
@@ -91,7 +99,7 @@ The push is a plain push of the checked commit. The console never forces a push 
 
 Every check, case result, decision, fix, discard and push is one line in `records.jsonl` in the folder `QuickApp QA Console` in your user folder. Lines are only added, never changed or removed. The console works out what it remembers (ignored cases, earlier fixes, the last full check) from this file each time it starts.
 
-- **Search** on the Records tab: by words, by case, by kind.
+- **Search** on the Records screen: by words, by case, by kind.
 - **Export**: the whole record or what fits the search, as a spreadsheet file (CSV) or JSON.
 - **Daily copy**: once a day into the backup folder you chose, one file per day. Earlier days are never written over.
 
@@ -135,7 +143,7 @@ test/          the tests, with stand-ins for TestSprite, Claude Code and the rea
 | --- | --- |
 | `npm test` | All tests. No credit can be spent and no real server is reached. |
 | `npm run typecheck` | Type check. |
-| `npm run smoke` | Opens the built console on the real project, visits every tab and saves pictures to `smoke-output/`. Starts no check. |
+| `npm run smoke` | Opens the built console on the real project, visits every screen and saves pictures to `smoke-output/`. Starts no check. |
 | `npm run smoke:push` | Presses the final Approve in the real window, on a throwaway repository with a throwaway "server". |
 | `npm run dist:win` | Builds the Windows installer into `release/`. |
 

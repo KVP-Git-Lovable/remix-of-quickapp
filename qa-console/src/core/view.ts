@@ -1,13 +1,16 @@
 // Turns what TestSprite wrote and what the console remembers into what the
 // window shows for each case.
 import { pagesOfCase, plain, type FileResult, type PlanCase } from "./cases.ts";
-import type { Route } from "./pages.ts";
+import { codeBehind, type AppMap } from "./pages.ts";
 import type { Memory } from "./records.ts";
 import type { CaseView } from "../shared/ipc.ts";
 
 export interface CaseInput {
   plan: readonly PlanCase[];
-  routes: readonly Route[];
+  /** The app's pages and import statements. */
+  map: AppMap;
+  /** Tells whether a fix may change a file; the files shown as "where a fix would be made" pass it. */
+  fixable?: (path: string) => boolean;
   memory: Memory;
   /** TestSprite's last run on this PC. */
   runResults: ReadonlyMap<string, FileResult>;
@@ -28,6 +31,7 @@ export function affectsApp(path: string): boolean {
 
 export function buildCases(input: CaseInput): CaseView[] {
   return input.plan.map((item) => {
+    const pages = pagesOfCase(item, input.map.routes);
     const remembered = input.memory.results.get(item.id);
     const fromRun = input.runResults.get(item.id);
     const fromReport = input.report.get(item.id);
@@ -67,7 +71,8 @@ export function buildCases(input: CaseInput): CaseView[] {
       description: item.description,
       does: item.steps.filter((step) => step.type !== "assertion").map((step) => plain(step.description)),
       expects: item.steps.filter((step) => step.type === "assertion").map((step) => plain(step.description)),
-      pages: pagesOfCase(item, input.routes),
+      pages,
+      code: codeBehind(input.map, pages, input.fixable),
       status,
       source,
       lastRunAt,
@@ -77,7 +82,7 @@ export function buildCases(input: CaseInput): CaseView[] {
       decision: ignored ? "ignored" : declined ? "declined" : null,
       decisionAt: ignored?.at ?? declined?.at ?? null,
       decisionNote: ignored?.note ?? declined?.note ?? "",
-      fixes: (input.memory.fixes.get(item.id) ?? []).map((fix) => ({ at: fix.at, commit: fix.commit, summary: fix.summary })),
+      fixes: (input.memory.fixes.get(item.id) ?? []).map((fix) => ({ at: fix.at, commit: fix.commit, summary: fix.summary, files: fix.files })),
       discarded: (input.memory.discarded.get(item.id) ?? []).length,
       generatedFor: input.memory.generated.get(item.id)?.description ?? "",
     };

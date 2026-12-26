@@ -134,7 +134,7 @@ function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
       working ? button("Stop", () => { void ask(shell, shell.api.stopCheck()); }, "danger") : null),
     h("p", { class: "muted", text: "Free checks first, then the read-only copy, then TestSprite. You are asked before any credit is spent." })));
   if (state.needsCheck && !working) screen.append(h("div", { class: "banner info" }, h("span", { text: state.needsCheck })));
-  if (state.fix !== null && !working) screen.append(h("div", { class: "banner warn", text: "A fix is open on the Fix tab. Finish it before a new check." }));
+  if (state.fix !== null && !working) screen.append(h("div", { class: "banner warn", text: "A fix is open on the Fix screen. Finish it before a new check." }));
 
   if (check) {
     const head = check.head ? ` of commit ${check.head.slice(0, 8)}` : "";
@@ -143,7 +143,7 @@ function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
     if (check.question) screen.append(questionPanel(check.question, shell, (answer) => shell.api.answerCheck(answer)));
     screen.append(h("div", { class: "steps" }, ...check.steps.map((step, index) => stepCard(step, index, check, shell))));
   } else {
-    screen.append(h("p", { class: "empty", text: "No check has run since the console was opened. Earlier checks are on the Records tab." }));
+    screen.append(h("p", { class: "empty", text: "No check has run since the console was opened. Earlier checks are on the Records screen." }));
   }
   screen.append(toolsPanel(state, shell));
   return screen;
@@ -152,6 +152,9 @@ function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
 addScreen({
   id: "check",
   label: "Check",
+  hint: "The checks that run before development code goes to the main branch.",
+  icon: "check",
+  group: "work",
   order: 20,
   render,
   badge: (state) => (state.check?.question ? "!" : state.needsCheck ? "•" : ""),

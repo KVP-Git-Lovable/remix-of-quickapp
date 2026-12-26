@@ -1,6 +1,7 @@
 // The list of screens. A screen adds itself here; the shell (renderer.ts) draws
-// the tabs and the screen that is open.
+// the side bar and the screen that is open.
 import type { ConsoleApi, ConsoleSnapshot } from "../shared/ipc.ts";
+import type { IconName } from "./dom.ts";
 
 export interface Shell {
   api: ConsoleApi;
@@ -14,6 +15,11 @@ export interface Shell {
 export interface Screen {
   id: string;
   label: string;
+  /** One line under the title of the open screen. */
+  hint: string;
+  icon: IconName;
+  /** The part of the side bar it is listed in: the workflow, or the record and set-up. */
+  group: "work" | "keep";
   order: number;
   render(snapshot: ConsoleSnapshot, shell: Shell): HTMLElement;
   /** A small count next to the label ("" for none). */

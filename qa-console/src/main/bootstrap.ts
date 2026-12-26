@@ -92,14 +92,14 @@ export async function startConsole(options: StartOptions = {}): Promise<ConsoleA
 
   const createWindow = (show: boolean) => {
     const created = new BrowserWindow({
-      width: 1240,
-      height: 820,
-      minWidth: 980,
+      width: 1360,
+      height: 860,
+      minWidth: 1040,
       minHeight: 640,
       show: false,
       title: app.name,
       icon: join(assets, "icon.png"),
-      backgroundColor: "#f4f5f8",
+      backgroundColor: "#f3f5fa",
       autoHideMenuBar: true,
       webPreferences: secureWebPreferences(preloadPath, app.isPackaged),
     });

@@ -24,7 +24,7 @@ import {
   type SearchRequest, type ToolsView,
 } from "../shared/ipc.ts";
 import { CheckRun } from "./check.ts";
-import { FixRun } from "./fix.ts";
+import { fixablePath, FixRun } from "./fix.ts";
 
 export interface ControllerPorts {
   app: { name: string; version: string; packaged: boolean };
@@ -334,7 +334,7 @@ export class ConsoleController {
     const item = this.cases.find((candidate) => candidate.id === request.caseId);
     if (!item) return { ok: false, message: `${request.caseId} is not one of the cases.` };
     if (this.checkActive) return { ok: false, message: "A check is running. Decide when it has ended." };
-    if (this.#fix?.caseId === item.id) return { ok: false, message: `A fix for ${item.id} is open. Finish it on the Fix tab first.` };
+    if (this.#fix?.caseId === item.id) return { ok: false, message: `A fix for ${item.id} is open. Finish it on the Fix screen first.` };
     const write = (text: string) => {
       this.store.append({
         type: "decision", caseId: item.id, checkId: this.store.memory().lastCheck?.id ?? "", text,
@@ -614,7 +614,8 @@ export class ConsoleController {
     }
     this.cases = buildCases({
       plan: plan.cases,
-      routes: this.appMap.routes,
+      map: this.appMap,
+      fixable: fixablePath,
       memory: this.store.memory(),
       runResults: readRunResults(repo),
       report: readReport(repo),

@@ -36,6 +36,15 @@ export function fixablePath(path: string): boolean {
 
 export interface RoundNote { round: number; explanation: string; problem: string; results: string; note: string }
 
+/** The files behind the pages of a case, as lines for the request to Claude Code. */
+function codeLines(item: CaseView): string {
+  const lines = item.code.filter((entry) => entry.file).map((entry) => {
+    const parts = entry.parts.map((part) => part.path);
+    return `- ${entry.page}: ${entry.file}${parts.length > 0 ? `, built from ${parts.join(", ")}` : ""}${entry.more > 0 ? ` and ${entry.more} more` : ""}`;
+  });
+  return lines.length > 0 ? lines.join("\n") : "(not known)";
+}
+
 export function fixPrompt(item: CaseView, history: readonly RoundNote[]): string {
   const earlier = history.length === 0 ? "" : `
 Earlier tries of this fix (your changes from them are still in the files):
@@ -51,6 +60,8 @@ ${item.does.map((step, index) => `${index + 1}. ${step}`).join("\n") || "(no ste
 What it expects:
 ${item.expects.map((step) => `- ${step}`).join("\n") || "(nothing listed)"}
 Pages it covers: ${item.pages.join(", ") || "not known"}
+The files behind those pages, read from the import statements. They are a place to start reading; the cause may be in another file:
+${codeLines(item)}
 How it ended: ${item.status === "blocked" ? "it could not run to its end" : "it failed"}
 What TestSprite reported:
 <reported>

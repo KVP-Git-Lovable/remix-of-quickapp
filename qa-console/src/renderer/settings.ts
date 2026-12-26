@@ -24,6 +24,9 @@ export function addSettingsExtras(next: SettingsExtras): void { extras.push(next
 addScreen({
   id: "settings",
   label: "Settings",
+  hint: "The project folder, the branches and where the console keeps its own files.",
+  icon: "settings",
+  group: "keep",
   order: 40,
   render(snapshot, shell) {
     const settings = snapshot.settings;

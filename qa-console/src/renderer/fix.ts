@@ -4,7 +4,7 @@
 // shows what Claude Code changed, before and after, with the new results, and
 // asks: Accept, Try again or Discard.
 import type { CaseView, ConsoleSnapshot, FixFile, FixView } from "../shared/ipc.ts";
-import { setCaseExtras, STATUS_WORDS } from "./cases.ts";
+import { pathList, setCaseExtras, STATUS_WORDS } from "./cases.ts";
 import { logView, questionPanel } from "./check.ts";
 import { sideBySide, type DiffLine } from "./diff.ts";
 import { button, h, plural } from "./dom.ts";
@@ -41,13 +41,32 @@ function fileView(file: FixFile): HTMLElement {
       side("After", diff.after, file.kind === "deleted" ? "The file is gone." : "No line of this part changed.")));
 }
 
-function fixScreen(fix: FixView, shell: Shell): HTMLElement[] {
+/** The tries of a fix as dots: done, the one under way, and the ones left. */
+function tries(fix: FixView): HTMLElement {
+  return h("span", { class: "tries", title: `Try ${fix.round} of ${fix.maxRounds}` },
+    ...Array.from({ length: fix.maxRounds }, (_, index) => h("span", { class: `try ${index + 1 < fix.round ? "done" : index + 1 === fix.round ? "now" : ""}`.trim() })));
+}
+
+function fixScreen(state: ConsoleSnapshot, fix: FixView, shell: Shell): HTMLElement[] {
   const working = fix.state === "working";
+  const item = state.cases.find((candidate) => candidate.id === fix.caseId);
   const parts: HTMLElement[] = [
-    h("h2", { text: `Fix for ${fix.caseId}: ${fix.title}` }),
-    h("div", { class: "toolbar" },
-      h("p", {}, h("strong", { text: `Try ${fix.round} of ${fix.maxRounds}. ` }), h("span", { text: fix.stage })),
-      working ? button("Stop", () => { void ask(shell, shell.api.answerFix({ option: "stop", text: "", areas: [] })); }, "danger") : null),
+    h("section", { class: "panel fix-head" },
+      h("div", { class: "toolbar" },
+        h("div", { class: "block" },
+          h("h2", { text: `Fix for ${fix.caseId}: ${fix.title}` }),
+          h("p", {}, tries(fix), h("strong", { text: ` Try ${fix.round} of ${fix.maxRounds}. ` }), h("span", { text: fix.stage }))),
+        working ? button("Stop", () => { void ask(shell, shell.api.answerFix({ option: "stop", text: "", areas: [] })); }, "danger") : null),
+      fix.files.length > 0
+        ? h("div", { class: "block" },
+          h("h4", { text: `${plural(fix.files.length, "file")} this fix changes` }),
+          pathList(fix.files.map((file) => file.path), 40))
+        : working && item && item.code.some((entry) => entry.file)
+          ? h("div", { class: "block" },
+            h("h4", { text: "Where Claude Code starts reading" }),
+            pathList(item.code.filter((entry) => entry.file).flatMap((entry) => [entry.file, ...entry.parts.map((part) => part.path)])),
+            h("p", { class: "muted", text: "These are the files behind the pages the case covers. The files it really changes are listed here as soon as it has changed them." }))
+          : null),
   ];
   if (fix.problem) parts.push(h("div", { class: "banner bad" }, h("pre", { class: "plain", text: fix.problem })));
   if (fix.question) parts.push(questionPanel(fix.question, shell, (answer) => shell.api.answerFix(answer)));
@@ -78,16 +97,19 @@ function fixScreen(fix: FixView, shell: Shell): HTMLElement[] {
 function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
   const screen = h("div", { class: "screen" });
   if (!state.fix) {
-    screen.append(h("p", { class: "empty", text: "No fix is open. A fix starts only when you press Approve on a case that failed or could not run (Cases tab). Nothing is ever fixed by itself." }));
+    screen.append(h("p", { class: "empty", text: "No fix is open. A fix starts only when you press Approve on a case that failed or could not run (Cases screen). Nothing is ever fixed by itself." }));
     return screen;
   }
-  screen.append(...fixScreen(state.fix, shell));
+  screen.append(...fixScreen(state, state.fix, shell));
   return screen;
 }
 
 addScreen({
   id: "fix",
   label: "Fix",
+  hint: "The fix that is open: what Claude Code changed, before and after, and the new results.",
+  icon: "fix",
+  group: "work",
   order: 25,
   render,
   badge: (state) => (state.fix ? (state.fix.question ? "!" : "…") : ""),
@@ -105,6 +127,9 @@ function decisionBlock(item: CaseView, state: ConsoleSnapshot, shell: Shell): HT
   if (state.fix?.caseId === item.id) {
     return h("div", { class: "block decide" },
       h("h4", { text: "A fix for this case is open" }),
+      state.fix.files.length > 0
+        ? h("div", { class: "block" }, h("p", { text: `It changes ${plural(state.fix.files.length, "file")} so far (nothing is kept until you accept it):` }), pathList(state.fix.files.map((file) => file.path)))
+        : h("p", { class: "muted", text: "No file is changed yet." }),
       h("div", { class: "row" }, button("Open the fix", () => shell.open("fix"), "primary")));
   }
   if (item.decision === "ignored") {
@@ -123,7 +148,7 @@ function decisionBlock(item: CaseView, state: ConsoleSnapshot, shell: Shell): HT
     h("h4", { text: "Your decision" }),
     note,
     h("div", { class: "row" },
-      button("Approve", () => { void decide("approve", "")(); }, "good", busy),
+      button("Approve a fix", () => { void decide("approve", "")(); }, "primary", busy),
       button("Decline", () => { void decide("decline", `${item.id} is declined for this check.`)(); }, "", checking || item.decision === "declined"),
       button("Ignore", () => { void decide("ignore", `${item.id} is ignored.`)(); }, "", checking)),
     h("p", { class: "muted", text: "Approve sends this one failure to Claude Code, which changes the app (never a test); you see the change before anything is kept. Decline changes nothing and shows the case again next check. Ignore accepts it as it is until you un-ignore it." }),

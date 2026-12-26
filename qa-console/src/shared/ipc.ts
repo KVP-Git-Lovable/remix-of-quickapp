@@ -30,6 +30,16 @@ export const EVENTS = {
 
 export type CaseStatus = "passed" | "failed" | "blocked" | "not_run";
 
+/** The files behind one page a case covers: where a fix for it would most likely be made. */
+export interface CodeView {
+  page: string;
+  /** The file the page is written in ("" when it could not be found). */
+  file: string;
+  /** Parts of the page that few other pages use; `pages` is how many pages use the part. */
+  parts: { path: string; pages: number }[];
+  more: number;
+}
+
 export interface CaseView {
   id: string;
   title: string;
@@ -44,6 +54,8 @@ export interface CaseView {
   expects: string[];
   /** The pages of the app it covers. */
   pages: string[];
+  /** The files behind those pages, read from the app's code. */
+  code: CodeView[];
   status: CaseStatus;
   /** Where the status comes from: a check of this console, TestSprite's last run, the written report. */
   source: "console" | "testsprite" | "report" | "none";
@@ -57,7 +69,7 @@ export interface CaseView {
   decision: "ignored" | "declined" | null;
   decisionAt: string | null;
   decisionNote: string;
-  fixes: { at: string; commit: string; summary: string }[];
+  fixes: { at: string; commit: string; summary: string; files: string[] }[];
   /** How many fixes for this case were discarded. */
   discarded: number;
   /** For a case TestSprite generated for a feature: the description it came from. */

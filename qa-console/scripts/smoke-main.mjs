@@ -35,7 +35,7 @@ async function walkThrough() {
     mkdirSync(outDir, { recursive: true });
 
     const report = { dataFolder, projectFolder, screens: [] };
-    const labels = await window.webContents.executeJavaScript("[...document.querySelectorAll('#tabs .tab')].map((tab) => tab.firstChild.textContent)");
+    const labels = await window.webContents.executeJavaScript("[...document.querySelectorAll('#tabs .tab .tab-label')].map((label) => label.textContent)");
     for (const [index, label] of labels.entries()) {
       await window.webContents.executeJavaScript(`document.querySelectorAll('#tabs .tab')[${index}].click()`);
       await wait(600);
@@ -123,9 +123,9 @@ async function walkThrough() {
         await window.webContents.executeJavaScript(`document.querySelectorAll('#tabs .tab')[${at}].click()`);
         await wait(500);
         if (label === "Cases") {
-          await window.webContents.executeJavaScript("(() => { const chips = [...document.querySelectorAll('.chip')]; chips.find((chip) => chip.textContent.startsWith('Failed'))?.click(); })()");
+          await window.webContents.executeJavaScript("(() => { const chips = [...document.querySelectorAll('.stat')]; chips.find((chip) => chip.textContent.startsWith('Failed'))?.click(); })()");
           await wait(300);
-          await window.webContents.executeJavaScript("(() => { const open = document.querySelector('.case.open .case-head'); if (!open) document.querySelector('.case-head')?.click(); document.querySelector('.decide')?.scrollIntoView({ block: 'center' }); })()");
+          await window.webContents.executeJavaScript("(() => { const open = document.querySelector('.case.open .case-head'); if (!open) document.querySelector('.case-head')?.click(); document.querySelector('.fix-files')?.scrollIntoView({ block: 'start' }); })()");
           await wait(300);
         }
         const file = join(outDir, `sample-${label.toLowerCase()}.png`);

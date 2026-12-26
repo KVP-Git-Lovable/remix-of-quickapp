@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { backUp, backupDue, backupName, dayOf, listBackups } from "../src/core/backup.ts";
 import { caseIdOfTitle, pagesOfCase, parseReport, plain, readPlan, readRunResults } from "../src/core/cases.ts";
 import { commandLine, redact } from "../src/core/exec.ts";
-import { affectedPages, importsOf, matchesRoute, parseRoutes, readAppMap } from "../src/core/pages.ts";
+import { affectedPages, codeBehind, importsOf, matchesRoute, parseRoutes, readAppMap } from "../src/core/pages.ts";
 import { RecordStore, remember, toCsv, toJson } from "../src/core/records.ts";
 import { looksLikeProject, normalise, DEFAULT_SETTINGS } from "../src/core/settings.ts";
 import { affectsApp, buildCases } from "../src/core/view.ts";
@@ -117,15 +117,47 @@ test("a changed file touches the pages that import it, directly or not", () => {
   }
 });
 
+test("the files behind a page are its own file and the parts few other pages use", () => {
+  const root = tempDir();
+  try {
+    makeProject(root);
+    // A part that six pages use is shared code; so is a part every page gets through the layout.
+    const extra = ["One", "Two", "Three", "Four", "Five"];
+    for (const name of extra) write(root, `src/pages/${name}.tsx`, `import { all } from "@/lib/everywhere";\nexport default function ${name}() { return all; }\n`);
+    write(root, "src/lib/everywhere.ts", "export const all = 1;\n");
+    write(root, "src/pages/Cart.tsx", `import { money } from "@/lib/money";\nimport { all } from "@/lib/everywhere";\nimport { theme } from "@/lib/theme";\nexport default function Cart() { return [money, all, theme]; }\n`);
+    write(root, "src/App.tsx", APP_TSX
+      .replace("import MyBeats", `${extra.map((name) => `import ${name} from "./pages/${name}";`).join("\n")}\nimport MyBeats`)
+      .replace(`        <Route path="/old"`, `${extra.map((name) => `        <Route path="/${name.toLowerCase()}" element={<${name} />} />`).join("\n")}\n        <Route path="/old"`));
+    const map = readAppMap(root);
+    assert.equal(map.routes.length, 9);
+
+    const [beats, cart, none] = codeBehind(map, ["/my-beats", "/nowhere", "/cart"]);
+    assert.deepEqual(beats, {
+      page: "/my-beats", file: "src/pages/MyBeats.tsx", more: 0,
+      parts: [{ path: "src/components/beats/index.ts", pages: 1 }, { path: "src/components/beats/BeatList.tsx", pages: 1 }, { path: "src/lib/money.ts", pages: 2 }],
+    });
+    assert.deepEqual(cart, { page: "/cart", file: "src/pages/Cart.tsx", more: 0, parts: [{ path: "src/lib/money.ts", pages: 2 }] });
+    assert.equal(none, undefined, "an address that is not a page of the app has no files");
+
+    // Only files a fix may change are named, and a long list is cut with a count of the rest.
+    assert.deepEqual(codeBehind(map, ["/my-beats"], (path) => !path.includes("/beats/"))[0].parts, [{ path: "src/lib/money.ts", pages: 2 }]);
+    const short = codeBehind(map, ["/my-beats"], () => true, 1)[0];
+    assert.deepEqual([short.parts.map((part) => part.path), short.more], [["src/components/beats/index.ts"], 2]);
+  } finally {
+    remove(root);
+  }
+});
+
 test("a case covers the pages of its area and the addresses its steps name", () => {
   const root = tempDir();
   try {
     makeProject(root);
-    const routes = readAppMap(root).routes;
-    assert.deepEqual(pagesOfCase(PLAN[0], routes), ["/auth", "/dashboard"]);
+    const map = readAppMap(root);
+    assert.deepEqual(pagesOfCase(PLAN[0], map.routes), ["/auth", "/dashboard"]);
     // Signing in first does not make the sign-in page a subject of the case.
-    assert.deepEqual(pagesOfCase(PLAN[1], routes), ["/my-beats", "/create-beat"]);
-    assert.deepEqual(pagesOfCase({ ...PLAN[2], category: "Something new", steps: [{ type: "action", description: "Open /beat/7 and /nowhere" }] }, routes), ["/beat/:id"]);
+    assert.deepEqual(pagesOfCase(PLAN[1], map.routes), ["/my-beats", "/create-beat"]);
+    assert.deepEqual(pagesOfCase({ ...PLAN[2], category: "Something new", steps: [{ type: "action", description: "Open /beat/7 and /nowhere" }] }, map.routes), ["/beat/:id"]);
   } finally {
     remove(root);
   }
@@ -267,13 +299,14 @@ test("each case shows the newest thing known about it", () => {
   try {
     makeProject(root);
     const plan = readPlan(root).cases;
-    const routes = readAppMap(root).routes;
+    const map = readAppMap(root);
     const memory = remember([
       { seq: 1, at: "2026-12-24T10:00:00.000Z", type: "case_result", checkId: "c1", caseId: "TC001", text: "", data: { status: "passed", head: "h1" } },
       { seq: 2, at: "2026-12-24T10:01:00.000Z", type: "decision", caseId: "TC003", text: "", data: { decision: "ignore", note: "known" } },
+      { seq: 3, at: "2026-12-24T10:02:00.000Z", type: "fix_accepted", caseId: "TC002", text: "", data: { fixId: "f1", commit: "abc12345", summary: "Fix TC002: Create a beat", files: ["src/pages/MyBeats.tsx"], rounds: 1 } },
     ]);
     const input = {
-      plan, routes, memory,
+      plan, map, memory,
       runResults: new Map([["TC001", { status: "failed" as const, note: "old", at: null, source: "testsprite" as const, link: "" }], ["TC002", { status: "failed" as const, note: "Not listed", at: "2026-12-22T10:00:00Z", source: "testsprite" as const, link: "" }]]),
       report: new Map([["TC002", { status: "passed" as const, note: "", at: null, source: "report" as const, link: "" }], ["TC003", { status: "blocked" as const, note: "No retailer", at: null, source: "report" as const, link: "" }]]),
       head: "h1", appChanged: false,
@@ -284,6 +317,12 @@ test("each case shows the newest thing known about it", () => {
     assert.deepEqual([three.status, three.source, three.decision, three.decisionNote], ["blocked", "report", "ignored", "known"]);
     assert.deepEqual(one.does, ["Navigate to /auth", "Fill in password with the test password"]);
     assert.deepEqual(one.expects, ["Verify the dashboard is shown"]);
+    // Where a fix would be made: the file of each page the case covers, with the parts only that page uses.
+    assert.deepEqual(one.code, [{ page: "/auth", file: "src/pages/AuthPage.tsx", parts: [{ path: "src/lib/auth.ts", pages: 1 }], more: 0 }]);
+    assert.deepEqual(two.code.map((entry) => entry.file), ["src/pages/MyBeats.tsx"]);
+    assert.deepEqual(buildCases({ ...input, fixable: (path) => !path.endsWith("auth.ts") })[0].code[0].parts, []);
+    // An accepted fix is remembered with the files it changed.
+    assert.deepEqual(two.fixes.map((fix) => [fix.commit, fix.files]), [["abc12345", ["src/pages/MyBeats.tsx"]]]);
     // The same result is no longer current once the code moved on or has changes that are not committed.
     assert.equal(buildCases({ ...input, head: "h2" })[0].current, false);
     assert.equal(buildCases({ ...input, appChanged: true })[0].current, false);
