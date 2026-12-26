@@ -1,17 +1,14 @@
-// The Fix screen, and the three buttons of a failed case.
+// The Fix screen. (The three buttons of a failed case are in decide.ts.)
 //
 // A fix exists only after the user pressed Approve on one case. This screen
 // shows what Claude Code changed, before and after, with the new results, and
 // asks: Accept, Try again or Discard.
-import type { CaseView, ConsoleSnapshot, FixFile, FixView } from "../shared/ipc.ts";
-import { pathList, setCaseExtras, STATUS_WORDS } from "./cases.ts";
+import type { ConsoleSnapshot, FixFile, FixView } from "../shared/ipc.ts";
+import { STATUS_WORDS } from "./cases.ts";
 import { logView, questionPanel } from "./check.ts";
 import { sideBySide, type DiffLine } from "./diff.ts";
-import { button, h, plural } from "./dom.ts";
+import { button, h, pathList, plural } from "./dom.ts";
 import { addScreen, ask, type Shell } from "./screens.ts";
-
-/** The notes typed next to the decision buttons, per case, kept while the screen redraws. */
-const notes = new Map<string, string>();
 
 function side(title: string, lines: DiffLine[], empty: string): HTMLElement {
   const block = h("div", { class: "side" }, h("h4", { text: title }));
@@ -114,46 +111,3 @@ addScreen({
   render,
   badge: (state) => (state.fix ? (state.fix.question ? "!" : "…") : ""),
 });
-
-/** Approve, Decline and Ignore under a case that failed or could not run; Un-ignore under an ignored one. */
-function decisionBlock(item: CaseView, state: ConsoleSnapshot, shell: Shell): HTMLElement | null {
-  const checking = state.check?.state === "running" || state.check?.state === "asking";
-  const decide = (decision: "approve" | "decline" | "ignore" | "unignore", done: string) => async () => {
-    const ok = await ask(shell, shell.api.decide({ caseId: item.id, decision, note: notes.get(item.id) ?? "" }), done);
-    if (!ok) return;
-    notes.delete(item.id);
-    if (decision === "approve") shell.open("fix");
-  };
-  if (state.fix?.caseId === item.id) {
-    return h("div", { class: "block decide" },
-      h("h4", { text: "A fix for this case is open" }),
-      state.fix.files.length > 0
-        ? h("div", { class: "block" }, h("p", { text: `It changes ${plural(state.fix.files.length, "file")} so far (nothing is kept until you accept it):` }), pathList(state.fix.files.map((file) => file.path)))
-        : h("p", { class: "muted", text: "No file is changed yet." }),
-      h("div", { class: "row" }, button("Open the fix", () => shell.open("fix"), "primary")));
-  }
-  if (item.decision === "ignored") {
-    return h("div", { class: "block decide" }, h("div", { class: "row" },
-      button("Un-ignore", () => { void decide("unignore", `${item.id} is no longer ignored.`)(); }, "", checking)));
-  }
-  if (item.status !== "failed" && item.status !== "blocked") return null;
-  const note = h("input", {
-    id: `note-${item.id}`, attrs: { type: "text", maxlength: "1000", placeholder: "A note for the record (optional)", "aria-label": `Note for ${item.id}` },
-    on: { input: (event) => { notes.set(item.id, (event.target as HTMLInputElement).value); } },
-  }) as HTMLInputElement;
-  note.value = notes.get(item.id) ?? "";
-  const busy = checking || state.fix !== null;
-  const claude = state.tools.claude;
-  return h("div", { class: "block decide" },
-    h("h4", { text: "Your decision" }),
-    note,
-    h("div", { class: "row" },
-      button("Approve a fix", () => { void decide("approve", "")(); }, "primary", busy),
-      button("Decline", () => { void decide("decline", `${item.id} is declined for this check.`)(); }, "", checking || item.decision === "declined"),
-      button("Ignore", () => { void decide("ignore", `${item.id} is ignored.`)(); }, "", checking)),
-    h("p", { class: "muted", text: "Approve sends this one failure to Claude Code, which changes the app (never a test); you see the change before anything is kept. Decline changes nothing and shows the case again next check. Ignore accepts it as it is until you un-ignore it." }),
-    state.fix !== null ? h("p", { class: "muted", text: `A fix for ${state.fix.caseId} is open: one fix at a time.` }) : null,
-    !claude.found || !claude.signedIn ? h("p", { class: "reason blocked", text: `Approve needs Claude Code: ${claude.problem || "it is not ready."}` }) : null);
-}
-
-setCaseExtras(decisionBlock);

@@ -4,7 +4,7 @@
 // Layout: a side bar (the sections, the branches, the two programs a check
 // uses) and, next to it, the open screen under its title.
 import type { ConsoleApi, ConsoleSnapshot } from "../shared/ipc.ts";
-import { casesUi, renderCases } from "./cases.ts";
+import { renderCases } from "./cases.ts";
 import { button, h, icon, keepPlace, plural, when } from "./dom.ts";
 import { addScreen, screens, type Screen, type Shell } from "./screens.ts";
 import "./check.ts";
@@ -39,7 +39,7 @@ const shell: Shell = {
 addScreen({
   id: "cases",
   label: "Cases",
-  hint: "TestSprite's test cases in plain words: what each does, what it expects, and how it ended.",
+  hint: "TestSprite's test cases with their latest result and your decision. Select one to see what it checks and what it touches.",
   icon: "cases",
   group: "work",
   order: 10,
@@ -161,6 +161,7 @@ function draw(): void {
   tabs.replaceChildren(...nav(state));
   status.replaceChildren(...sideStatus(state));
   top.replaceChildren(...header(state, screen));
+  main.dataset.screen = screen.id;
   keepPlace(main, () => main.replaceChildren(screen.render(state, shell)));
 }
 
@@ -173,8 +174,6 @@ api.onSnapshot((next) => {
 
 void api.getSnapshot().then((first) => {
   snapshot = first;
-  // Open on what needs attention.
-  if (first.cases.some((item) => item.status === "failed" && item.decision === null)) casesUi.filter = "all";
   draw();
 });
 draw();

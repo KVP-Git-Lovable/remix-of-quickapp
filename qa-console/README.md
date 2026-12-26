@@ -32,7 +32,7 @@ The side bar on the left lists the sections. Under them it shows the two branche
 
 | Section | What it is for |
 | --- | --- |
-| Cases | Every test case: what it does, what it expects, which page it covers with the file that page is written in, and how it ended. The counts at the top are also the filters. Failed cases name the files a fix would most likely change and have the Approve, Decline and Ignore buttons. |
+| Cases | One list of every test case: its title, area, latest result and your decision, with Approve, Decline and Ignore at the end of the row of a case that failed or could not run. The counts at the top are also filters, next to a search box and the choices for area, result and decision. Selecting a row opens its details beside the list: what it checks, its steps, what it expects, what it touches (area, pages, files), the latest result, the files a fix would most likely change, and the decision with a note. |
 | Check | The **Run check** button and the five steps of a check as they happen. |
 | Fix | The fix that is open, if any: what changed, before and after, and the new results. |
 | Final Approve | What still stands in the way of the push, and the push itself. |
@@ -58,6 +58,8 @@ Every case that failed or could not run has three buttons:
 - **Approve**: this one failure is sent to Claude Code, which changes the app. Nothing is kept until you accept it.
 - **Decline**: nothing is changed now. The case is shown again in the next check.
 - **Ignore**: accepted as it is. The case is not run and not raised again until you press **Un-ignore**.
+
+Decline and Ignore can be given to several cases at once: tick their rows (or the box in the heading for every case shown that still asks for a decision), type one note if you like, and press **Decline N** or **Ignore N**. The console asks once more before it records them. Approve is never given to several cases: a fix is always for one failure, one at a time.
 
 ## Which files a fix would change
 

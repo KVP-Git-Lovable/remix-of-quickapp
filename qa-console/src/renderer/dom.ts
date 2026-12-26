@@ -63,6 +63,13 @@ export function icon(name: IconName, size = 18): SVGSVGElement {
   return svg;
 }
 
+/** A list of file names, one per line. */
+export function pathList(paths: readonly string[], most = 12): HTMLElement {
+  return h("ul", { class: "paths" },
+    ...paths.slice(0, most).map((path) => h("li", {}, icon("file", 14), h("span", { class: "path selectable", text: path }))),
+    paths.length > most ? h("li", { class: "muted", text: `and ${paths.length - most} more` }) : null);
+}
+
 export function button(label: string, onClick: () => void, kind = "", disabled = false): HTMLButtonElement {
   const element = h("button", { class: `btn ${kind}`.trim(), text: label, attrs: { type: "button" } }) as HTMLButtonElement;
   element.disabled = disabled;
@@ -97,8 +104,15 @@ export function keepPlace(container: HTMLElement, draw: () => void): void {
   const start = active && "selectionStart" in active ? active.selectionStart : null;
   const end = active && "selectionEnd" in active ? active.selectionEnd : null;
   const scroll = container.scrollTop;
+  // Parts of a screen that scroll by themselves name themselves with data-scroll.
+  const inner = new Map<string, number>();
+  for (const part of container.querySelectorAll<HTMLElement>("[data-scroll]")) inner.set(part.dataset.scroll ?? "", part.scrollTop);
   draw();
   container.scrollTop = scroll;
+  for (const part of container.querySelectorAll<HTMLElement>("[data-scroll]")) {
+    const top = inner.get(part.dataset.scroll ?? "");
+    if (top !== undefined) part.scrollTop = top;
+  }
   if (activeId) {
     const again = document.getElementById(activeId) as (HTMLInputElement | HTMLTextAreaElement | null);
     if (again) {

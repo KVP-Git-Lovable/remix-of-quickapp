@@ -40,7 +40,8 @@ async function walkThrough() {
       await window.webContents.executeJavaScript(`document.querySelectorAll('#tabs .tab')[${index}].click()`);
       await wait(600);
       if (label === "Cases") {
-        await window.webContents.executeJavaScript("document.querySelector('.case-head')?.click()");
+        writeFileSync(join(outDir, "01-cases-list.png"), (await window.webContents.capturePage()).toPNG());
+        await window.webContents.executeJavaScript("document.querySelector('.table tbody tr')?.click()");
         await wait(300);
       }
       const image = await window.webContents.capturePage();
@@ -123,9 +124,14 @@ async function walkThrough() {
         await window.webContents.executeJavaScript(`document.querySelectorAll('#tabs .tab')[${at}].click()`);
         await wait(500);
         if (label === "Cases") {
-          await window.webContents.executeJavaScript("(() => { const chips = [...document.querySelectorAll('.stat')]; chips.find((chip) => chip.textContent.startsWith('Failed'))?.click(); })()");
+          await window.webContents.executeJavaScript("document.querySelector('[data-count=failed]')?.click()");
           await wait(300);
-          await window.webContents.executeJavaScript("(() => { const open = document.querySelector('.case.open .case-head'); if (!open) document.querySelector('.case-head')?.click(); document.querySelector('.fix-files')?.scrollIntoView({ block: 'start' }); })()");
+          await window.webContents.executeJavaScript("document.querySelector('.table tbody tr')?.click()");
+          await wait(300);
+          writeFileSync(join(outDir, "sample-cases-detail.png"), (await window.webContents.capturePage()).toPNG());
+          // Each tick draws the list again, so the boxes are looked up one at a time.
+          for (const at of [0, 1, 2]) await window.webContents.executeJavaScript(`document.querySelectorAll('.table tbody .c-tick input')[${at}]?.click()`);
+          await window.webContents.executeJavaScript("document.querySelector('.fix-files')?.scrollIntoView({ block: 'start' })");
           await wait(300);
         }
         const file = join(outDir, `sample-${label.toLowerCase()}.png`);
