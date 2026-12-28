@@ -1,4 +1,4 @@
-// Reading TestSprite's files, working out pages, the record and its daily copy.
+// What the console knows without a window: pages, the record and its daily copy, settings, Playwright's results, plans, test rules and plain words.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -501,6 +501,16 @@ test("the safeguards of a run are read from the files themselves", () => {
     assert.match(checkSafeguards(root, "http://127.0.0.1:54321", before)[2].detail, /dist-e2e\/assets\/app\.js names the live backend/);
     write(root, "dist-e2e/assets/app.js", "ok");
     write(root, "e2e/playwright.config.ts", `export default { use: { baseURL: "https://quickapp.example.com" } };\n`);
+    assert.equal(checkSafeguards(root, "http://127.0.0.1:54321", before)[3].ok, false);
+    write(root, "e2e/playwright.config.ts", `export default { use: { baseURL: "http://127.0.0.1:8090" } };\n`);
+    // The address put together from a number named in the same file, as the project's own settings do; a value from elsewhere is not trusted.
+    write(root, "e2e/playwright.config.ts", "const PORT = 8090;\nexport default { use: { baseURL: `http://127.0.0.1:${PORT}` } };\n");
+    assert.deepEqual([checkSafeguards(root, "http://127.0.0.1:54321", before)[3].ok, checkSafeguards(root, "http://127.0.0.1:54321", before)[3].detail], [true, "http://127.0.0.1:8090"]);
+    write(root, "e2e/playwright.config.ts", "const HOST = \"quickapp.example.com\";\nexport default { use: { baseURL: `https://${HOST}` } };\n");
+    assert.equal(checkSafeguards(root, "http://127.0.0.1:54321", before)[3].ok, false);
+    write(root, "e2e/playwright.config.ts", "export default { use: { baseURL: `http://127.0.0.1:${process.env.PORT}` } };\n");
+    assert.equal(checkSafeguards(root, "http://127.0.0.1:54321", before)[3].ok, false);
+    write(root, "e2e/playwright.config.ts", "const PORT = Number(process.env.PORT);\nexport default { use: { baseURL: `http://127.0.0.1:${PORT}` } };\n");
     assert.equal(checkSafeguards(root, "http://127.0.0.1:54321", before)[3].ok, false);
     write(root, "e2e/playwright.config.ts", `export default { use: { baseURL: "http://127.0.0.1:8090" } };\n`);
     write(root, "e2e/generated/payments/x.spec.ts", `import { test, expect } from "@playwright/test";\n`);

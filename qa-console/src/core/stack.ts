@@ -121,7 +121,10 @@ export function checkSafeguards(repo: string, address: string, builtAfter: numbe
 
   let config = "";
   try { config = readFileSync(join(repo, E2E_CONFIG), "utf8"); } catch { /* reported below */ }
-  const base = /baseURL:\s*["'`]([^"'`]+)["'`]/.exec(config)?.[1] ?? "";
+  // The address may be put together from a value named earlier in the file (`http://127.0.0.1:${PORT}`).
+  // Only a plain number or text written in the file itself is filled in; anything else stays and fails the rule.
+  const base = (/baseURL:\s*["'`]([^"'`]+)["'`]/.exec(config)?.[1] ?? "").replace(/\$\{([A-Za-z_$][\w$]*)\}/g, (whole, name: string) =>
+    new RegExp(`\\bconst\\s+${name.replace(/\$/g, "\\$")}\\s*=\\s*(?:(\\d+)|["']([^"'\\n]*)["'])\\s*;`).exec(config)?.slice(1).find((value) => value !== undefined) ?? whole);
   result.push({
     name: "The tests open the app on this PC", ok: LOCAL.test(base),
     detail: LOCAL.test(base) ? base : `${E2E_CONFIG} opens "${base || "an address that could not be read"}".`,

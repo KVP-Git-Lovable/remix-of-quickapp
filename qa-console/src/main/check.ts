@@ -344,7 +344,12 @@ export class CheckRun {
         : `The local test database or the test copy was not ready: ${ground.problem.split(/\r?\n/)[0]}`,
       data: { ok: ground.ok, problem: ground.problem, seconds: ground.seconds, built: ground.built, why, safeguards: ground.safeguards, head: this.view.head },
     });
-    if (!ground.ok) throw new CheckFailed(`${ground.problem} No test was run.`);
+    if (!ground.ok) {
+      // Which safeguard held and which did not is shown with the step, not only in the sentence at the end.
+      for (const item of ground.safeguards) step.items.push({ name: item.name, ok: item.ok, detail: item.detail });
+      this.#end(step, "failed", ground.problem);
+      throw new CheckFailed(`${ground.problem} No test was run.`);
+    }
     if (build === "always") {
       for (const item of ground.safeguards) step.items.push({ name: item.name, ok: item.ok, detail: item.detail });
     }
