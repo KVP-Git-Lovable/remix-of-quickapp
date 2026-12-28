@@ -1,2 +1,6 @@
 # Shell scripts must keep Unix line endings on every PC: bash stops at a Windows one.
 *.sh text eol=lf
+
+# The copy of the live structure is cut into parts at Unix line endings
+# (supabase/tests/e2e/without-storage-tables.mjs), so it keeps them on every PC.
+supabase/tests/qa/live-structure-*.sql text eol=lf
