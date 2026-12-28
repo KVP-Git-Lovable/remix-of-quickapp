@@ -68,4 +68,8 @@ for (const source of walk(join(root, "src"))) {
   }
 }
 
+// The installed console starts with the project it was built from (src/core/settings.ts,
+// builtFromProject). dist/ is not kept in the repository, so this path never is either.
+write(join(out, "built-from.json"), `${JSON.stringify({ project: resolve(root, "..") })}\n`);
+
 console.log(`Built ${scripts} scripts and ${assets} static files into ${relative(process.cwd(), out) || "."}`);

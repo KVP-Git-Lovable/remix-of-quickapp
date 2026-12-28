@@ -6,7 +6,7 @@
 import type { ConsoleApi, ConsoleSnapshot } from "../shared/ipc.ts";
 import { renderCases } from "./cases.ts";
 import { button, h, icon, keepPlace, plural, when } from "./dom.ts";
-import { addScreen, screens, type Screen, type Shell } from "./screens.ts";
+import { addScreen, ask, screens, type Screen, type Shell } from "./screens.ts";
 import "./check.ts";
 import "./fix.ts";
 import "./push.ts";
@@ -129,7 +129,11 @@ function header(state: ConsoleSnapshot, screen: Screen): HTMLElement[] {
       h("div", { class: "top-title" }, h("h1", { text: screen.label }), h("p", { class: "top-hint", text: screen.hint })),
       h("div", { class: "top-right" }, state.busy ? h("span", { class: "busy", text: state.busy }) : null)),
   ];
-  if (!project.ok) parts.push(h("div", { class: "banner bad", text: project.problem }));
+  if (!project.ok) {
+    parts.push(h("div", { class: "banner bad" },
+      h("span", { text: project.folder ? project.problem : "No project folder is chosen yet. Choose the folder of the QuickApp project on this PC: the test cases are read from it." }),
+      button("Choose the project folder", () => { void ask(shell, shell.api.chooseFolder("project"), "The project folder is set."); }, "link")));
+  }
   if (state.needsCheck && openScreen !== "check") {
     parts.push(h("div", { class: "banner info" }, h("span", { text: state.needsCheck }), button("Open the check", () => shell.open("check"), "link")));
   }

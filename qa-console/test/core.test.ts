@@ -1,6 +1,6 @@
 // Reading TestSprite's files, working out pages, the record and its daily copy.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { backUp, backupDue, backupName, dayOf, listBackups } from "../src/core/backup.ts";
@@ -8,7 +8,7 @@ import { caseIdOfTitle, pagesOfCase, parseReport, plain, readPlan, readRunResult
 import { commandLine, redact } from "../src/core/exec.ts";
 import { affectedPages, codeBehind, importsOf, matchesRoute, parseRoutes, readAppMap } from "../src/core/pages.ts";
 import { RecordStore, remember, toCsv, toJson } from "../src/core/records.ts";
-import { looksLikeProject, normalise, DEFAULT_SETTINGS } from "../src/core/settings.ts";
+import { builtFromProject, looksLikeProject, normalise, DEFAULT_SETTINGS, SettingsStore } from "../src/core/settings.ts";
 import { affectsApp, buildCases } from "../src/core/view.ts";
 import { APP_TSX, makeProject, PLAN, remove, tempDir, write } from "./helpers.ts";
 
@@ -274,6 +274,34 @@ test("settings keep only usable branch names", () => {
     makeProject(root);
     assert.equal(looksLikeProject(root).ok, true);
     assert.equal(looksLikeProject("").ok, false);
+  } finally {
+    remove(root);
+  }
+});
+
+test("an installed console starts with the project it was built from, while that folder is still the project", () => {
+  const root = tempDir();
+  try {
+    const project = join(root, "project");
+    const note = join(root, "built-from.json");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(note, JSON.stringify({ project }));
+    assert.equal(builtFromProject(note), "", "a folder that is not the project is not used");
+    makeProject(project);
+    assert.equal(builtFromProject(note), project);
+    assert.equal(builtFromProject(join(root, "missing.json")), "");
+    writeFileSync(note, "not json");
+    assert.equal(builtFromProject(note), "");
+    writeFileSync(note, JSON.stringify({ project: 7 }));
+    assert.equal(builtFromProject(note), "");
+
+    // Settings saved while no project was known do not hide the one found later.
+    const file = join(root, "settings.json");
+    const store = new SettingsStore(file);
+    store.save({ ...DEFAULT_SETTINGS, projectFolder: "" });
+    assert.equal(store.load({ projectFolder: project }).projectFolder, project);
+    store.save({ ...DEFAULT_SETTINGS, projectFolder: "D:\\chosen" });
+    assert.equal(store.load({ projectFolder: project }).projectFolder, "D:\\chosen", "a folder the user chose stays");
   } finally {
     remove(root);
   }

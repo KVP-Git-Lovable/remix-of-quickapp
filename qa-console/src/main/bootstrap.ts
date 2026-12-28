@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRunner } from "../core/exec.ts";
-import { looksLikeProject } from "../core/settings.ts";
+import { builtFromProject, looksLikeProject } from "../core/settings.ts";
 import { ConsoleController } from "./controller.ts";
 import { registerIpc } from "./ipc.ts";
 import {
@@ -46,9 +46,13 @@ export function defaultDataFolder(env: NodeJS.ProcessEnv = process.env): string 
   return env.QAC_DATA_DIR?.trim() || join(homedir(), "QuickApp QA Console");
 }
 
-/** When run from source, the console sits in qa-console/ inside the project it checks. */
+/**
+ * When run from source, the console sits in qa-console/ inside the project it
+ * checks. The installed console starts with the project it was built from.
+ */
 function projectAroundSource(): string {
-  if (app.isPackaged) return "";
+  // dist/src/main -> dist/built-from.json
+  if (app.isPackaged) return builtFromProject(join(import.meta.dirname, "..", "..", "built-from.json"));
   const candidate = resolve(app.getAppPath(), "..");
   return looksLikeProject(candidate).ok ? candidate : "";
 }
@@ -70,7 +74,7 @@ export async function startConsole(options: StartOptions = {}): Promise<ConsoleA
   const controller = new ConsoleController({
     app: { name: app.name, version: app.getVersion(), packaged: app.isPackaged },
     dataFolder,
-    defaultProjectFolder: options.projectFolder ?? process.env.QAC_PROJECT?.trim() ?? projectAroundSource(),
+    defaultProjectFolder: options.projectFolder ?? (process.env.QAC_PROJECT?.trim() || projectAroundSource()),
     runner: createRunner(() => secrets),
     secrets,
     send: (channel, payload) => {

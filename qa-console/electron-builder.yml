@@ -2,6 +2,8 @@
 # Build with `npm run dist:win` in qa-console/.
 # The installer contains the compiled console only: no key, no sign-in and no
 # records. Records are kept on the PC it runs on, outside the project folder.
+# It also carries the path of the project folder it was built from, which the
+# installed console opens when that folder is still there.
 appId: com.quickapp.qaconsole
 productName: QuickApp QA Console
 copyright: Copyright © 2026 QuickApp

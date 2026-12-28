@@ -16,7 +16,7 @@ npm run dev
 
 After that, `npm run dev` in `qa-console` opens it.
 
-To have it in the Start menu instead, build the installer once with `npm run dist:win` in `qa-console`, then run `qa-console\release\QuickApp-QA-Console-Setup.exe`. The installed program asks for the project folder on its Settings screen.
+To have it in the Start menu instead, build the installer once with `npm run dist:win` in `qa-console`, then run `qa-console\release\QuickApp-QA-Console-Setup.exe`. The installed program opens the project folder the installer was built from. If that folder is no longer there (it was moved, or the program was installed on another PC), every screen shows **Choose the project folder**, and the Settings screen has the same button.
 
 ## Before the first check (once)
 

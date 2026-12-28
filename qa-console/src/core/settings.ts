@@ -61,7 +61,9 @@ export class SettingsStore {
     const base = { ...DEFAULT_SETTINGS, ...defaults };
     if (!existsSync(this.file)) return base;
     try {
-      return normalise(JSON.parse(readFileSync(this.file, "utf8")), base);
+      const saved = normalise(JSON.parse(readFileSync(this.file, "utf8")), base);
+      // A file saved before a project folder was known does not hide the one found now.
+      return saved.projectFolder ? saved : { ...saved, projectFolder: base.projectFolder };
     } catch {
       return base;
     }
@@ -70,6 +72,20 @@ export class SettingsStore {
   save(settings: Settings): void {
     mkdirSync(dirname(this.file), { recursive: true });
     writeFileSync(this.file, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  }
+}
+
+/**
+ * The project folder an installed console was built from. The build writes it
+ * to a file next to the compiled code (scripts/build.mjs); it counts only while
+ * that folder is still the QuickApp project, so on another PC it is ignored.
+ */
+export function builtFromProject(file: string): string {
+  try {
+    const folder: unknown = (JSON.parse(readFileSync(file, "utf8")) as { project?: unknown }).project;
+    return typeof folder === "string" && looksLikeProject(folder).ok ? folder : "";
+  } catch {
+    return "";
   }
 }
 

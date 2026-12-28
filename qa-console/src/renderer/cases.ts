@@ -332,9 +332,12 @@ export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElemen
   const ui = casesUi;
   const cases = snapshot.cases;
   const root = h("section", { class: "screen cases-screen" });
-  if (snapshot.planProblem) root.append(h("div", { class: "banner warn", text: snapshot.planProblem }));
+  // Without a project the heading already says so, with the button to choose one.
+  if (snapshot.planProblem && snapshot.project.ok) root.append(h("div", { class: "banner warn", text: snapshot.planProblem }));
   if (cases.length === 0) {
-    root.append(h("p", { class: "empty", text: "There are no test cases to show yet." }));
+    root.append(h("p", { class: "empty", text: snapshot.project.ok
+      ? "There are no test cases to show yet."
+      : "The test cases appear here once the project folder is chosen." }));
     return root;
   }
   const visible = cases.filter(shown);
