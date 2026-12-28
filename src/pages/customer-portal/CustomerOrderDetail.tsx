@@ -330,7 +330,7 @@ const CustomerOrderDetail = () => {
             {invoice?.id ? (
               <InvoicePDFGenerator invoiceId={invoice.id} buttonLabel="Download" buttonIcon={<Download className="mr-1.5 h-3.5 w-3.5" />} />
             ) : order.invoice_number ? (
-              <OrderInvoicePDFGenerator orderId={order.id} invoiceNumber={order.invoice_number} />
+              <OrderInvoicePDFGenerator orderId={order.id} invoiceNumber={order.invoice_number} portalShop={retailer} />
             ) : null}
           </div>
         ) : (

@@ -6,11 +6,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { generateTemplate4Invoice } from "@/utils/invoiceGenerator";
 import { applyInvoiceWatermark } from "@/utils/invoiceWatermark";
+import { invoiceShopDetails, type PortalShop } from "@/utils/invoiceShopDetails";
 
 interface OrderInvoicePDFGeneratorProps {
   orderId: string;
   invoiceNumber: string;
   className?: string;
+  /** The shop logged in to the customer portal, which may not read its own shop record. */
+  portalShop?: PortalShop;
 }
 
 /**
@@ -21,6 +24,7 @@ export const OrderInvoicePDFGenerator = ({
   orderId,
   invoiceNumber,
   className,
+  portalShop,
 }: OrderInvoicePDFGeneratorProps) => {
   const [loading, setLoading] = useState(false);
 
@@ -56,7 +60,7 @@ export const OrderInvoicePDFGenerator = ({
           .select("name, address, phone, gst_number")
           .eq("id", order.retailer_id)
           .single();
-        retailer = retailerData || {};
+        retailer = invoiceShopDetails(retailerData, order.retailer_id, portalShop);
       }
 
       const cartItems = (order.order_items || []).map((it: any) => ({
