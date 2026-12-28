@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { hasPerson, OUTSIDE_ORGANIZATION, organizationOf } from "../_shared/organization.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -67,6 +68,15 @@ serve(async (req) => {
       );
     }
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, caller.id);
+    if (!org) {
+      return new Response(
+        JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     // Parse request body
     const { user_id, new_password, require_password_change } = await req.json();
 
@@ -81,6 +91,13 @@ serve(async (req) => {
       return new Response(
         JSON.stringify({ error: "Password must be at least 6 characters" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (!(await hasPerson(supabaseAdmin, org, user_id))) {
+      return new Response(
+        JSON.stringify({ error: "User not found" }),
+        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 

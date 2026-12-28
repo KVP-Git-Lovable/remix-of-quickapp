@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.53.0'
+import { hasPerson, OUTSIDE_ORGANIZATION, organizationOf } from '../_shared/organization.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -71,6 +72,15 @@ Deno.serve(async (req) => {
       )
     }
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, adminUser.id)
+    if (!org) {
+      return new Response(
+        JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Get the target user ID from request body
     const { targetUserId } = await req.json()
 
@@ -78,6 +88,13 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({ error: 'Target user ID is required' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    if (!(await hasPerson(supabaseAdmin, org, targetUserId))) {
+      return new Response(
+        JSON.stringify({ error: 'Target user not found' }),
+        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
 

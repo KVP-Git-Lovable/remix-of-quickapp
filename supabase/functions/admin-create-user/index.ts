@@ -1,5 +1,14 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import {
+  hasPerson,
+  hasRole,
+  joinOrganization,
+  onlyOrganization,
+  organizationOf,
+  OUTSIDE_ORGANIZATION,
+  usernameIsFree,
+} from '../_shared/organization.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -81,6 +90,15 @@ serve(async (req) => {
 
     console.log('Admin verified');
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, adminUserId);
+    if (!org) {
+      return new Response(
+        JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     // Parse request body
     const {
       email,
@@ -136,6 +154,22 @@ serve(async (req) => {
       parsedBand = bandNum;
     }
 
+    // Managers and the role are picked from the caller's own organization
+    for (const managerId of [manager_id, secondary_manager_id]) {
+      if (managerId && !(await hasPerson(supabaseAdmin, org, managerId))) {
+        return new Response(
+          JSON.stringify({ error: 'Manager not found', details: 'Pick a manager from the list.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+    if (security_profile_id && !(await hasRole(supabaseAdmin, org, security_profile_id))) {
+      return new Response(
+        JSON.stringify({ error: 'Role not found', details: 'Pick a role from the list.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     // Build sanitized user metadata - ONLY include non-empty values
     // This prevents empty strings from triggering DB CHECK constraints
     const userMetadata: Record<string, string> = {
@@ -147,20 +181,26 @@ serve(async (req) => {
     if (hint_question?.trim()) userMetadata.hint_question = hint_question.trim();
     if (hint_answer?.trim()) userMetadata.hint_answer = hint_answer.trim();
 
+    // Both lookups see the caller's organization only. An email that is in use
+    // elsewhere is refused by the login service when the account is created.
     // Check if username already exists in profiles
-    const { data: usernameProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('id')
-      .eq('username', username)
-      .maybeSingle();
+    const { data: usernameProfile } = await onlyOrganization(
+      supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('username', username),
+      org
+    ).maybeSingle();
 
     // Check if user already exists by email (using profiles table to avoid auth.admin.listUsers bug)
     // In this app, username field in profiles stores the email
-    const { data: emailProfile } = await supabaseAdmin
-      .from('profiles')
-      .select('id, username')
-      .eq('username', email.toLowerCase())
-      .maybeSingle();
+    const { data: emailProfile } = await onlyOrganization(
+      supabaseAdmin
+        .from('profiles')
+        .select('id, username')
+        .eq('username', email.toLowerCase()),
+      org
+    ).maybeSingle();
 
     const existingUser = emailProfile ? { id: emailProfile.id, email: emailProfile.username } : null;
     
@@ -268,6 +308,13 @@ serve(async (req) => {
         );
       }
     } else {
+      if (!(await usernameIsFree(supabaseAdmin, org, email))) {
+        return new Response(
+          JSON.stringify({ error: 'Username already taken', details: 'Somebody already uses the part of this email before the @. Use a different email.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
       // Create new auth user using raw REST API to avoid the broken listUsers/createUser internal check
       const createResponse = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
         method: 'POST',
@@ -306,6 +353,14 @@ serve(async (req) => {
       }
       
       authUserId = createResult.id;
+
+      if (!(await joinOrganization(supabaseAdmin, org, authUserId))) {
+        await supabaseAdmin.auth.admin.deleteUser(authUserId);
+        return new Response(
+          JSON.stringify({ error: 'Failed to add the new account to your organization' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     console.log('Auth user created/updated:', authUserId);

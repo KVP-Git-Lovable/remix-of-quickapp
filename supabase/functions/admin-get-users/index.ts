@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.53.0'
+import { OUTSIDE_ORGANIZATION, onlyOrganization, organizationOf } from '../_shared/organization.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -90,10 +91,22 @@ Deno.serve(async (req) => {
       )
     }
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, userId)
+    if (!org) {
+      return new Response(
+        JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Fetch profiles directly (avoids Supabase auth.admin.listUsers bug with NULL confirmation_token)
-    let profilesQuery = supabaseAdmin
-      .from('profiles')
-      .select('id, username, full_name, phone_number, recovery_email, created_at, profile_picture_url, user_status, account_type')
+    let profilesQuery = onlyOrganization(
+      supabaseAdmin
+        .from('profiles')
+        .select('id, username, full_name, phone_number, recovery_email, created_at, profile_picture_url, user_status, account_type'),
+      org
+    )
 
     // Staff only, unless the caller explicitly asked for everyone. A profile
     // whose account_type is somehow null is treated as staff, so a person can
@@ -112,10 +125,21 @@ Deno.serve(async (req) => {
       )
     }
 
+    // Roles and sign-in details are asked for these people only, in groups: the
+    // ids travel in the address, and one answer holds at most 1000 rows.
+    const ids = (profiles || []).map(profile => profile.id)
+    const groups: string[][] = []
+    for (let i = 0; i < ids.length; i += 100) groups.push(ids.slice(i, i + 100))
+
     // Get user roles
-    const { data: userRoles, error: rolesError } = await supabaseAdmin
-      .from('user_roles')
-      .select('user_id, role, assigned_at')
+    const roleAnswers = await Promise.all(groups.map(group =>
+      supabaseAdmin
+        .from('user_roles')
+        .select('user_id, role, assigned_at')
+        .in('user_id', group)
+    ))
+    const rolesError = roleAnswers.find(answer => answer.error)?.error
+    const userRoles = roleAnswers.flatMap(answer => answer.data ?? [])
 
     if (rolesError) {
       console.error('Error fetching user roles:', rolesError)
@@ -132,13 +156,18 @@ Deno.serve(async (req) => {
     // so the admin API is kept only as a fallback.
     const emailMap = new Map<string, { email: string | null; email_confirmed_at: string | null; last_sign_in_at: string | null; phone: string | null }>()
 
-    const { data: authDetails, error: authDetailsError } = await supabaseAdmin
-      .rpc('admin_list_auth_user_details')
+    const authAnswers = await Promise.all(groups.map(group =>
+      supabaseAdmin
+        .rpc('admin_list_auth_user_details')
+        .in('id', group)
+    ))
+    const authDetailsError = authAnswers.find(answer => answer.error)?.error
+    const authDetails = authAnswers.flatMap(answer => answer.data ?? [])
 
     if (authDetailsError) {
       console.error('admin_list_auth_user_details failed:', authDetailsError)
     } else {
-      for (const u of (authDetails ?? []) as any[]) {
+      for (const u of authDetails as any[]) {
         emailMap.set(u.id, {
           email: u.email ?? null,
           email_confirmed_at: u.email_confirmed_at ?? null,

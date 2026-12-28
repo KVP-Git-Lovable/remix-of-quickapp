@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { joinOrganization, type Organization, organizationOf, usernameIsFree } from '../_shared/organization.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -65,6 +66,28 @@ serve(async (req) => {
       )
     }
 
+    // The new person joins the organization that the invitation was sent from.
+    // Invitations say it themselves once they have the column; until then it is
+    // the organization of whoever sent it.
+    const org: Organization | null = invitation.company_id
+      ? { separated: true, id: invitation.company_id }
+      : invitation.created_by
+        ? await organizationOf(supabaseAdmin, invitation.created_by)
+        : null
+    if (!org) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid or expired invitation' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    if (!(await usernameIsFree(supabaseAdmin, org, invitation.email))) {
+      return new Response(
+        JSON.stringify({ error: 'An account with this username already exists. Ask your administrator for a new invitation.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     // Create auth user
     const { data: authUser, error: authError } = await supabaseAdmin.auth.admin.createUser({
       email: invitation.email,
@@ -89,6 +112,11 @@ serve(async (req) => {
     }
 
     console.log('Auth user created:', authUser.user.id)
+
+    if (!(await joinOrganization(supabaseAdmin, org, authUser.user.id))) {
+      await supabaseAdmin.auth.admin.deleteUser(authUser.user.id)
+      throw new Error('Failed to add the new account to the organization')
+    }
 
     // Update profile with invitation token and pending status
     const { error: profileError } = await supabaseAdmin

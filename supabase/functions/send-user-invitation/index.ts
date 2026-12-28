@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { hasPerson, OUTSIDE_ORGANIZATION, organizationOf } from '../_shared/organization.ts'
 import { Resend } from 'https://esm.sh/resend@2.0.0'
 
 const corsHeaders = {
@@ -65,12 +66,28 @@ serve(async (req) => {
       )
     }
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, user.id)
+    if (!org) {
+      return new Response(
+        JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     const {
       email,
       full_name,
       phone_number,
       manager_id
     } = await req.json()
+
+    if (manager_id && !(await hasPerson(supabaseAdmin, org, manager_id))) {
+      return new Response(
+        JSON.stringify({ error: 'Manager not found. Pick a manager from the list.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
 
     console.log('Sending invitation to:', email)
 
