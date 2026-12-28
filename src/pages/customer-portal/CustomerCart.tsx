@@ -131,6 +131,8 @@ const CustomerCart = () => {
     staleTime: 0,
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
+    // Live updates carry no shop, so they stop once there are several organizations.
+    refetchInterval: 15000,
   });
 
   // Apply price-book prices on top of the catalog default so quantity slabs

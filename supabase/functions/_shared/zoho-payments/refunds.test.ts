@@ -360,13 +360,22 @@ Deno.test("only a signed-in system administrator can ask for a refund", opts, as
       new Request("https://functions.invalid/zoho-payment-refund", {
         method: "POST", body: JSON.stringify(body), headers: token ? { Authorization: `Bearer ${token}` } : {},
       }),
-      { admin: admin(db), config, userIdOf: (t) => Promise.resolve(t === "admin-token" ? ADMIN : t === "rep-token" ? "someone-else" : null) },
+      {
+        admin: admin(db), config,
+        userIdOf: (t) => Promise.resolve(t === "admin-token" ? ADMIN : t === "rep-token" ? "someone-else" : null),
+        mayHandle: (userId, _table, id) => Promise.resolve(userId === ADMIN && id === ATTEMPT),
+      },
     );
     return { status: res.status, body: await res.json() };
   };
   const body = { action: "request", attempt_id: ATTEMPT, amount: 500, request_key: key() };
   try {
     assertEquals([(await call(null, body)).status, (await call("unknown", body)).status, (await call("rep-token", body)).body.code], [401, 401, "not_allowed"]);
+    assertEquals([refunds(db).length, zoho.calls.length], [0, 0]);
+    // A payment or refund of another organization is as good as not there.
+    for (const other of [{ ...body, attempt_id: key() }, { action: "check", refund_id: key() }]) {
+      assertEquals((await call("admin-token", other)).status, 404);
+    }
     assertEquals([refunds(db).length, zoho.calls.length], [0, 0]);
     assertEquals((await call("admin-token", { ...body, amount: -1 })).status, 400);
     assertEquals((await call("admin-token", { ...body, request_key: "not-a-key" })).status, 400);

@@ -23,7 +23,7 @@ export const OUTSIDE_ORGANIZATION = "Your account does not belong to an organiza
 
 async function companyOf(
   admin: Admin,
-  table: "profiles" | "security_profiles",
+  table: string,
   id: string,
 ): Promise<"no column" | Row | null> {
   const { data, error } = await admin.from(table).select("company_id").eq("id", id).maybeSingle();
@@ -36,7 +36,12 @@ async function companyOf(
 
 /** The organization of this person, or null when they belong to none. */
 export async function organizationOf(admin: Admin, userId: string): Promise<Organization | null> {
-  const row = await companyOf(admin, "profiles", userId);
+  return await organizationOfRow(admin, "profiles", userId);
+}
+
+/** The organization of this row, for example of a shop, or null when it has none. */
+export async function organizationOfRow(admin: Admin, table: string, id: string): Promise<Organization | null> {
+  const row = await companyOf(admin, table, id);
   if (row === "no column") return { separated: false };
   return row?.company_id ? { separated: true, id: row.company_id } : null;
 }
@@ -48,14 +53,19 @@ export async function hasPerson(admin: Admin, org: Organization, userId: string)
   return row !== null && row !== "no column" && row.company_id === org.id;
 }
 
-/** Does this role (security profile) belong to the organization? Roles are shared until they get the column too. */
-export async function hasRole(admin: Admin, org: Organization, securityProfileId: string): Promise<boolean> {
+/** Does this row of a table belong to the organization? A table is shared until it gets the column too. */
+export async function hasRow(admin: Admin, org: Organization, table: string, id: string): Promise<boolean> {
   if (!org.separated) return true;
-  const row = await companyOf(admin, "security_profiles", securityProfileId);
+  const row = await companyOf(admin, table, id);
   return row === "no column" || (row !== null && row.company_id === org.id);
 }
 
-/** Limits a query on profiles to the organization. */
+/** Does this role (security profile) belong to the organization? */
+export function hasRole(admin: Admin, org: Organization, securityProfileId: string): Promise<boolean> {
+  return hasRow(admin, org, "security_profiles", securityProfileId);
+}
+
+/** Limits a query to the organization. The table must have the column. */
 export function onlyOrganization<Q>(query: Q, org: Organization): Q {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return org.separated ? (query as any).eq("company_id", org.id) : query;

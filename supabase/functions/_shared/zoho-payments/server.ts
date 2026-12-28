@@ -3,6 +3,7 @@
 // these functions at live payments. Going live is a separate, approved change.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { forPortalShop } from "../portalShop.ts";
 import {
   decideStatus, isSandboxAnswer, needsFinalCheck, samePhone, sessionClosed, tryInFlight,
   type AttemptStatus,
@@ -19,9 +20,11 @@ export const json = (body: unknown, status = 200): Response =>
 export const refuse = (status: number, code: string, message: string, extra: Record<string, unknown> = {}): Response =>
   json({ ok: false, code, message, ...extra }, status);
 
-export const serviceClient = () =>
+/** With a shop: its database functions stay within the organization of that shop, see portalShop.ts. */
+export const serviceClient = (shopId?: string) =>
   createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
     auth: { persistSession: false, autoRefreshToken: false },
+    ...(shopId ? forPortalShop(shopId) : {}),
   });
 
 export interface ZohoConfig {

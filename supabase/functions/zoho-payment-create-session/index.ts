@@ -6,6 +6,7 @@
 // Tally entry is ever created here, and the cart is left as it is.
 import { z } from "npm:zod@3.23.8";
 import { loadCustomerBook } from "../_shared/orderCatalogue.ts";
+import { onlyOrganization, organizationOfRow } from "../_shared/organization.ts";
 import { priceCart, roundMoney, sameMoney, type PricingPriceRow, type PricingScheme } from "../_shared/zoho-payments/cartPricing.ts";
 import { attemptHold, paymentBalance, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
@@ -51,9 +52,10 @@ Deno.serve(async (req) => {
     const cfg = readZohoConfig();
     if (!cfg) return refuse(503, "not_configured", "Online payment is not set up yet.");
 
-    const admin = serviceClient();
+    const admin = serviceClient(retailer_id);
     const retailer = await findRetailer(admin, retailer_id, phone);
-    if (!retailer) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
+    const org = retailer && await organizationOfRow(admin, "retailers", retailer.id);
+    if (!retailer || !org) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
 
     // The cart as it is stored, priced the way the cart screen prices it.
     const { data: cart, error: cartError } = await admin
@@ -71,9 +73,9 @@ Deno.serve(async (req) => {
     const prices = await allRows<PricingPriceRow>((from, to) =>
       admin.rpc("resolve_prices_for_retailer", { p_retailer_id: retailer.id, p_user_id: assignedUser }).range(from, to));
     const schemes = await allRows<PricingScheme>((from, to) =>
-      admin.from("product_schemes")
+      onlyOrganization(admin.from("product_schemes")
         .select("id, name, scheme_type, product_id, category_id, condition_quantity, buy_quantity, buy_quantity_unit, discount_percentage, discount_amount, free_quantity, is_active, start_date, end_date")
-        .eq("is_active", true).eq("show_in_portal", true).range(from, to));
+        .eq("is_active", true).eq("show_in_portal", true), org).range(from, to));
 
     const pricing = priceCart({
       cart, products: products ?? [],

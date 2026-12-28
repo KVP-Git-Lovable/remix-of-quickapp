@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { hasPerson, hasRow, joinOrganization, organizationOf, OUTSIDE_ORGANIZATION } from "../_shared/organization.ts";
+import { canMakeLogin, EMAIL_IN_USE, NAME_IN_USE, NOT_JOINED } from "../_shared/distributorLogin.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -56,6 +58,13 @@ serve(async (req) => {
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, user.id);
+    if (!org) {
+      return new Response(JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
     const { distributorUserId, password } = await req.json();
 
     if (!distributorUserId || !password) {
@@ -75,14 +84,24 @@ serve(async (req) => {
       .eq('id', distributorUserId)
       .single();
 
-    if (fetchError || !distributorUser) {
+    if (fetchError || !distributorUser || !(await hasRow(supabaseAdmin, org, 'distributor_users', distributorUser.id))) {
       return new Response(JSON.stringify({ error: 'Distributor user not found' }),
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     let authUserId = distributorUser.auth_user_id;
 
+    if (authUserId && !(await hasPerson(supabaseAdmin, org, authUserId))) {
+      return new Response(JSON.stringify({ error: EMAIL_IN_USE }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
     if (!authUserId) {
+      if (!(await canMakeLogin(supabaseAdmin, org, distributorUser.email))) {
+        return new Response(JSON.stringify({ error: NAME_IN_USE }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      }
+
       // Try to create a new auth user first
       const { data: authUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
         email: distributorUser.email,
@@ -112,6 +131,11 @@ serve(async (req) => {
               { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
           }
 
+          if (!(await hasPerson(supabaseAdmin, org, existingUserRow))) {
+            return new Response(JSON.stringify({ error: EMAIL_IN_USE }),
+              { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+          }
+
           authUserId = existingUserRow;
 
           // Update existing user's password
@@ -134,6 +158,10 @@ serve(async (req) => {
         }
       } else {
         authUserId = authUser.user?.id;
+        if (!(await joinOrganization(supabaseAdmin, org, authUserId))) {
+          return new Response(JSON.stringify({ error: NOT_JOINED }),
+            { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+        }
       }
     } else {
       // Update existing user's password

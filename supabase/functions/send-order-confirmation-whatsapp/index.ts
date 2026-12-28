@@ -86,6 +86,7 @@ serve(async (req) => {
       .from('orders')
       .select('total_amount, subtotal, discount_amount, order_date, created_at')
       .eq('id', orderId)
+      .eq('retailer_id', retailerId)
       .single();
 
     if (oErr) throw new Error(`Failed to fetch order: ${oErr.message}`);

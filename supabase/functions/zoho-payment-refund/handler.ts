@@ -27,6 +27,8 @@ export interface RefundDeps {
   config: ZohoConfig | null;
   /** The signed-in person behind the request's token, or null. */
   userIdOf: (token: string) => Promise<string | null>;
+  /** Does this payment or refund belong to the organization of this person? */
+  mayHandle: (userId: string, table: "zoho_payment_attempts" | "zoho_payment_refunds", id: string) => Promise<boolean>;
 }
 
 const shown = (r: RefundRow) => ({
@@ -50,6 +52,11 @@ export async function handleRefund(req: Request, deps: RefundDeps): Promise<Resp
     const parsed = Body.safeParse(await readBody(req));
     if (!parsed.success) return json({ ok: false, code: "invalid_request", errors: parsed.error.flatten().fieldErrors }, 400);
     if (!deps.config) return refuse(503, "not_configured", "Zoho Payments (Sandbox) is not set up yet.");
+
+    const known = parsed.data.action === "check"
+      ? await deps.mayHandle(userId, "zoho_payment_refunds", parsed.data.refund_id)
+      : await deps.mayHandle(userId, "zoho_payment_attempts", parsed.data.attempt_id);
+    if (!known) return refuse(404, "not_found", "This payment was not found.");
 
     if (parsed.data.action === "check") {
       const { refund, asked } = await checkRefund(deps.admin, deps.config, parsed.data.refund_id);

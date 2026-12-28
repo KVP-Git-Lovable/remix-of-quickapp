@@ -1,6 +1,8 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { Resend } from "https://esm.sh/resend@2.0.0";
+import { hasPerson, hasRow, joinOrganization, organizationOf, OUTSIDE_ORGANIZATION } from "../_shared/organization.ts";
+import { canMakeLogin, EMAIL_IN_USE, NAME_IN_USE, NOT_JOINED } from "../_shared/distributorLogin.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -78,6 +80,13 @@ serve(async (req) => {
       );
     }
 
+    // Everything below stays within the caller's organization.
+    const org = await organizationOf(supabaseAdmin, user.id);
+    if (!org) {
+      return new Response(JSON.stringify({ error: OUTSIDE_ORGANIZATION }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
     const { distributorUserId, distributorName }: InviteRequest = await req.json();
 
     if (!distributorUserId) {
@@ -94,7 +103,7 @@ serve(async (req) => {
       .eq('id', distributorUserId)
       .single();
 
-    if (fetchError || !distributorUser) {
+    if (fetchError || !distributorUser || !(await hasRow(supabaseAdmin, org, 'distributor_users', distributorUser.id))) {
       console.error('Failed to fetch distributor user:', fetchError);
       return new Response(
         JSON.stringify({ error: 'Distributor user not found' }),
@@ -118,7 +127,17 @@ serve(async (req) => {
       }
     }
     
+    if (authUserId && !(await hasPerson(supabaseAdmin, org, authUserId))) {
+      return new Response(JSON.stringify({ error: EMAIL_IN_USE }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
     if (!authUserId) {
+      if (!(await canMakeLogin(supabaseAdmin, org, distributorUser.email))) {
+        return new Response(JSON.stringify({ error: NAME_IN_USE }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      }
+
       // Create new auth user for the distributor portal user
       const { data: authUser, error: authError } = await supabaseAdmin.auth.admin.createUser({
         email: distributorUser.email,
@@ -143,6 +162,10 @@ serve(async (req) => {
       }
 
       authUserId = authUser.user?.id;
+      if (!(await joinOrganization(supabaseAdmin, org, authUserId))) {
+        return new Response(JSON.stringify({ error: NOT_JOINED }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      }
 
       // Update distributor_users with auth_user_id
       await supabaseAdmin

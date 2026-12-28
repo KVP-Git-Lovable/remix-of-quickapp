@@ -57,6 +57,9 @@ export function useCustomerNotifications(retailerId: string | undefined) {
 
   useEffect(() => {
     fetchNotifications();
+    // Live updates carry no shop, so they stop once there are several organizations.
+    const timer = setInterval(fetchNotifications, 60000);
+    return () => clearInterval(timer);
   }, [fetchNotifications]);
 
   // Real-time subscription

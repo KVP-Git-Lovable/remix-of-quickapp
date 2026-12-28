@@ -7,6 +7,7 @@ import { Loader2, Store, ChevronRight } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { useCustomerPortalAuth } from '@/hooks/useCustomerPortalAuth';
+import { setPortalShop } from '@/lib/portalShop';
 
 interface RetailerChoice {
   id: string;
@@ -93,6 +94,8 @@ const CustomerLogin = () => {
   }, []);
 
   const finalizeLogin = async (r: RetailerChoice, cleanPhone: string) => {
+    // The distributor is looked up by name, so only within the shop's organization.
+    setPortalShop({ id: r.id, phone: r.phone || cleanPhone });
     let distributorId = r.distributor_id || undefined;
     if (!distributorId && r.parent_name) {
       const { data: dist } = await supabase

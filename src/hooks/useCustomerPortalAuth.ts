@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { setPortalShop } from '@/lib/portalShop';
 
 const STORAGE_KEY = 'customer_portal_user';
 
@@ -23,7 +24,10 @@ export const useCustomerPortalAuth = () => {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored) {
       try {
-        setRetailer(JSON.parse(stored));
+        const saved = JSON.parse(stored) as CustomerPortalUser;
+        // Before the screens below load anything: they wait for the shop.
+        setPortalShop(saved);
+        setRetailer(saved);
       } catch {
         localStorage.removeItem(STORAGE_KEY);
       }
@@ -33,11 +37,13 @@ export const useCustomerPortalAuth = () => {
 
   const login = useCallback((user: CustomerPortalUser) => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+    setPortalShop(user);
     setRetailer(user);
   }, []);
 
   const logout = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
+    setPortalShop(null);
     setRetailer(null);
     navigate('/customer-portal/login');
   }, [navigate]);
