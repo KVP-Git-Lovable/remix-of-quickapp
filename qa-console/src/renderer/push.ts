@@ -46,7 +46,7 @@ function drawDialog(shell: Shell): void {
     needsConfirm ? h("div", { class: "banner warn" },
       h("div", { class: "block" },
         h("strong", { text: `${plural(preview.declined.length, "test")} did not pass and ${preview.declined.length === 1 ? "was" : "were"} declined:` }),
-        h("ul", {}, ...preview.declined.map((item) => h("li", { text: `${item.id} ${item.title}` }))),
+        h("ul", {}, ...preview.declined.map((item) => h("li", { text: item.title }))),
         h("label", { class: "row" }, box, h("span", { text: "I have seen these, and I push the code with them not passing." })))) : null,
     h("div", { class: "row" }, push, button("Cancel", () => closeDialog(shell), "", ui.pushing))));
 }
@@ -66,10 +66,10 @@ function render(state: ConsoleSnapshot, shell: Shell): HTMLElement {
       h("ul", { class: "blockers" }, ...gate.blockers.map((line) => h("li", { class: "selectable", text: line })))) : null,
     gate.declined.length > 0 ? h("div", { class: "block" },
       h("h4", { text: "Declined: these do not pass, and you will be asked to confirm them" }),
-      h("ul", {}, ...gate.declined.map((item) => h("li", { text: `${item.id} ${item.title}` })))) : null,
+      h("ul", {}, ...gate.declined.map((item) => h("li", { text: item.title })))) : null,
     gate.ignored.length > 0 ? h("div", { class: "block" },
       h("h4", { text: "Ignored: not run and not counted" }),
-      h("ul", {}, ...gate.ignored.map((item) => h("li", { text: `${item.id} ${item.title}` })))) : null,
+      h("ul", {}, ...gate.ignored.map((item) => h("li", { text: item.title })))) : null,
     h("div", { class: "row" },
       button(ui.loading ? "Asking the server…" : `Approve: push to ${project.mainBranch}`, () => {
         ui.loading = true;

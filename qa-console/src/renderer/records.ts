@@ -66,7 +66,7 @@ export function backupPanel(snapshot: ConsoleSnapshot, shell: Shell): HTMLElemen
         : "No backup folder is chosen yet. Until one is, the record exists in one place only.",
     }),
     backup.lastAt ? h("p", { class: "muted", text: `Last copy: ${when(backup.lastAt)}${backup.lastFile ? ` (${backup.lastFile})` : ""}` }) : null,
-    backup.problem ? h("p", { class: "reason failed", text: backup.problem }) : null,
+    backup.problem && backup.folder ? h("p", { class: "reason failed", text: backup.problem }) : null,
     h("div", { class: "row" },
       button(backup.folder ? "Change folder" : "Choose folder", () => { void ask(shell, shell.api.chooseFolder("backup"), "The backup folder is set."); }, backup.folder ? "" : "primary"),
       button("Copy now", () => { void ask(shell, shell.api.backupNow(), "The record was copied."); }, "", !backup.folder)));
