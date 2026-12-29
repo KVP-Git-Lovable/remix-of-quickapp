@@ -1,4 +1,5 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
+import { databaseForCaller, type DbOptions, NOT_YOUR_ACCOUNT, ownsOutsideAccounts } from "../_shared/organizationDb.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { buildPullPlan, summarisePlan, type AppProduct, type ZohoItem } from './match.ts';
 
@@ -110,7 +111,9 @@ Deno.serve(async (req) => {
       return json({ error: 'mode must be "preview" or "apply"' }, 400);
     }
 
-    const db = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+    const make = (o?: DbOptions) => createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false }, ...o });
+    const db = await databaseForCaller(req, make, corsHeaders);
+    if (db instanceof Response) return db;
 
     const token = req.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
     if (!token) return json({ error: 'Sign in required' }, 401);
@@ -118,6 +121,7 @@ Deno.serve(async (req) => {
     if (userErr || !userData?.user) return json({ error: 'Sign in required' }, 401);
     const userId = userData.user.id;
     if (!(await canManage(db, userId))) return json({ error: 'You do not have permission to pull products from Zoho' }, 403);
+    if (!(await ownsOutsideAccounts(make, db))) return json({ error: NOT_YOUR_ACCOUNT }, 403);
 
     if (!LOVABLE_API_KEY || !ZOHO_BOOKS_API_KEY) {
       return json({ error: 'Zoho connection is not linked to this project' }, 500);

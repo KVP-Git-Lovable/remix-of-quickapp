@@ -3,6 +3,7 @@
 // and names each beat from Google's own place names. Writes PROPOSALS only -
 // nothing reaches the live beats until beat_design_apply() is called from the UI.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import {
   Shop, R_LAT_KM, kxFor, dist, clusterShops, routeBeat,
   localitiesFromAddresses, googlePlace, aiNames, NameOut,
@@ -40,7 +41,10 @@ Deno.serve(async (req) => {
     });
     if (!allowed) return json({ error: "You do not have access to the Beat Designer." }, 403);
 
-    const db = createClient(SB_URL, SERVICE);
+    const db = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      SB_URL, SERVICE, o,
+    ), corsHeaders);
+    if (db instanceof Response) return db;
 
     /* ---------- resequence one live beat ---------- */
     if (action === "resequence") {

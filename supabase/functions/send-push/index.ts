@@ -1,4 +1,5 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { create, getNumericDate } from 'https://deno.land/x/djwt@v3.0.2/mod.ts';
 
@@ -74,12 +75,12 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
   try {
-    const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
+    const make = (o?: DbOptions) => createClient(SUPABASE_URL, SERVICE_ROLE, o);
 
     // Validate shared secret from DB trigger. Fail closed: if the secret can't
     // be loaded from push_config, reject the request rather than skipping.
     const providedSecret = req.headers.get('x-push-secret') ?? '';
-    const expectedSecret = await loadTriggerSecret(admin);
+    const expectedSecret = await loadTriggerSecret(make());
     if (!expectedSecret || providedSecret !== expectedSecret) {
       return new Response(JSON.stringify({ error: 'unauthorized' }), {
         status: 401,
@@ -92,6 +93,13 @@ Deno.serve(async (req) => {
     if (!user_id || !title || !messageBody) {
       return new Response(JSON.stringify({ error: 'missing fields' }), {
         status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    const admin = await databaseForRow(make, 'profiles', user_id);
+    if (!admin) {
+      return new Response(JSON.stringify({ sent: 0 }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }

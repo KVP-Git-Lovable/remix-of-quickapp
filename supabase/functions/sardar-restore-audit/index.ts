@@ -4,6 +4,7 @@
 // - Performs zero writes against retailers / orders / visits.
 // - Records each audit invocation in public.sardar_restore_audit_runs.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import { SARDAR_ID, SARDAR_SNAPSHOT } from '../_shared/sardar-snapshot.ts';
 
 const corsHeaders = {
@@ -78,7 +79,10 @@ Deno.serve(async (req) => {
   }
   const callerId = claims.claims.sub as string;
 
-  const admin = createClient(SUPABASE_URL, SERVICE);
+  const admin = await databaseForCaller(req, (o?: DbOptions) => createClient(
+    SUPABASE_URL, SERVICE, o,
+  ), corsHeaders);
+  if (admin instanceof Response) return admin;
   const { data: isAdmin, error: adminErr } = await admin.rpc('is_system_admin', { _user_id: callerId });
   if (adminErr || !isAdmin) {
     return new Response(JSON.stringify({ error: 'forbidden', detail: 'system admin only' }), {

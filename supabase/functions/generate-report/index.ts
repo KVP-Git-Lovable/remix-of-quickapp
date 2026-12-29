@@ -13,6 +13,7 @@
 //   recipient via report_claim_delivery.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import ExcelJS from 'npm:exceljs@4.4.0';
 import { buildReportModel, renderReportPdf, PdfTemplate } from './pdf-renderer.ts';
@@ -60,7 +61,8 @@ Deno.serve(async (req) => {
 
   const auth = req.headers.get('Authorization') ?? '';
   const isServiceRole = auth === `Bearer ${SERVICE_ROLE}`;
-  const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
+  const admin = await databaseForCaller(req, (o?: DbOptions) => createClient(SUPABASE_URL, SERVICE_ROLE, o), corsHeaders);
+  if (admin instanceof Response) return admin;
   const body = (await req.json()) as GenerateRequest;
 
   // Preview mode: allow any authenticated user; other modes require service role.

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -20,7 +21,10 @@ serve(async (req) => {
       throw new Error("LOVABLE_API_KEY is not configured");
     }
 
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      supabaseUrl, supabaseKey, o,
+    ), corsHeaders);
+    if (supabase instanceof Response) return supabase;
     
     const { imageBase64 } = await req.json();
     

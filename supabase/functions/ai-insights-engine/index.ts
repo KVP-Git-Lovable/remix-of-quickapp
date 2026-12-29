@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -29,7 +30,10 @@ serve(async (req) => {
   }
 
   try {
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const supabase = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      supabaseUrl, supabaseServiceKey, o,
+    ), corsHeaders);
+    if (supabase instanceof Response) return supabase;
     const { userId, mode = 'generate' } = await req.json();
 
     // Mode: 'generate' = create new insights, 'fetch' = get existing insights

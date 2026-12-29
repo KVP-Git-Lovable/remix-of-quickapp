@@ -1,4 +1,5 @@
  import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { type DbOptions, everyOrganization } from "../_shared/organizationDb.ts";
  
  const corsHeaders = {
    'Access-Control-Allow-Origin': '*',
@@ -32,7 +33,8 @@
    try {
      const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
      const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-     const supabase = createClient(supabaseUrl, supabaseServiceKey);
+     const make = (o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o);
+     const supabase = make();
  
      // Get authorization header to verify user
      const authHeader = req.headers.get('Authorization');
@@ -79,6 +81,14 @@
        );
      }
  
+     // Every organization reads the same list, so none of them may replace it for the others.
+     if ((await everyOrganization(make)).length > 1) {
+       return new Response(
+         JSON.stringify({ error: 'The pincode list is shared by all organizations and cannot be changed here' }),
+         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+       );
+     }
+
      const { records, clearExisting } = await req.json();
  
      if (!records || !Array.isArray(records)) {

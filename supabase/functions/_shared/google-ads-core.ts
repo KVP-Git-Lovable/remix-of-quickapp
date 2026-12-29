@@ -383,7 +383,10 @@ async function settingsSave(d: Deps, current: Settings | null, body: any): Promi
   }
   if (Object.keys(details).length === 0) return fail('bad_request', 'Nothing to save');
 
-  const { error } = await d.db.from(T_SETTINGS).upsert({ id: true, ...patch }, { onConflict: 'id' });
+  // One row for each organization: change it, or add it when there is none yet.
+  const { error } = current
+    ? await d.db.from(T_SETTINGS).update(patch).eq('id', true)
+    : await d.db.from(T_SETTINGS).insert({ id: true, ...patch });
   if (error) { await audit(d, { action: 'settings_save', result: 'error', details, error: error.message }); return fail('db_error', 'Could not save the settings'); }
   await audit(d, { action: 'settings_save', result: 'success', customerId: (patch.customer_id as string) ?? current?.customer_id ?? null, details });
   const saved = await loadSettings(d.db);

@@ -2,6 +2,7 @@
 // of the owning subscription.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -31,11 +32,20 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Missing fields' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
-    const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
+    const admin = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      SUPABASE_URL, SERVICE_ROLE, o,
+    ), corsHeaders);
+    if (admin instanceof Response) return admin;
 
     // Path must live under this subscription's folder.
     if (!storage_path.startsWith(`${subscription_id}/`)) {
       return new Response(JSON.stringify({ error: 'Path mismatch' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+
+    // The file belongs to the organization of its subscription.
+    const { data: subscription } = await admin.from('report_subscriptions').select('id').eq('id', subscription_id).maybeSingle();
+    if (!subscription) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     // Use is_admin_or_manager() for parity with the write path (RLS on report_subscriptions).

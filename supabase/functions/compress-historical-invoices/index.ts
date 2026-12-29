@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { PDFDocument } from 'npm:pdf-lib@1.17.1';
 
@@ -25,11 +26,10 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
 
-  const admin = createClient(
-    Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-    { auth: { persistSession: false } },
-  );
+  const admin = await databaseForCaller(req, (o?: DbOptions) => createClient(
+    Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false }, ...o },
+  ), corsHeaders);
+  if (admin instanceof Response) return admin;
 
   let lockAcquired = false;
 

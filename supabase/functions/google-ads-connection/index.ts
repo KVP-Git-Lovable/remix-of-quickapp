@@ -8,6 +8,7 @@
 // It never creates, changes, pauses or enables anything, writes nothing to the database, and returns no keys.
 // The customer ID is never taken from the request.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { databaseForCaller, type DbOptions, NOT_YOUR_ACCOUNT, ownsOutsideAccounts } from "../_shared/organizationDb.ts";
 
 const GATEWAY = 'https://connector-gateway.lovable.dev/google_ads';
 const API_VERSION = 'v25';
@@ -43,7 +44,9 @@ Deno.serve(async (req) => {
     // ── who is calling: must be a logged-in system admin, checked here and not only in the UI ──
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const db = createClient(supabaseUrl, serviceKey);
+    const make = (o?: DbOptions) => createClient(supabaseUrl, serviceKey, o);
+    const db = await databaseForCaller(req, make, corsHeaders);
+    if (db instanceof Response) return db;
 
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) return json({ error: 'Missing authorization' }, 401);
@@ -52,6 +55,8 @@ Deno.serve(async (req) => {
 
     const { data: isAdmin, error: adminError } = await db.rpc('is_system_admin', { _user_id: user.id });
     if (adminError || !isAdmin) return json({ error: 'Only a system administrator can check the Google Ads connection' }, 403);
+
+    if (!(await ownsOutsideAccounts(make, db))) return json({ error: NOT_YOUR_ACCOUNT }, 403);
 
     const body = await req.json().catch(() => ({}));
     if (body?.action !== 'check') return json({ error: 'Unknown action' }, 400);

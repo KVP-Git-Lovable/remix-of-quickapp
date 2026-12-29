@@ -14,7 +14,6 @@ export async function sendRetailerWelcomeWhatsApp(
     const { data: policy } = await supabase
       .from("retailer_verification_policy")
       .select("welcome_whatsapp_on_create")
-      .is("company_id", null)
       .limit(1)
       .maybeSingle();
     if (!policy?.welcome_whatsapp_on_create) return;

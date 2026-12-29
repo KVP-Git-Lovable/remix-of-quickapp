@@ -7,6 +7,7 @@
 // goes out; only the extra paragraph is lost.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -25,7 +26,8 @@ const AI_TIMEOUT_MS = 25_000;
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
-  const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
+  const make = (o?: DbOptions) => createClient(SUPABASE_URL, SERVICE_ROLE, o);
+  let admin = make();
   const started = Date.now();
   let notificationId: string | null = null;
 
@@ -40,6 +42,11 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     notificationId = body?.notification_id ?? null;
     if (!notificationId) return json({ error: 'notification_id required' }, 400);
+
+    // From here on only the organization of this notification is read.
+    const own = await databaseForRow(make, 'notifications', notificationId);
+    if (!own) return json({ error: 'notification not found' }, 404);
+    admin = own;
 
     const { data: n } = await admin
       .from('notifications')

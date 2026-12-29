@@ -2,6 +2,7 @@
 // Request:  { retailerId, items: [{ product_id, variant_id, product_name, quantity, rate, unit }] }
 // Response: the quote from quote.ts (subtotal, discount, total, applied schemes, free items, notes).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 import { computeQuote, type QuoteInputItem } from "./quote.ts";
 
 const corsHeaders = {
@@ -30,7 +31,8 @@ Deno.serve(async (req) => {
       .filter((i: QuoteInputItem) => i.product_id && i.quantity > 0 && Number.isFinite(i.rate) && i.rate >= 0);
     if (!retailerId || items.length === 0) return json({ error: 'retailerId and items are required' }, 400);
 
-    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, serviceKey);
+    const supabase = await databaseForRow((o?: DbOptions) => createClient(Deno.env.get('SUPABASE_URL')!, serviceKey, o), 'retailers', retailerId);
+    if (!supabase) return json({ error: 'Retailer not found' }, 404);
     return json({ ok: true, quote: await computeQuote(supabase, retailerId, items) });
   } catch (e) {
     console.error('Order scheme quote error:', (e as any)?.message || e);

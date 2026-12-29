@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { type DbOptions, forEachOrganization } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -15,14 +16,16 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const admin = createClient(supabaseUrl, serviceKey);
+    const make = (o?: DbOptions) => createClient(supabaseUrl, serviceKey, o);
 
-    const { error } = await admin.rpc("cleanup_expired_coverage");
-    if (error) throw error;
+    return await forEachOrganization(req, make, corsHeaders, async (admin) => {
+      const { error } = await admin.rpc("cleanup_expired_coverage");
+      if (error) throw error;
 
-    return new Response(JSON.stringify({ ok: true }), {
-      status: 200,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     });
   } catch (e) {
     return new Response(

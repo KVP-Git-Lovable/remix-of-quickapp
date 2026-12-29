@@ -1,6 +1,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+import { type Db, databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 
 /**
  * QA-only: analyses a plain-English test description with an AI model
@@ -32,7 +33,7 @@ serve(async (req) => {
   }
 
   let testId: string | undefined;
-  let supabaseClient: ReturnType<typeof createClient> | undefined;
+  let supabaseClient: Db;
 
   try {
     const authHeader = req.headers.get('Authorization');
@@ -40,10 +41,11 @@ serve(async (req) => {
       throw new Error('Missing authorization header');
     }
 
-    supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
-    );
+    const db = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '', o,
+    ), corsHeaders);
+    if (db instanceof Response) return db;
+    supabaseClient = db;
 
     const jwt = authHeader.replace('Bearer ', '');
     const { data: { user }, error: userError } = await supabaseClient.auth.getUser(jwt);

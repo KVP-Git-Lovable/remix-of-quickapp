@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { databaseForCaller, type DbOptions, NOT_YOUR_ACCOUNT, ownsOutsideAccounts } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -100,7 +101,9 @@ serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const make = (o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o);
+    const supabase = await databaseForCaller(req, make, corsHeaders);
+    if (supabase instanceof Response) return supabase;
 
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
@@ -182,6 +185,11 @@ serve(async (req) => {
       const action = body.action || 'create';
 
       if (action === 'import-from-twilio') {
+        if (!(await ownsOutsideAccounts(make, supabase))) {
+          return new Response(JSON.stringify({ error: NOT_YOUR_ACCOUNT }), {
+            status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
         const twilio = getTwilioAuth();
         if (!twilio) {
           return new Response(JSON.stringify({ error: 'Twilio credentials not configured' }), {

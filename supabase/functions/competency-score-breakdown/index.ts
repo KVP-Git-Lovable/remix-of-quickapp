@@ -1,4 +1,5 @@
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { z } from "npm:zod@3.23.8";
 import { canViewCompetency, getCaller } from "../_shared/competencyAccess.ts";
@@ -24,7 +25,10 @@ Deno.serve(async (req) => {
     const { userId, competencyId } = parsed.data;
     const monthYear = `${parsed.data.monthYear.slice(0, 7)}-01`;
 
-    const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const db = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
+    ), corsHeaders);
+    if (db instanceof Response) return db;
     const caller = await getCaller(db, req);
     if (!caller) return json({ error: "Please sign in again" }, 401);
     if (!(await canViewCompetency(db, caller, userId))) return json({ error: "You can only view your own or your team's scores" }, 403);

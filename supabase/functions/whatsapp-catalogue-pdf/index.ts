@@ -7,12 +7,11 @@
 //   - The reply holds a short-lived signed link that Twilio can download.
 // Called by the webhook-whatsapp function with the service-role key.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { databaseForCaller, type DbOptions, workingOrganization } from "../_shared/organizationDb.ts";
 import { PDFDocument, StandardFonts, rgb } from "npm:pdf-lib@1.17.1";
 
 const BUCKET = 'report-files';
 const FOLDER = 'whatsapp-catalogue';
-const PDF_PATH = `${FOLDER}/product-list.pdf`;
-const INFO_PATH = `${FOLDER}/product-list.json`;
 const CACHE_MS = 6 * 60 * 60 * 1000;
 const SIGNED_SECONDS = 60 * 60;
 
@@ -176,13 +175,21 @@ Deno.serve(async (req) => {
 
   try {
     const force = (await req.json().catch(() => ({})))?.force === true;
-    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const supabase = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, o,
+    ), corsHeaders);
+    if (supabase instanceof Response) return supabase;
     const storage = supabase.storage.from(BUCKET);
+    // Every organization has its own list, so its own folder.
+    const org = workingOrganization(supabase);
+    const folder = org.separated ? `${FOLDER}/${org.id}` : FOLDER;
+    const PDF_PATH = `${folder}/product-list.pdf`;
+    const INFO_PATH = `${folder}/product-list.json`;
 
     // Reuse the saved file while it is fresh.
     const latest = await latestChange(supabase);
     if (!force) {
-      const { data: files } = await storage.list(FOLDER, { search: 'product-list' });
+      const { data: files } = await storage.list(folder, { search: 'product-list' });
       const pdfFile = (files || []).find((f: any) => f.name === 'product-list.pdf');
       const updated = pdfFile?.updated_at ? new Date(pdfFile.updated_at).getTime() : 0;
       const { data: infoBlob } = pdfFile ? await storage.download(INFO_PATH) : { data: null };

@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { signState } from "../_shared/signedState.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 
 const corsHeaders = {
@@ -39,8 +40,9 @@ serve(async (req) => {
     }
 
     // State carries the requesting user id so the callback can attribute
-    // connected_by without a session (Meta's redirect has no Supabase JWT).
-    const state = btoa(JSON.stringify({ uid: user.id, t: Date.now() }));
+    // connected_by without a session (Meta's redirect has no Supabase JWT). It is signed,
+    // so the callback knows that this person asked for the connection.
+    const state = await signState(user.id, supabaseServiceKey);
     const redirectUri = `${supabaseUrl}/functions/v1/meta-oauth-callback`;
     const authUrl = new URL('https://www.facebook.com/v19.0/dialog/oauth');
     authUrl.searchParams.set('client_id', appId);

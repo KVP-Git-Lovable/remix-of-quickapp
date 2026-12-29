@@ -1,5 +1,6 @@
 // One-shot: restore Sardar beats from his current retailer rows.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 
 const SARDAR = '6220fc85-ae7f-4c22-9694-db6c47fe8fb0';
 const SARDAR_NAME = 'Sardar';
@@ -11,10 +12,10 @@ const corsHeaders = {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
-  const supa = createClient(
-    Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-  );
+  const supa = await databaseForRow((o?: DbOptions) => createClient(
+    Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, o,
+  ), 'profiles', SARDAR);
+  if (!supa) return new Response(JSON.stringify({ error: 'This person does not exist here' }), { status: 404 });
 
   // 1) distinct beats from Sardar's retailers
   const { data: rets, error: rErr } = await supa

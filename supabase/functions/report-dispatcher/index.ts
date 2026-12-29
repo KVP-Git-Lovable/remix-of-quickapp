@@ -2,11 +2,14 @@
 // Also supports manual "Run now" from the admin UI when called with { subscription_id, mode: 'manual' }.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { type Db, databaseForCaller, type DbOptions, forEachOrganization, organizationHeader } from "../_shared/organizationDb.ts";
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { computePeriod, computeOccurrence } from '../_shared/reportPeriod.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+
+const make = (o?: DbOptions) => createClient(SUPABASE_URL, SERVICE_ROLE, o);
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -18,7 +21,7 @@ Deno.serve(async (req) => {
     const providedSecret = req.headers.get('x-cron-secret');
     let isCron = !!providedSecret && providedSecret === Deno.env.get('CRON_SECRET');
     if (!isCron && providedSecret) {
-      const admin0 = createClient(SUPABASE_URL, SERVICE_ROLE);
+      const admin0 = make();
       const { data: cfg } = await admin0.from('push_config').select('trigger_secret').eq('id', true).maybeSingle();
       if (cfg?.trigger_secret && providedSecret === cfg.trigger_secret) isCron = true;
     }
@@ -31,8 +34,6 @@ Deno.serve(async (req) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
-
-    const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
 
     if (isManual) {
       if (!authHeader?.startsWith('Bearer ')) {
@@ -49,6 +50,8 @@ Deno.serve(async (req) => {
       if (!allowed) {
         return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: corsHeaders });
       }
+      const admin = await databaseForCaller(req, make, corsHeaders);
+      if (admin instanceof Response) return admin;
 
       const { data: sub, error } = await admin
         .from('report_subscriptions')
@@ -61,13 +64,25 @@ Deno.serve(async (req) => {
       const basis = (sub as any).period_basis === 'previous' ? 'previous' : 'current';
       const period = computePeriod(sub.cadence, new Date(), basis, (sub as any).timezone ?? 'Asia/Kolkata');
       // Manual: never checks idempotency, never updates last_scheduled_*.
-      const result = await invokeGenerate(sub.id, period, 'manual', null);
+      const result = await invokeGenerate(admin, sub.id, period, 'manual', null);
       return new Response(JSON.stringify({ ok: true, ...result }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
-    // Cron path
+    // Cron path: the reports of each organization in turn.
+    return await forEachOrganization(req, make, corsHeaders, dispatchDue);
+  } catch (e) {
+    console.error('report-dispatcher error', e);
+    return new Response(JSON.stringify({ error: String(e) }), {
+      status: 500,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+});
+
+async function dispatchDue(admin: Db): Promise<Response> {
+  try {
     const { data: subs } = await admin
       .from('report_subscriptions')
       .select('id, cadence, fire_day, fire_time, timezone, period_basis, last_scheduled_period_key')
@@ -91,7 +106,7 @@ Deno.serve(async (req) => {
       // covers and the moment it fires cannot disagree about the date.
       const period = computePeriod(s.cadence, new Date(), basis, tz);
       try {
-        const r = await invokeGenerate(s.id, period, 'scheduled', occ.key);
+        const r = await invokeGenerate(admin, s.id, period, 'scheduled', occ.key);
         results.push({ subscription_id: s.id, occurrence: occ.key, period: period.key, ...r });
         if (s.cadence === 'today') {
           await admin.from('report_subscriptions').update({ status: 'paused' }).eq('id', s.id);
@@ -111,9 +126,10 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
-});
+}
 
 async function invokeGenerate(
+  admin: Db,
   subscriptionId: string,
   period: { key: string; label: string; date_from: string; date_to: string },
   mode: 'scheduled' | 'manual',
@@ -126,6 +142,7 @@ async function invokeGenerate(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${SERVICE_ROLE}`,
       apikey: SERVICE_ROLE,
+      ...organizationHeader(admin),
     },
     body: JSON.stringify({ subscription_id: subscriptionId, period, mode, occurrence_key: occurrenceKey }),
   });

@@ -1,4 +1,5 @@
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { databaseForCaller, type DbOptions, forEachOrganization } from "../_shared/organizationDb.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { z } from "npm:zod@3.23.8";
 import * as P from "./period.ts";
@@ -187,7 +188,8 @@ async function callerId(db: DB, req: Request): Promise<string | null> {
   return data?.user?.id ?? null;
 }
 
-async function runMonthly(db: DB, req: Request, force: boolean) {
+async function runMonthly(db: DB, req: Request, force: boolean, started: number) {
+  if (Date.now() - started > TIME_BUDGET_MS) return json({ skipped: "no_time_left" });
   const now = new Date();
   if (!P.isCalculationDay(now)) return json({ skipped: "not_calculation_day", message: WINDOW_MESSAGE });
   const month = P.previousMonthKey(now);
@@ -207,7 +209,6 @@ async function runMonthly(db: DB, req: Request, force: boolean) {
     return json({ skipped: existing?.status === "completed" ? "already_completed" : "already_running", monthYear: month, run: existing });
   }
 
-  const started = Date.now();
   const processed = new Set<string>(run.processed_user_ids ?? []);
   const failed: any[] = Array.isArray(run.failed_users) ? [...run.failed_users] : [];
   try {
@@ -251,9 +252,15 @@ Deno.serve(async (req) => {
     const parsed = Body.safeParse(await req.json().catch(() => ({})));
     if (!parsed.success) return json({ error: parsed.error.flatten().fieldErrors }, 400);
     const body = parsed.data;
-    const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const make = (o?: DbOptions) => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o);
 
-    if (body.mode === "monthly" || body.calculateAll) return await runMonthly(db, req, body.force === true);
+    if (body.mode === "monthly" || body.calculateAll) {
+      // All organizations share the time of one call. What is left over is done in the next one.
+      const started = Date.now();
+      return await forEachOrganization(req, make, corsHeaders, (db, request) => runMonthly(db, request, body.force === true, started));
+    }
+    const db = await databaseForCaller(req, make, corsHeaders);
+    if (db instanceof Response) return db;
 
     if (!body.userId || !body.monthYear) return json({ error: "userId and monthYear are required" }, 400);
     const caller = await callerId(db, req);

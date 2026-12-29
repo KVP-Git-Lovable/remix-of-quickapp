@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { GoogleGenerativeAI } from "https://esm.sh/@google/generative-ai@0.21.0";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { type Db, databaseWhere, type DbOptions, organizationHeader, workingOrganization } from "../_shared/organizationDb.ts";
 import { bookRate, loadCustomerBook, type CustomerBook } from "../_shared/orderCatalogue.ts";
 
 // The chatting retailer's price book, held against the client made for that one message,
@@ -21,10 +22,26 @@ const MEMORY_TTL = 30 * 60 * 1000; // 30 minutes
 const CONTEXT_TTL = 30 * 60 * 1000; // 30 minutes for conversation context
 const MAX_HISTORY = 10; // 5 exchanges
 
-function getSupabaseClient() {
+function makeClient(options?: DbOptions) {
   const url = Deno.env.get('SUPABASE_URL')!;
   const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-  return createClient(url, key);
+  return createClient(url, key, options);
+}
+
+// The shop that is writing, with the database of its organization. Several organizations can
+// share one WhatsApp number, so the shop's phone decides. When more than one organization has a
+// shop with this phone, the business number that was written to decides. Otherwise null: the bot
+// never guesses, because it would show one organization's orders to a shop of another.
+async function findChat(phone: string, businessNumber: string): Promise<{ db: Db; found: Db } | null> {
+  const isShop = (db: Db) => findRetailerByPhone(db, phone);
+  const only = await databaseWhere(makeClient, isShop);
+  const called = normalizePhoneDigits(businessNumber);
+  if (only || !called) return only;
+  return await databaseWhere(makeClient, async (db: Db) => {
+    const { data } = await db.from('whatsapp_config').select('business_phone_number').eq('is_active', true);
+    const isOurs = (data || []).some((c: { business_phone_number: string | null }) => normalizePhoneDigits(c.business_phone_number || '') === called);
+    return isOurs ? await isShop(db) : null;
+  });
 }
 
 // Exact-match confirm/cancel words so phrases like "I know the rate" never act on a pending order.
@@ -221,8 +238,7 @@ const allTools = [
 ];
 
 // ── Function Execution ──────────────────────────────────────────────
-async function executeFunction(name: string, args: Record<string, any>, session: Session, userMessage = ''): Promise<any> {
-  const supabase = getSupabaseClient();
+async function executeFunction(supabase: Db, name: string, args: Record<string, any>, session: Session, userMessage = ''): Promise<any> {
 
   // Retailer-scoped tools only ever read the chatting retailer's own data.
   const SCOPED_TOOLS = ['get_orders', 'get_revenue_summary', 'get_top_retailers', 'get_retailer_info'];
@@ -818,14 +834,14 @@ interface SchemeQuote {
   lineDiscounts: number[]; freeLines: SchemeFreeLine[]; notes: string[];
 }
 
-async function fetchSchemeQuote(retailerId: string | null, items: any[]): Promise<SchemeQuote | null> {
+async function fetchSchemeQuote(supabase: Db, retailerId: string | null, items: any[]): Promise<SchemeQuote | null> {
   if (!retailerId || !items || items.length === 0) return null;
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const res = await fetch(`${supabaseUrl}/functions/v1/whatsapp-order-schemes`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${supabaseKey}` },
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${supabaseKey}`, ...organizationHeader(supabase) },
       body: JSON.stringify({
         retailerId,
         items: items.map((i: any) => ({
@@ -869,8 +885,8 @@ function buildDraftReply(items: any[], quote: SchemeQuote | null = null): string
   return `🛒 *Your order*\n\n${lines.join('\n')}\n\n${schemes ? `${schemes}\n\n` : ''}${money}\n\nReply *YES* to place this order or *NO* to cancel.`;
 }
 
-async function draftReply(retailerId: string | null, items: any[]): Promise<string> {
-  return buildDraftReply(items, await fetchSchemeQuote(retailerId, items));
+async function draftReply(supabase: Db, retailerId: string | null, items: any[]): Promise<string> {
+  return buildDraftReply(items, await fetchSchemeQuote(supabase, retailerId, items));
 }
 
 async function handlePlaceOrderTool(supabase: any, items: any[], session: Session, userMessage = ''): Promise<any> {
@@ -996,7 +1012,7 @@ async function handlePlaceOrderTool(supabase: any, items: any[], session: Sessio
     order_total: `₹${orderTotal.toFixed(2)}`,
     message: "Please confirm this order by replying 'Yes' or 'Confirm'. Reply 'Cancel' to discard.",
     // Sent exactly as written, so the draft always looks the same.
-    reply_text: await draftReply(session.retailer_id, matchedItems),
+    reply_text: await draftReply(supabase, session.retailer_id, matchedItems),
   };
 }
 
@@ -1068,7 +1084,7 @@ async function buildRepeatOrder(supabase: any, session: Session): Promise<{ repl
 
   const when = new Date(last.order_date || last.created_at)
     .toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
-  let reply = `🔁 *Repeat of your last order* (${when}), at today's prices.\n\n${await draftReply(session.retailer_id, items)}`;
+  let reply = `🔁 *Repeat of your last order* (${when}), at today's prices.\n\n${await draftReply(supabase, session.retailer_id, items)}`;
   if (changed.length > 0) reply += `\n\n💡 Price changed since then:\n${changed.slice(0, 5).map(c => `• ${c}`).join('\n')}`;
   if (left.length > 0) reply += `\n\n⚠️ Left out, not available now:\n${left.slice(0, 5).map(n => `• ${n}`).join('\n')}`;
   reply += `\n\nTo change it, send for example *change <item> to 5* or *remove <item>*.`;
@@ -1094,7 +1110,7 @@ function findDraftItems(items: any[], target: string): any[] {
   return hits;
 }
 
-async function handleDraftEdit(session: Session, message: string): Promise<string | null> {
+async function handleDraftEdit(supabase: Db, session: Session, message: string): Promise<string | null> {
   if (session.state !== 'AWAITING_ORDER_DETAILS' && session.state !== 'CONFIRMING_ORDER') return null;
   const text = message.trim();
   const bare = normalizeReply(text);
@@ -1108,7 +1124,7 @@ async function handleDraftEdit(session: Session, message: string): Promise<strin
       session.state = 'AWAITING_ORDER_DETAILS';
       return `${head}\n\n${emptyReply}`;
     }
-    if (session.state === 'CONFIRMING_ORDER') return `${head}\n\n${await draftReply(session.retailer_id, items)}`;
+    if (session.state === 'CONFIRMING_ORDER') return `${head}\n\n${await draftReply(supabase, session.retailer_id, items)}`;
     const noted = items.map(i => `• ${i.product_name} × ${i.quantity}`).join('\n');
     return `${head}\n\n✅ Noted so far:\n${noted}\n\nSend the next item, or send *done* to review your order.`;
   };
@@ -1117,7 +1133,7 @@ async function handleDraftEdit(session: Session, message: string): Promise<strin
   if (REVIEW_WORDS.has(bare)) {
     if (current().length === 0) return emptyReply;
     session.state = 'CONFIRMING_ORDER';
-    return await draftReply(session.retailer_id, current());
+    return await draftReply(supabase, session.retailer_id, current());
   }
 
   // remove: "remove adrak", "delete adrak 40g", "adrak hatao", "cancel adrak"
@@ -1221,7 +1237,7 @@ async function confirmOrder(supabase: any, session: Session): Promise<ConfirmRes
     if (session.pending_items.length === 0) {
       return { ok: false, restoreDraft: false, message: `⚠️ Your order was not placed.\n${notes}\n\nSend *place order* to start a new one.` };
     }
-    return { ok: false, restoreDraft: true, message: `⚠️ Your order has changed and is not placed yet.\n${notes}\n\n${await draftReply(session.retailer_id, session.pending_items)}` };
+    return { ok: false, restoreDraft: true, message: `⚠️ Your order has changed and is not placed yet.\n${notes}\n\n${await draftReply(supabase, session.retailer_id, session.pending_items)}` };
   }
 
   const subtotal = items.reduce((s: number, i: any) => s + Number(i.total), 0);
@@ -1229,7 +1245,7 @@ async function confirmOrder(supabase: any, session: Session): Promise<ConfirmRes
 
   // The best scheme is worked out again now, so the saved order always uses today's schemes and stock.
   // If it cannot be worked out, the order is saved at normal prices.
-  const quote = await fetchSchemeQuote(session.retailer_id, items);
+  const quote = await fetchSchemeQuote(supabase, session.retailer_id, items);
   const discount = quote ? Math.round(quote.discount * 100) / 100 : 0;
   const orderTotal = Math.round((subtotal - discount) * 100) / 100;
 
@@ -1361,6 +1377,7 @@ async function confirmOrder(supabase: any, session: Session): Promise<ConfirmRes
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${supabaseKey}`,
+        ...organizationHeader(supabase),
       },
       body: JSON.stringify({ orderId: order.id, retailerId: session.retailer_id }),
     });
@@ -1458,15 +1475,16 @@ async function saveContext(
   entity: Record<string, any> = {},
   orderId: string | null = null
 ): Promise<void> {
-  const { error } = await supabase
-    .from('user_context')
-    .upsert({
-      phone,
-      last_intent: intent,
-      last_entity: entity,
-      last_order_id: orderId,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'phone' });
+  const context = {
+    phone,
+    last_intent: intent,
+    last_entity: entity,
+    last_order_id: orderId,
+    updated_at: new Date().toISOString(),
+  };
+  // One row per phone within an organization: change it, or add it when there is none yet.
+  const { data: changed, error: changeError } = await supabase.from('user_context').update(context).eq('phone', phone).select('phone');
+  const { error } = changeError || changed.length > 0 ? { error: changeError } : await supabase.from('user_context').insert(context);
 
   if (error) console.error('Context save error:', error);
 }
@@ -1555,7 +1573,7 @@ const CATALOGUE_CACHE_TTL = 5 * 60 * 1000;
 // so tapping "more" does not read the whole catalogue again.
 async function loadCatalogueRows(supabase: any, scope: ProductListScope): Promise<CatalogueRow[]> {
   const book = bookByClient.get(supabase);
-  const key = JSON.stringify([scope.categoryIds || null, scope.productIds || null, book?.strict ? [book.id, book.version] : null]);
+  const key = JSON.stringify([workingOrganization(supabase), scope.categoryIds || null, scope.productIds || null, book?.strict ? [book.id, book.version] : null]);
   const cached = catalogueCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.rows;
 
@@ -1641,11 +1659,11 @@ async function buildProductPage(supabase: any, phone: string, scope: ProductList
 const CATALOGUE_PDF_WORDS = /\b(pdf|catalogue|catalog|price\s*list|rate\s*list|product\s*list|products\s*list|full\s*list)\b/i;
 const NOT_A_PDF_REQUEST = /\b(orders|status|deliver|delivery|schemes?|offers?|dues?|loyalty)\b/i;
 
-async function getCataloguePdf(): Promise<{ url: string; count: number | null; generatedAt: string | null } | null> {
+async function getCataloguePdf(supabase: Db): Promise<{ url: string; count: number | null; generatedAt: string | null } | null> {
   try {
     const res = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/whatsapp-catalogue-pdf`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`, ...organizationHeader(supabase) },
       body: JSON.stringify({}),
     });
     if (!res.ok) {
@@ -1671,7 +1689,7 @@ async function handleCataloguePdfRequest(supabase: any, phone: string, message: 
     return true;
   }
 
-  const pdf = await getCataloguePdf();
+  const pdf = await getCataloguePdf(supabase);
   if (!pdf) {
     await sendTwilioFreeForm(phone, `Sorry, I could not prepare the product list right now. Send *products* to see 5 products, or try again in a minute.`);
     return true;
@@ -2599,6 +2617,7 @@ serve(async (req) => {
     const contentType = req.headers.get('content-type') || '';
     let body = '';
     let from = '';
+    let to = '';
     let messageSid = '';
     let profileName = '';
 
@@ -2607,12 +2626,14 @@ serve(async (req) => {
       const params = new URLSearchParams(formData);
       body = params.get('Body') || '';
       from = params.get('From') || '';
+      to = params.get('To') || '';
       messageSid = params.get('MessageSid') || '';
       profileName = params.get('ProfileName') || '';
     } else {
       const json = await req.json();
       body = json.Body || '';
       from = json.From || '';
+      to = json.To || '';
       messageSid = json.MessageSid || '';
       profileName = json.ProfileName || '';
     }
@@ -2646,7 +2667,7 @@ serve(async (req) => {
 
     // ── All other messages: process in background, return empty TwiML now ──
     // @ts-ignore - EdgeRuntime is available in Supabase Edge Functions
-    EdgeRuntime.waitUntil(processMessageAsync(phone, message));
+    EdgeRuntime.waitUntil(processMessageAsync(phone, message, to));
     console.log(`webhook_latency_ms=${(performance.now() - t0).toFixed(0)} path=async`);
     return sendEmptyTwiml();
   } catch (error) {
@@ -2656,15 +2677,15 @@ serve(async (req) => {
 });
 
 // ── Background: full message processing ─────────────────────────────
-async function processMessageAsync(phone: string, message: string): Promise<void> {
+async function processMessageAsync(phone: string, message: string, businessNumber: string): Promise<void> {
   const tStart = performance.now();
-  const supabase = getSupabaseClient();
+  let supabase: Db = null;
   let aiReply = "Sorry, something went wrong.";
 
   try {
     // Numbers that are not a registered retailer never reach the AI: no AI cost, nothing logged.
-    const knownRetailer = await findRetailerByPhone(supabase, phone);
-    if (!knownRetailer) {
+    const writer = await findChat(phone, businessNumber);
+    if (!writer) {
       const last = unknownNumberNotified.get(phone);
       if (!last || Date.now() - last > UNKNOWN_NUMBER_REPLY_TTL) {
         unknownNumberNotified.set(phone, Date.now());
@@ -2673,6 +2694,9 @@ async function processMessageAsync(phone: string, message: string): Promise<void
       console.log('🚫 [bg] Message from unregistered number ignored (no AI call)');
       return;
     }
+
+    const knownRetailer = writer.found;
+    supabase = writer.db;
 
     await attachBook(supabase, knownRetailer.id);
 
@@ -3008,7 +3032,7 @@ async function processMessageAsync(phone: string, message: string): Promise<void
       // ── Order step: change the order, or read the retailer's item list without the AI ──
       if (session.state === 'AWAITING_ORDER_DETAILS' || session.state === 'CONFIRMING_ORDER') {
         // "remove adrak", "change aduku to 8", "done"
-        const editReply = await handleDraftEdit(session, message);
+        const editReply = await handleDraftEdit(supabase, session, message);
         if (editReply) {
           await saveSession(supabase, session);
           await sendTwilioFreeForm(phone, editReply); return;
@@ -3075,7 +3099,7 @@ async function processMessageAsync(phone: string, message: string): Promise<void
         const functionResponses = [];
         for (const call of functionCalls) {
           console.log(`  📊 Executing: ${call.name}(${JSON.stringify(call.args).slice(0, 200)})`);
-          const fnResult = await executeFunction(call.name, call.args, session, message);
+          const fnResult = await executeFunction(supabase, call.name, call.args, session, message);
           console.log(`  ✅ Result preview: ${JSON.stringify(fnResult).slice(0, 200)}`);
           // Save context after meaningful tool executions
           if (call.name === 'get_products' && fnResult?.total_products !== undefined) {
@@ -3132,7 +3156,7 @@ async function processMessageAsync(phone: string, message: string): Promise<void
   } catch (err) {
     console.error('❌ [bg] Gemini/DB error:', err);
     try {
-      const fallback = await logUnhandledQuery(supabase, phone, message);
+      const fallback = supabase ? await logUnhandledQuery(supabase, phone, message) : FALLBACK_MESSAGE;
       await sendTwilioFreeForm(phone, fallback);
     } catch (e) {
       console.error('❌ [bg] fallback send failed:', e);

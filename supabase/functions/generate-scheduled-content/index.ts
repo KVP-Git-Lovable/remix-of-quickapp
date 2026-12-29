@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+import { type Db, type DbOptions, forEachOrganization } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -42,8 +43,10 @@ Deno.serve(async (req) => {
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-  const supabase = createClient(supabaseUrl, supabaseServiceKey);
+  return await forEachOrganization(req, (o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o), corsHeaders, generateContent);
+});
 
+async function generateContent(supabase: Db, req: Request): Promise<Response> {
   try {
     console.log('Authenticated request received for scheduled content generation');
     const body = await req.json().catch(() => ({}));
@@ -159,7 +162,7 @@ Deno.serve(async (req) => {
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }
-});
+}
 
 async function handlePostRegeneration(supabase: any, postId: string) {
   try {

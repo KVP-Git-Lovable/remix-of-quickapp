@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -10,10 +11,10 @@ const ORDERS = [{"id":"0d20f384-25ee-499e-82a7-0b79678230b4","user_id":"6220fc85
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-    );
+    const supabase = await databaseForRow((o?: DbOptions) => createClient(
+      Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
+    ), 'profiles', '6220fc85-ae7f-4c22-9694-db6c47fe8fb0');
+    if (!supabase) return new Response(JSON.stringify({ error: 'This person does not exist here' }), { status: 404 });
 
     // Fetch valid retailer ids referenced
     const retailerIds = [...new Set(ORDERS.map((o:any)=>o.retailer_id).filter(Boolean))];

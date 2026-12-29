@@ -9,6 +9,7 @@
 // Meta-ads tool dropped (WhatsApp journeys only, per explicit decision).
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 import type { AgentCondition, AgentFieldDef, AgentObjectKey } from "../_shared/agentic-marketing-objects.ts";
 import { normalizeCondition, describeCondition, OBJECT_LABELS } from "../_shared/agentic-marketing-objects.ts";
 import {
@@ -417,7 +418,10 @@ async function saveSettingsAction(db: Row, ctx: { userId: string }, body: Row) {
     updated_by: ctx.userId, updated_at: new Date().toISOString(),
   };
   if (row.send_window_end <= row.send_window_start) throw new HttpError(400, "The send window must end after it starts");
-  const { error } = await db.from("agentic_marketing_settings").upsert(row, { onConflict: "id" });
+  // One row for each organization: change it, or add it when there is none yet.
+  const { data: changed, error: changeError } = await db.from("agentic_marketing_settings").update(row).eq("id", true).select("id");
+  if (changeError) throw new HttpError(500, changeError.message);
+  const { error } = changed.length > 0 ? { error: null } : await db.from("agentic_marketing_settings").insert(row);
   if (error) throw new HttpError(500, error.message);
   return json({ ok: true });
 }
@@ -427,7 +431,10 @@ serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const db = createClient(supabaseUrl, supabaseServiceKey);
+    const db = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      supabaseUrl, supabaseServiceKey, o,
+    ), corsHeaders);
+    if (db instanceof Response) return db;
 
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) return json({ error: 'Missing authorization' }, 401);

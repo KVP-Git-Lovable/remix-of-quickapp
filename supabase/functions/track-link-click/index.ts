@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 
 // Public (unauthenticated) redirect endpoint for WhatsApp journey links:
 // /functions/v1/track-link-click/{short_code} logs the click and 302s to
@@ -8,7 +9,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 serve(async (req) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-  const supabase = createClient(supabaseUrl, supabaseServiceKey);
+  const make = (o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o);
 
   const url = new URL(req.url);
   const parts = url.pathname.split('/').filter(Boolean);
@@ -18,10 +19,12 @@ serve(async (req) => {
     return new Response('Not found', { status: 404 });
   }
 
-  const { data: link } = await supabase.from('whatsapp_tracked_links').select('*').eq('short_code', shortCode).maybeSingle();
+  const { data: link } = await make().from('whatsapp_tracked_links').select('*').eq('short_code', shortCode).maybeSingle();
   if (!link) {
     return new Response('Link not found', { status: 404 });
   }
+
+  const supabase = (await databaseForRow(make, 'whatsapp_tracked_links', link.id))!;
 
   await supabase.from('whatsapp_link_clicks').insert({
     tracked_link_id: link.id,

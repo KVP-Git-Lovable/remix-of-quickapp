@@ -2,6 +2,7 @@
 // System administrators only, checked here on the server for every call. Campaigns are always created PAUSED.
 // Enabling needs the campaign's exact name typed as confirmation, and a configured daily budget limit.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { databaseForCaller, type DbOptions, NOT_YOUR_ACCOUNT, ownsOutsideAccounts } from "../_shared/organizationDb.ts";
 import { authenticate } from "../_shared/google-ads-auth.ts";
 import { createGateway, readGatewayKeys } from "../_shared/google-ads-gateway.ts";
 import { handleCampaigns, loadLoginCustomerId } from "../_shared/google-ads-core.ts";
@@ -18,9 +19,12 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   if (req.method !== 'POST') return json({ ok: false, message: 'Use POST' }, 405);
   try {
-    const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const make = (o?: DbOptions) => createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, o);
+    const db = await databaseForCaller(req, make, corsHeaders);
+    if (db instanceof Response) return db;
     const auth = await authenticate(db, req.headers.get('Authorization'));
     if (!auth.ok) return json({ ok: false, message: auth.message }, auth.status);
+    if (!(await ownsOutsideAccounts(make, db))) return json({ ok: false, code: 'forbidden', message: NOT_YOUR_ACCOUNT }, 403);
     if (!auth.caller.isAdmin) return json({ ok: false, code: 'forbidden', message: 'Only a system administrator can do this' }, 403);
 
     const body = await req.json().catch(() => ({}));

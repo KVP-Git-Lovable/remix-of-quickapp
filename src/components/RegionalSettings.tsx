@@ -147,12 +147,15 @@ export default function RegionalSettings() {
           .filter(r => Number.isFinite(r.rate) && r.rate > 0);
 
         if (rows.length > 0) {
-          const { error: rateErr } = await supabase
-            .from("exchange_rates")
-            .upsert(rows as any, {
-              onConflict: "base_currency,quote_currency,effective_date,source",
-            });
-          if (rateErr) throw rateErr;
+          // Saving twice on one day changes that day's rate instead of adding a second one.
+          for (const { rate, ...day } of rows) {
+            const { data: changed, error: changeErr } = await supabase
+              .from("exchange_rates").update({ rate }).match(day).select("id");
+            if (changeErr) throw changeErr;
+            if (changed.length > 0) continue;
+            const { error: rateErr } = await supabase.from("exchange_rates").insert({ rate, ...day });
+            if (rateErr) throw rateErr;
+          }
         }
       }
 

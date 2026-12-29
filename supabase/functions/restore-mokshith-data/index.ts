@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import retailers from "./retailers.json" with { type: "json" };
 
@@ -8,10 +9,10 @@ const MANVITH = "d6d364d5-6f19-4da9-bb48-67b04a8065fa";
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
-  const supabase = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-  );
+  const supabase = await databaseForRow((o?: DbOptions) => createClient(
+    Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
+  ), 'profiles', MOKSHITH);
+  if (!supabase) return new Response(JSON.stringify({ error: 'This person does not exist here' }), { status: 404 });
 
   const result: Record<string, unknown> = {};
 

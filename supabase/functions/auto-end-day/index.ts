@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.2'
+import { type Db, type DbOptions, forEachOrganization } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -13,7 +14,18 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const supabase = createClient(supabaseUrl, supabaseServiceKey)
+    // Each organization has its own closing time.
+    return await forEachOrganization(req, (o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o), corsHeaders, endDay)
+  } catch (error) {
+    console.error('Auto End Day Error:', error)
+    return new Response(JSON.stringify({ success: false, error: error.message }), {
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500
+    })
+  }
+})
+
+async function endDay(supabase: Db): Promise<Response> {
+  try {
 
     // Step 1: Read policy config from DB
     const { data: policy, error: policyError } = await supabase
@@ -259,7 +271,7 @@ Deno.serve(async (req) => {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500
     })
   }
-})
+}
 
 async function findLastActivityTime(
   supabase: any, userId: string, dateStr: string, checkInTime: string, source: string

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -1487,7 +1488,10 @@ serve(async (req) => {
     const user = { id: userId, email: claimsData.claims.email };
     
     // Use service role client for data operations
-    const supabase = createClient(supabaseUrl, supabaseServiceKey, { auth: { persistSession: false } });
+    const supabase = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      supabaseUrl, supabaseServiceKey, { auth: { persistSession: false }, ...o },
+    ), corsHeaders);
+    if (supabase instanceof Response) return supabase;
 
     // Get enhanced user context
     const userContext = await getUserContext(supabase, user.id);

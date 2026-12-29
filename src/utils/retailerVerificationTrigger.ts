@@ -18,7 +18,6 @@ export async function maybeTriggerWhatsAppVerification(
     const { data: policy, error: policyError } = await supabase
       .from("retailer_verification_policy")
       .select("auto_whatsapp_on_create")
-      .is("company_id", null)
       .limit(1)
       .maybeSingle();
     

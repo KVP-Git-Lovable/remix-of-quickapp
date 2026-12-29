@@ -3,6 +3,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { databaseWhere, type DbOptions } from "../_shared/organizationDb.ts";
 import {
   corsHeaders,
   parseBolnaPayload,
@@ -30,13 +31,10 @@ serve(async (req) => {
       return json(200, { success: false, error: "phone_number is required" });
     }
 
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-    );
-
-    const retailer = await findRetailerByPhone(supabase, phone_number);
-    if (!retailer) {
+    const caller = await databaseWhere((o?: DbOptions) => createClient(
+      Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
+    ), (db) => findRetailerByPhone(db, phone_number));
+    if (!caller) {
       return json(200, {
         success: false,
         not_found: true,
@@ -44,6 +42,8 @@ serve(async (req) => {
           "We could not locate your retailer information. Please contact support.",
       });
     }
+
+    const { db: supabase, found: retailer } = caller;
 
     // Fetch full record (findRetailerByPhone returns a limited projection)
     const { data: full, error: fetchErr } = await supabase

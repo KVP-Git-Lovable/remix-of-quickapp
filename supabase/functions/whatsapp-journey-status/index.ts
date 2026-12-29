@@ -8,6 +8,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -43,18 +44,18 @@ serve(async (req) => {
     const status = STATUS_MAP[rawStatus];
     if (!status) return new Response("ok", { headers: corsHeaders });
 
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    const make = (o?: DbOptions) => createClient(
+      Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
     );
 
-    const { data: logRow } = await supabase
+    const { data: logRow } = await make()
       .from("journey_message_log")
       .select("id")
       .eq("provider_message_id", messageSid)
       .maybeSingle();
 
     if (!logRow) return new Response("ok", { headers: corsHeaders });
+    const supabase = (await databaseForRow(make, "journey_message_log", logRow.id))!;
 
     await supabase.from("journey_message_log").update({
       status,

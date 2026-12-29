@@ -10,6 +10,8 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { databaseForCaller, databaseForRow, databaseWhere, type DbOptions } from "../_shared/organizationDb.ts";
+import { findRetailerByPhone } from "../_shared/bolna.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -42,10 +44,26 @@ serve(async (req) => {
     console.log("Inbound WA:", { from, body: bodyRaw });
     if (!from) return twiml();
 
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+    const make = (o?: DbOptions) => createClient(
+      Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
     );
+
+    // Look up the most recent pending request for this phone (in last 30 days).
+    // Organizations can share this number: the reply answers the last question
+    // that was asked, and from there on only that organization is touched.
+    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const { data: request } = await make()
+      .from("retailer_verification_requests")
+      .select("id, retailer_id, status")
+      .eq("phone", from)
+      .in("status", ["sent", "queued"])
+      .gte("sent_at", since)
+      .order("sent_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const supabase = request
+      ? await databaseForRow(make, "retailer_verification_requests", request.id)
+      : (await databaseWhere(make, (db) => findRetailerByPhone(db, from)))?.db ?? await databaseForCaller(req, make);
 
     // Additive, isolated: log every inbound message generically so Journey
     // Builder's Message Response "Replied"/"Not Replied" condition has
@@ -56,7 +74,8 @@ serve(async (req) => {
     // verification flow below.
     try {
       const toRaw = form.get("To") as string | null;
-      await supabase.from("whatsapp_messages").insert({
+      // With several organizations, a message from an unknown number belongs to none of them.
+      if (supabase && !(supabase instanceof Response)) await supabase.from("whatsapp_messages").insert({
         direction: "inbound",
         from_number: from,
         to_number: stripWhatsApp(toRaw) || Deno.env.get("TWILIO_WHATSAPP_NUMBER") || "",
@@ -67,19 +86,7 @@ serve(async (req) => {
       console.error("Inbound generic log failed (non-fatal):", e);
     }
 
-    // Look up the most recent pending request for this phone (in last 30 days)
-    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-    const { data: request } = await supabase
-      .from("retailer_verification_requests")
-      .select("id, retailer_id, status")
-      .eq("phone", from)
-      .in("status", ["sent", "queued"])
-      .gte("sent_at", since)
-      .order("sent_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!request) {
+    if (!request || !supabase || supabase instanceof Response) {
       console.log("No pending verification request for", from);
       return twiml();
     }

@@ -9,6 +9,7 @@
 //   body:   the provider's own payload, single object or array
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { databaseForCaller, databaseWhere, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -23,12 +24,9 @@ const json = (body: unknown, status = 200) =>
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 
-function db() {
-  return createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-  );
-}
+const make = (o?: DbOptions) => createClient(
+  Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, o,
+);
 
 /** Read a value by a dotted path, so a mapping can reach into nested payloads
  *  ("position.latitude") without needing code for each shape. */
@@ -62,25 +60,33 @@ serve(async (req) => {
   if (!provider) return json({ error: "provider query parameter is required" }, 400);
 
   const secret = req.headers.get("x-fleet-secret") ?? "";
-  const supabase = db();
 
   // The secret is compared in the database so this function never holds it.
-  const { data: ok, error: secretErr } = await supabase.rpc("fleet_check_secret", {
-    p_provider: provider,
-    p_secret: secret,
-  });
-  if (secretErr) {
+  // It also tells whose tracker this is: every organization has its own.
+  let match;
+  try {
+    match = await databaseWhere(make, async (db) => {
+      const { data, error } = await db.rpc("fleet_check_secret", { p_provider: provider, p_secret: secret });
+      if (error) throw error;
+      return data as boolean;
+    });
+  } catch (secretErr) {
     console.error("secret check failed", secretErr);
     return json({ error: "could not verify the request" }, 500);
   }
-  if (!ok) {
+  if (!match) {
     // Logged so a misconfigured provider is visible, but the response stays
     // vague — a caller who guessed wrong learns nothing about why.
-    await supabase.from("fleet_api_log").insert({
-      provider, status: "rejected", message: "bad or missing X-Fleet-Secret",
-    });
+    // With several organizations nobody knows whose log this belongs in.
+    const log = await databaseForCaller(req, make);
+    if (!(log instanceof Response)) {
+      await log.from("fleet_api_log").insert({
+        provider, status: "rejected", message: "bad or missing X-Fleet-Secret",
+      });
+    }
     return json({ error: "unauthorised" }, 401);
   }
+  const supabase = match.db;
 
   const { data: cfg, error: cfgErr } = await supabase
     .from("fleet_api_config").select("*").eq("provider", provider).maybeSingle();

@@ -1,6 +1,7 @@
 import "https://deno.land/x/xhr@0.1.0/mod.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -20,10 +21,10 @@ serve(async (req) => {
     }
 
     // Create admin Supabase client for database operations
-    const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
-    );
+    const supabaseClient = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '', o,
+    ), corsHeaders);
+    if (supabaseClient instanceof Response) return supabaseClient;
 
     // Verify the JWT token to get user info
     const jwt = authHeader.replace('Bearer ', '');

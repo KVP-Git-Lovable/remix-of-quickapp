@@ -122,7 +122,6 @@ export function useRetailerVerificationPolicy() {
     const { data } = await supabase
       .from("retailer_verification_policy")
       .select("*")
-      .is("company_id", null)
       .order("created_at", { ascending: true })
       .limit(1)
       .maybeSingle();
@@ -147,7 +146,7 @@ export function useRetailerVerificationPolicy() {
     } else {
       const { error } = await supabase
         .from("retailer_verification_policy")
-        .insert({ ...DEFAULT_POLICY, ...patch, id: undefined, company_id: null, updated_by: uid } as any);
+        .insert({ ...DEFAULT_POLICY, ...patch, id: undefined, updated_by: uid } as any);
       if (error) throw error;
     }
     await load();

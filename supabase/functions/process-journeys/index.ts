@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { type Db, type DbOptions, forEachOrganization } from "../_shared/organizationDb.ts";
 import { decryptToken } from "../_shared/meta-crypto.ts";
 import { matchingInstLeadIds } from "../_shared/agentic-marketing-lead-fields.ts";
 
@@ -21,7 +22,19 @@ serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    return await forEachOrganization(req, (o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o), corsHeaders, sweep);
+  } catch (error) {
+    console.error('Error:', error);
+    return new Response(JSON.stringify({ error: error instanceof Error ? error.message : 'Unknown error' }), {
+      status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+});
+
+// The due steps of one organization.
+async function sweep(supabase: Db): Promise<Response> {
+  try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
 
     const accountSid = Deno.env.get('TWILIO_ACCOUNT_SID');
     const authToken = Deno.env.get('TWILIO_AUTH_TOKEN');
@@ -1089,4 +1102,4 @@ serve(async (req) => {
       status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
-});
+}

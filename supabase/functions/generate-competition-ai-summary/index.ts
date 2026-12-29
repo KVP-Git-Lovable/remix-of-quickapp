@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { databaseForCaller, type DbOptions } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,7 +17,10 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const lovableApiKey = Deno.env.get('LOVABLE_API_KEY')!;
 
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = await databaseForCaller(req, (o?: DbOptions) => createClient(
+      supabaseUrl, supabaseKey, o,
+    ), corsHeaders);
+    if (supabase instanceof Response) return supabase;
     const { competitorId, competitorName, competitorData } = await req.json();
 
     console.log('Generating AI summary for competitor:', competitorName);

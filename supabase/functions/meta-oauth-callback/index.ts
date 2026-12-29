@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { databaseForRow, type DbOptions } from "../_shared/organizationDb.ts";
+import { readState } from "../_shared/signedState.ts";
 import { encryptToken } from "../_shared/meta-crypto.ts";
 
 const corsHeaders = {
@@ -49,12 +51,14 @@ serve(async (req) => {
   }
 
   try {
-    const { uid } = JSON.parse(atob(state));
-    if (!uid) throw new Error('Invalid state');
-
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const uid = await readState(state, supabaseServiceKey);
+    if (!uid) {
+      return new Response(closingPage('This Meta sign-in has expired. Please start it again from the Meta Connection tab.', false), { headers: htmlHeaders });
+    }
+    const supabase = await databaseForRow((o?: DbOptions) => createClient(supabaseUrl, supabaseServiceKey, o), 'profiles', uid);
+    if (!supabase) throw new Error('This person has no organization');
 
     const appId = Deno.env.get('META_APP_ID');
     const appSecret = Deno.env.get('META_APP_SECRET');

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { type Db, databaseForCaller, type DbOptions, forEachOrganization } from "../_shared/organizationDb.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -23,7 +24,21 @@ serve(async (req) => {
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabase = createClient(supabaseUrl, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const make = (o?: DbOptions) => createClient(supabaseUrl, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, o);
+    const { action } = await req.clone().json().catch(() => ({ action: '' }));
+    // Only the timer works for every organization. The buttons work for the person who pressed them.
+    if (action === 'process_due') return await forEachOrganization(req, make, corsHeaders, retry);
+    const supabase = await databaseForCaller(req, make, corsHeaders);
+    return supabase instanceof Response ? supabase : await retry(supabase, req);
+  } catch (err) {
+    console.error('journey-retry failed:', err);
+    return json({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+async function retry(supabase: Db, req: Request): Promise<Response> {
+  try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
 
     const accountSid = Deno.env.get('TWILIO_ACCOUNT_SID');
     const authToken = Deno.env.get('TWILIO_AUTH_TOKEN');
@@ -191,4 +206,4 @@ serve(async (req) => {
     console.error('journey-retry failed:', err);
     return json({ error: err instanceof Error ? err.message : String(err) }, 500);
   }
-});
+}
