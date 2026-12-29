@@ -76,28 +76,23 @@ export const resolveExpenseConfig = (
   };
 };
 
-/**
- * Helper to fetch manager_id for a user from employees table
- */
-export const fetchUserManagerId = async (userId: string): Promise<string | null> => {
-  const { data } = await supabase
-    .from('employees')
-    .select('manager_id')
-    .eq('user_id', userId)
-    .maybeSingle();
-  return data?.manager_id || null;
-};
+/** Helper to fetch manager_id for one user: oneself or somebody in one's team. */
+export const fetchUserManagerId = async (userId: string): Promise<string | null> =>
+  (await fetchUserManagerIds([userId])).get(userId) ?? null;
 
 /**
- * Helper to fetch manager_ids for multiple users
+ * Helper to fetch manager_ids for multiple users.
+ *
+ * Asks the database function instead of the employees table: that table also
+ * holds salaries, so a manager who is not an administrator cannot read it.
  */
 export const fetchUserManagerIds = async (userIds: string[]): Promise<Map<string, string | null>> => {
   if (userIds.length === 0) return new Map();
-  const { data } = await supabase
-    .from('employees')
-    .select('user_id, manager_id')
-    .in('user_id', userIds);
+  const { data } = await supabase.rpc('list_team_members');
+  const wanted = new Set(userIds);
   const map = new Map<string, string | null>();
-  data?.forEach((e: any) => map.set(e.user_id, e.manager_id));
+  data?.forEach((e) => {
+    if (wanted.has(e.user_id)) map.set(e.user_id, e.manager_id);
+  });
   return map;
 };

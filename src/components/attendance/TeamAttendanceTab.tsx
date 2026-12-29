@@ -12,7 +12,7 @@ import { SearchInput } from '@/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { supabase } from '@/integrations/supabase/client';
+import { fetchUserManagerIds } from '@/hooks/useResolvedExpenseConfig';
 import { useAuth } from '@/hooks/useAuth';
 import { TeamMemberAttendance } from '@/hooks/useTeamAttendance';
 import { toast } from 'sonner';
@@ -125,15 +125,7 @@ export const TeamAttendanceTab = ({ subordinateIds, directReportIds }: TeamAtten
   // Fetch manager relationships using useQuery for stable caching
   const { data: managerMap = new Map<string, string | null>(), isLoading: managerMapLoading } = useQuery({
     queryKey: ['team-manager-map', subordinateIds],
-    queryFn: async () => {
-      const { data } = await supabase
-        .from('employees')
-        .select('user_id, manager_id')
-        .in('user_id', subordinateIds);
-      const map = new Map<string, string | null>();
-      data?.forEach(e => map.set(e.user_id, e.manager_id));
-      return map;
-    },
+    queryFn: () => fetchUserManagerIds(subordinateIds),
     enabled: subordinateIds.length > 0,
     staleTime: 5 * 60 * 1000,
   });

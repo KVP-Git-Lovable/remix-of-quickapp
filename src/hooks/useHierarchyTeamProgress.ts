@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { fetchUserManagerIds } from '@/hooks/useResolvedExpenseConfig';
 
 export interface HierarchyNode {
   userId: string;
@@ -34,12 +35,10 @@ export const useHierarchyTeamStructure = (userIds: string[]) => {
         .select('id, full_name, profile_picture_url')
         .in('id', userIds);
 
-      // Fetch manager relationships from employees table for ALL users
+      // Fetch manager relationships from the team list for ALL users
       // We need relationships for users in the set AND their managers (even outside the set)
-      const { data: employees } = await supabase
-        .from('employees')
-        .select('user_id, manager_id')
-        .in('user_id', userIds);
+      const managerIds = await fetchUserManagerIds(userIds);
+      const employees = [...managerIds].map(([user_id, manager_id]) => ({ user_id, manager_id }));
 
       // Also fetch profiles for managers outside the user set
       const managerIdsOutside = (employees || [])
