@@ -85,15 +85,21 @@ export function decisionBlock(item: CaseView, state: ConsoleSnapshot, shell: She
       button("Un-ignore", () => { void decide(shell, item, "unignore"); }, "", busy)));
   }
   if (!failing(item)) {
-    // Said in words, so that the missing buttons are not taken for a fault.
+    // The buttons are shown greyed out, so that they can be found before a test ever fails.
+    const nothing = (): void => {};
     return h("section", { class: "decide" },
       h("h3", { text: "Your decision" }),
       h("p", {
         class: "muted",
         text: item.status === "passed"
-          ? "Nothing to decide: this test passed in the last check. Approve, Decline, Ignore and Test is wrong appear here when it fails."
-          : "Nothing to decide yet: this test has not run. Press Run check on the Check screen. Approve, Decline, Ignore and Test is wrong appear here if it fails.",
-      }));
+          ? "Nothing to decide: this test passed in the last check. The buttons below unlock when it fails."
+          : "Nothing to decide yet: this test has not run. Press Run check on the Check screen; the buttons below unlock if it fails.",
+      }),
+      h("div", { class: "row" },
+        button("Approve a fix", nothing, "primary", true),
+        button("Decline", nothing, "", true),
+        button("Ignore", nothing, "", true),
+        button("Test is wrong", nothing, "", true)));
   }
   const note = h("input", {
     id: `note-${item.id}`, attrs: { type: "text", maxlength: "1000", placeholder: "A note for the record (optional)", "aria-label": "Note for this test" },

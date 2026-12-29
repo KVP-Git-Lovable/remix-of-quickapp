@@ -353,3 +353,5 @@ pre.reason, .item pre { font: inherit; margin: 0; white-space: pre-wrap; word-br
 .plan-lines { margin: 0; font: inherit; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; color: var(--muted); padding-left: 26px; }
 .question .field { display: grid; gap: 4px; }
 .question .field input { max-width: 320px; }
+
+.where-buttons { margin: 0 0 4px; max-width: 110ch; }

@@ -86,6 +86,31 @@ Decline and Ignore can be given to several tests at once: tick their rows, type 
 
 For a failure, the details show the screenshot and the video of the failed run and the steps Playwright took, with the failed step marked. **Open the full step trace** opens Playwright's own viewer. What was typed into a password field is never shown in the steps. These files are kept in the console's own folder, not in the project.
 
+### Where the buttons are, and a practice run
+
+Approve, Decline, Ignore and Test is wrong unlock only on a test that failed or
+could not run in a check. They are on the Test cases screen: at the end of that
+test's row, and under "Your decision" when you select the test. On a test that
+passed they are shown greyed out, with the reason.
+
+To try them without a real failure, run this in `qa-console`:
+
+```
+npm run practice
+```
+
+It opens the console on a throwaway copy of the project in which three tests
+fail on purpose: one for a fault in the app (for Approve), two for a fault in
+the test (for Test is wrong, Decline and Ignore). The title bar says "practice
+copy". The copy has a server and a record of its own in
+`QuickApp QA Console practice` in your own folder, so nothing you do there
+reaches the project folder, GitHub or the real record, also not the final
+Approve. Approve and Test is wrong use Claude Code as usual. Do not run a check
+in the real console at the same time: both use the same local test database.
+
+`npm run practice -- --fresh` makes the copy anew; `npm run practice -- --remove`
+deletes it (not by hand: the copy's `node_modules` is a link to the project's).
+
 ## A fix (Approve)
 
 A fix starts only by your Approve, for that one test. There are no automatic fixes.

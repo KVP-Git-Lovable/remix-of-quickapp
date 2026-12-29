@@ -373,6 +373,12 @@ export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElemen
   const selected = cases.find((item) => item.id === ui.selected) ?? null;
 
   root.append(counts(cases, shell.redraw), filters(cases, visible.length, shell.redraw));
+  if (!cases.some(failing)) {
+    root.append(h("p", {
+      class: "muted where-buttons",
+      text: "No test is failing, so nothing waits for a decision. Approve, Decline, Ignore and Test is wrong unlock on a test that fails in a check: at the end of its row here, and under \"Your decision\" when you select it. To try them without a real failure, see \"Practice run\" in the README.",
+    }));
+  }
   if (ui.ticked.size > 0) root.append(several(tickable.filter((id) => ui.ticked.has(id)), snapshot, shell));
   root.append(h("div", { class: `split ${selected ? "with-detail" : ""}`.trim() },
     table(visible, tickable, snapshot, shell),

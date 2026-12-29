@@ -116,6 +116,11 @@ export async function startConsole(options: StartOptions = {}): Promise<ConsoleA
       autoHideMenuBar: true,
       webPreferences: secureWebPreferences(preloadPath, app.isPackaged),
     });
+    // A practice run (scripts/practice.mjs) says so in the title bar, so that it is not taken for the real console.
+    if (process.env.QAC_PRACTICE === "1") {
+      created.on("page-title-updated", (event) => event.preventDefault());
+      created.setTitle(`${app.name} (practice copy: nothing here reaches GitHub)`);
+    }
     window = created;
     created.once("ready-to-show", () => { if (show) created.show(); });
     created.on("closed", () => { if (window === created) window = null; });
