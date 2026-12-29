@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
+import { supabase } from '@/integrations/supabase/client';
 
 export interface CustomerNotification {
   id: string;
@@ -57,7 +57,7 @@ export function useCustomerNotifications(retailerId: string | undefined) {
 
   useEffect(() => {
     fetchNotifications();
-    // Live updates carry no pass, so the database sends none to a shop.
+    // Live updates carry no shop, so they stop once there are several organizations.
     const timer = setInterval(fetchNotifications, 60000);
     return () => clearInterval(timer);
   }, [fetchNotifications]);

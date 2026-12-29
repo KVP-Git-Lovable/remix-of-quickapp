@@ -119,6 +119,13 @@ export function shownStatus(status: AttemptStatus, sessionExpiresAt: string | nu
   return status;
 }
 
+/** Phone numbers are compared by their last ten digits. */
+export function samePhone(a: string | null | undefined, b: string | null | undefined): boolean {
+  const last10 = (s: string | null | undefined) => (s ?? "").replace(/\D/g, "").slice(-10);
+  const x = last10(a);
+  return x.length === 10 && x === last10(b);
+}
+
 export interface PaymentAmountDecision {
   ok: boolean;
   amount: number;

@@ -1,5 +1,4 @@
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
-import { VIEW_ONLY, isViewOnly } from '@/lib/portalShop';
 
 const DUPLICATE_CART_ENTRY_CODE = '23505';
 
@@ -19,7 +18,6 @@ interface ExistingCartRow {
 }
 
 function normalizeCartItems(items: CartInsertItem[]): CartInsertItem[] {
-  if (isViewOnly()) throw new Error(VIEW_ONLY);
   const merged = new Map<string, CartInsertItem>();
 
   for (const item of items) {

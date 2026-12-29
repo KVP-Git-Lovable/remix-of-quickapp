@@ -8,13 +8,13 @@ import { z } from "npm:zod@3.23.8";
 import { sameMoney } from "../_shared/zoho-payments/cartPricing.ts";
 import { orderOutstanding, paymentBalance, shownStatus, type AttemptStatus } from "../_shared/zoho-payments/rules.ts";
 import {
-  PortalPass, ATTEMPT_COLUMNS, ZohoCheckFailed, balanceGroup, corsHeaders, findRetailer, json, readBody, readZohoConfig,
+  ATTEMPT_COLUMNS, ZohoCheckFailed, balanceGroup, corsHeaders, findRetailer, json, readBody, readZohoConfig,
   refuse, serviceClient, settleAttempt, type AttemptRow,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
   retailer_id: z.string().uuid(),
-  pass: PortalPass,
+  phone: z.string().trim().min(10).max(20),
   attempt_id: z.string().uuid(),
   client_outcome: z.enum(["closed", "failed"]).optional(),
   link_order_id: z.string().uuid().optional(),
@@ -26,11 +26,11 @@ Deno.serve(async (req) => {
 
   const parsed = Body.safeParse(await readBody(req));
   if (!parsed.success) return json({ ok: false, code: "invalid_request", errors: parsed.error.flatten().fieldErrors }, 400);
-  const { retailer_id, pass, attempt_id, client_outcome, link_order_id } = parsed.data;
+  const { retailer_id, phone, attempt_id, client_outcome, link_order_id } = parsed.data;
 
   try {
     const admin = serviceClient();
-    const retailer = await findRetailer(admin, retailer_id, pass);
+    const retailer = await findRetailer(admin, retailer_id, phone);
     if (!retailer) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
 
     const { data: found, error } = await admin

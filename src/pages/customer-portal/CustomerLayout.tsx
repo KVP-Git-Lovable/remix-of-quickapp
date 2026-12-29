@@ -5,8 +5,8 @@ import { AnnouncementBanners } from '@/components/notifications/AnnouncementBann
 import { PerformanceBanners } from '@/components/notifications/PerformanceBanners';
 import { useCustomerPortalAuth } from '@/hooks/useCustomerPortalAuth';
 import { useQuery } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
-import { askPortalShop } from '@/lib/portalShop';
 import { CustomerPortalHeader } from '@/components/customer-portal/CustomerPortalHeader';
 import { toast } from 'sonner';
 
@@ -31,19 +31,39 @@ const CustomerLayout = () => {
     }
   }, [loading, retailer, navigate]);
 
-  // The pass ends when staff switch the portal off, when the shop's number changes, and after 30 days.
-  const { data: stillIn = true } = useQuery({
-    queryKey: ['customer-portal-pass', retailer?.id],
-    queryFn: async () => !!(await askPortalShop()),
-    enabled: !!retailer?.id,
-    refetchInterval: 60000,
-    gcTime: 0,
-  });
   useEffect(() => {
-    if (stillIn || !retailer) return;
-    toast.error('Please log in again.');
-    logout();
-  }, [stillIn, retailer, logout]);
+    if (!retailer?.id) return;
+
+    let isActive = true;
+
+    const validatePortalAccess = async () => {
+      const { data, error } = await supabase
+        .from('retailers')
+        .select('id, portal_enabled')
+        .eq('id', retailer.id)
+        .maybeSingle();
+
+      if (error) {
+        console.error('Failed to validate customer portal access:', error);
+        return;
+      }
+
+      if (!isActive) return;
+
+      // Only kick the user out if we successfully read the row AND portal is explicitly disabled.
+      // If RLS hides the row (data === null), trust the login flow which already validated access.
+      if (data && data.portal_enabled === false) {
+        toast.error('Customer Portal access is not enabled for this retailer. Please login with a valid portal account.');
+        logout();
+      }
+    };
+
+    validatePortalAccess();
+
+    return () => {
+      isActive = false;
+    };
+  }, [retailer?.id, logout]);
 
   const { data: cartCount = 0 } = useQuery({
     queryKey: ['customer-cart-count', retailer?.id],
@@ -70,7 +90,7 @@ const CustomerLayout = () => {
     queryKey: ['customer-active-scheme-count'],
     queryFn: async () => {
       const today = new Date().toISOString().split('T')[0];
-      const { count } = await customerPortalSupabase
+      const { count } = await supabase
         .from('product_schemes')
         .select('*', { count: 'exact', head: true })
         .eq('is_active', true)
@@ -93,11 +113,6 @@ const CustomerLayout = () => {
 
   return (
     <div className="min-h-screen bg-muted/50 pb-20">
-      {retailer.view_only && (
-        <p className="bg-amber-100 px-4 py-2 text-center text-xs font-medium text-amber-900">
-          You opened this portal as staff. You can look, but not order or change anything.
-        </p>
-      )}
       <CustomerPortalHeader
         retailerName={retailer.name}
         retailerId={retailer.id}
@@ -106,7 +121,7 @@ const CustomerLayout = () => {
         language={language}
         onLanguageChange={setLanguage}
       />
-      {/* A shop is no user of the app, so the renderer is told who
+      {/* The customer portal has no auth user, so the renderer is told who
           the reader is from the session the portal already holds. */}
       <AnnouncementBanners
         portal="customer_portal"

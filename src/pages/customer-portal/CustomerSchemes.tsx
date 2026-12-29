@@ -3,7 +3,7 @@ import { useOutletContext, useNavigate } from 'react-router-dom';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
+import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, Gift, Loader2, Calendar, Package, ShoppingCart } from 'lucide-react';
 import { CustomerPortalUser } from '@/hooks/useCustomerPortalAuth';

@@ -1,12 +1,11 @@
 // Shared by the Zoho Payments functions. SANDBOX ONLY: the address of
 // Zoho's test environment is fixed here and there is no setting that points
 // these functions at live payments. Going live is a separate, approved change.
-import { z } from "npm:zod@3.23.8";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { forPortalShop } from "../portalShop.ts";
 import {
-  decideStatus, isSandboxAnswer, needsFinalCheck, sessionClosed, tryInFlight,
+  decideStatus, isSandboxAnswer, needsFinalCheck, samePhone, sessionClosed, tryInFlight,
   type AttemptStatus,
 } from "./rules.ts";
 
@@ -102,23 +101,17 @@ export interface PortalRetailer {
   user_id: string | null;
 }
 
-/** The pass a shop got when it logged in with its code (function portal-login). */
-export const PortalPass = z.string().regex(/^[0-9a-f]{64}$/);
-
 /**
- * The retailer a portal request speaks for: the one its pass was given for.
- * Staff who opened the portal of a shop only look, so their pass is refused
- * for anything that starts or settles a payment.
+ * The retailer a portal request speaks for. The portal signs in by phone
+ * number only, so the id must come with the phone number stored for it.
  */
 // deno-lint-ignore no-explicit-any
-export async function findRetailer(admin: any, retailerId: string, pass: string, { onlyLook = false } = {}): Promise<PortalRetailer | null> {
-  const { data: opened, error: passError } = await admin.rpc("portal_read_pass", { p_pass: pass });
-  if (passError) throw passError;
-  if (opened?.shop_id !== retailerId || !(opened.may_change || onlyLook)) return null;
+export async function findRetailer(admin: any, retailerId: string, phone: string): Promise<PortalRetailer | null> {
   const { data, error } = await admin
     .from("retailers").select("id, name, phone, owner_id, user_id").eq("id", retailerId).maybeSingle();
   if (error) throw error;
-  return data as PortalRetailer | null;
+  if (!data || !samePhone(data.phone, phone)) return null;
+  return data as PortalRetailer;
 }
 
 export async function readBody(req: Request): Promise<unknown> {

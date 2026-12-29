@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
-import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
 import { useAuth } from '@/hooks/useAuth';
 import { useCompanyData } from '@/hooks/useCompanyData';
 import { Button } from '@/components/ui/button';
@@ -113,7 +112,7 @@ export function AnnouncementBanners(
            nothing, and re-applies the live window -- which the table alone does
            not do for an admin, whose read-everything policy would otherwise
            show them switched-off and finished banners in the real app. */
-        (portal === 'customer_portal' ? customerPortalSupabase : supabase).rpc('banner_feed' as any, {
+        supabase.rpc('banner_feed' as any, {
           p_portal: portal,
           p_retailer_id: reader?.retailerId ?? null,
           p_beat_code: reader?.beatCode ?? null,

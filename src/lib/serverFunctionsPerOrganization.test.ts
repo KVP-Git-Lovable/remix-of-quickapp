@@ -14,7 +14,6 @@ const NEED_NO_ORGANIZATION: Record<string, string> = {
   "get-pincode-top-retailers": "keeps public facts about pincodes",
   "madad-help-call": "reads only the phone number of the person who is signed in",
   "meta-oauth-start": "reads no table, it only checks who is signed in",
-  "portal-login": "logs a shop in; which shop, and so which organization, is known only once its code is checked",
   "notify-teams-lead": "reads one lead of the public website",
   "reset-password-with-token": "reads the one person the secret link belongs to",
   "send-password-reset-sms": "finds one person, and nobody when two share the phone number",

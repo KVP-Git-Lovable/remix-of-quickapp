@@ -1,6 +1,6 @@
 import { useParams, useNavigate, useOutletContext, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
+import { supabase } from '@/integrations/supabase/client';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Loader2, CheckCircle2, ShoppingBag, ListOrdered, CalendarDays, IndianRupee, Tag, Clock, Package, Truck, BoxIcon } from 'lucide-react';

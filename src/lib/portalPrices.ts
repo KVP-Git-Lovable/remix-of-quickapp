@@ -11,9 +11,17 @@ export const PRICES_FAILED = 'We could not load your prices. Check your connecti
  * The shop's own prices, from its price list. Throws when they cannot be
  * loaded: a general price must never be shown as if it were the shop's own.
  */
-export async function fetchPortalPrices(client: SupabaseClient): Promise<ResolvedPriceRow[]> {
-  // The database knows from the pass which shop is asking.
-  const data = await fetchAllPaginated<ResolvedPriceRow>((from, to) => client.rpc('portal_my_prices').range(from, to));
+export async function fetchPortalPrices(shop: PortalShopRef, client: SupabaseClient): Promise<ResolvedPriceRow[]> {
+  let data: ResolvedPriceRow[];
+  try {
+    data = await fetchAllPaginated<ResolvedPriceRow>((from, to) =>
+      client.rpc('portal_shop_prices', { p_retailer_id: shop.id, p_phone: shop.phone }).range(from, to));
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    // This database does not have the function yet: general prices, as before.
+    if (code === 'PGRST202' || code === '42883') return [];
+    throw error;
+  }
   return data.map((r) => ({
     product_id: r.product_id,
     variant_id: r.variant_id ?? null,

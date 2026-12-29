@@ -14,7 +14,7 @@ serve(async (req) => {
 
   try {
     console.log('📨 Edge function invoked: send-order-confirmation-whatsapp');
-    const { orderId, retailerId, pass } = await req.json();
+    const { orderId, retailerId } = await req.json();
     console.log('Request payload:', { orderId, retailerId });
     if (!orderId || !retailerId) {
       throw new Error('orderId and retailerId are required');
@@ -24,16 +24,6 @@ serve(async (req) => {
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = await databaseForRow((o?: DbOptions) => createClient(supabaseUrl, supabaseKey, o), 'retailers', retailerId);
     if (!supabase) throw new Error('Failed to fetch retailer: not found');
-
-    // Asked by our own server (the WhatsApp ordering), or by a shop that is logged in to the portal.
-    if (req.headers.get('Authorization') !== `Bearer ${supabaseKey}`) {
-      const { data: opened } = await supabase.rpc('portal_read_pass', { p_pass: String(pass ?? '') });
-      if (opened?.shop_id !== retailerId || !opened.may_change) {
-        return new Response(JSON.stringify({ ok: false, error: 'Please log in again.' }), {
-          status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-    }
 
     // Fetch the retailer — name goes into the message, phone drives both the
     // whatsapp_sessions lookup and the Twilio "To" number.

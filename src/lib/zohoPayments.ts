@@ -6,8 +6,6 @@
  * Zoho through the server, and what Zoho's window reports here is never
  * taken as proof. No Zoho credential is kept in this code.
  */
-import { portalPass } from '@/lib/portalShop';
-
 export type OnlinePaymentStatus = 'created' | 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
 
 export interface OnlinePayment {
@@ -139,18 +137,18 @@ async function call<T>(name: string, body: Record<string, unknown>): Promise<T> 
 }
 
 export const fetchPaymentAccess = (who: Who) =>
-  call<PaymentAccess>('zoho-payment-history', { retailer_id: who.retailerId, pass: portalPass() });
+  call<PaymentAccess>('zoho-payment-history', { retailer_id: who.retailerId, phone: who.phone });
 
 export const startPayment = (who: Who, expectedTotal: number, requestedAmount?: number) =>
   call<PaymentSession>('zoho-payment-create-session', {
-    retailer_id: who.retailerId, pass: portalPass(), expected_total: expectedTotal,
+    retailer_id: who.retailerId, phone: who.phone, expected_total: expectedTotal,
     ...(requestedAmount !== undefined ? { requested_amount: requestedAmount } : {}),
   });
 
 /** Starts a test payment for what is still owed on one order; the server reads the amount from the order itself. */
 export const startOrderPayment = (who: Who, orderId: string, expectedAmount: number, requestedAmount?: number) =>
   call<PaymentSession>('zoho-payment-order-session', {
-    retailer_id: who.retailerId, pass: portalPass(), order_id: orderId, expected_amount: expectedAmount,
+    retailer_id: who.retailerId, phone: who.phone, order_id: orderId, expected_amount: expectedAmount,
     ...(requestedAmount !== undefined ? { requested_amount: requestedAmount } : {}),
   });
 
@@ -208,7 +206,7 @@ export function orderPayNowOffered(order: PayableOrder, payment?: Pick<OrderPaym
 
 export const checkPayment = (who: Who, attemptId: string, clientOutcome?: 'closed' | 'failed') =>
   call<PaymentResult>('zoho-payment-verify', {
-    retailer_id: who.retailerId, pass: portalPass(), attempt_id: attemptId,
+    retailer_id: who.retailerId, phone: who.phone, attempt_id: attemptId,
     ...(clientOutcome ? { client_outcome: clientOutcome } : {}),
   });
 
@@ -218,7 +216,7 @@ export const checkPayment = (who: Who, attemptId: string, clientOutcome?: 'close
  */
 export const linkPaymentToOrder = (who: Who, attemptId: string, orderId: string) =>
   call<PaymentResult & { linked?: number }>('zoho-payment-verify', {
-    retailer_id: who.retailerId, pass: portalPass(), attempt_id: attemptId, link_order_id: orderId,
+    retailer_id: who.retailerId, phone: who.phone, attempt_id: attemptId, link_order_id: orderId,
   });
 
 /** Zoho's checkout accepts these as the tab to open first; anything else shows all. */

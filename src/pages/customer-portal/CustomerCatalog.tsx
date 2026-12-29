@@ -3,7 +3,6 @@ import { useCurrency } from '@/contexts/CurrencyContext';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useOutletContext, useSearchParams, useNavigate } from 'react-router-dom';
 import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
-import { VIEW_ONLY, isViewOnly, portalCatalogueClient } from '@/lib/portalShop';
 import { upsertCartItems } from '@/utils/customerCartHelper';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -237,8 +236,8 @@ const CustomerCatalog = () => {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   // Phase 7-3: availability maps + state for ctx.
-  const { availabilityByProductId, territoriesById } = usePortalAvailability(supabase);
-  const retailerState = useRetailerStateLookup(retailer.id, supabase);
+  const { availabilityByProductId, territoriesById } = usePortalAvailability();
+  const retailerState = useRetailerStateLookup(retailer.id);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [showPhotoOrder, setShowPhotoOrder] = useState(false);
   const [orderRows, setOrderRows] = useState<OrderRow[]>([
@@ -278,7 +277,7 @@ const CustomerCatalog = () => {
   // Database-resolved price book prices for this retailer (variant + slab + currency aware).
   const { resolve: resolveDbPrice, currency: pbCurrency, ready: pricesReady, failed: pricesFailed } = useResolvedRetailerPrices(retailer, supabase);
   // The shop's price book decides what is listed here.
-  const orderBook = useOrderCatalogue({ retailerId: retailer.id }, { client: portalCatalogueClient });
+  const orderBook = useOrderCatalogue({ retailerId: retailer.id });
   const applyOrderBook = orderBook.apply;
   const resolvePriceFor = useCallback(
     (productId: string, quantity: number) => {
@@ -617,7 +616,7 @@ const CustomerCatalog = () => {
       setOrderRows([{ id: Date.now().toString(), quantity: 0, stock: 0, unit: 'KG' }]);
     } catch (err) {
       console.error('Add to cart error:', err);
-      toast.error(isViewOnly() ? VIEW_ONLY : 'Failed to add to cart');
+      toast.error('Failed to add to cart');
     } finally {
       setAddingToCart(false);
     }

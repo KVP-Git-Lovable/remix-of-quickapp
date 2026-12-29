@@ -4,8 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
 import { fetchPortalPrices, withPortalPrices } from '@/lib/portalPrices';
-import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
-import { portalCatalogueClient } from '@/lib/portalShop';
+import { supabase } from '@/integrations/supabase/client';
 import ReactMarkdown from 'react-markdown';
 import { useChatOrderAssistant } from '@/hooks/useChatOrderAssistant';
 import { ProductActionCard } from '@/components/customer-portal/ProductActionCard';
@@ -58,8 +57,8 @@ export const CustomerChatWidget = ({ retailerId, retailerPhone, retailerName }: 
         from += pageSize;
       }
       const [book, prices] = await Promise.all([
-        loadOrderCatalogue({ retailerId }, portalCatalogueClient),
-        fetchPortalPrices(supabase).catch(() => null),
+        loadOrderCatalogue({ retailerId }),
+        fetchPortalPrices({ id: retailerId, phone: retailerPhone }, supabase).catch(() => null),
       ]);
         setProducts(withPortalPrices(applyCatalogue(all, book), prices).map((p: any) => ({
         id: p.id, name: p.name, rate: p.rate || 0,

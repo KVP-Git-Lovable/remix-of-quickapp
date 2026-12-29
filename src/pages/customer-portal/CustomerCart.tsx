@@ -2,8 +2,8 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import PaymentModeMethodSection from '@/components/customer-portal/PaymentModeMethodSection';
 import { OnlinePaymentHistory, PayNowButton, TestPaymentNote, useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
+import { supabase } from '@/integrations/supabase/client';
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
-import { VIEW_ONLY, isViewOnly, portalCatalogueClient, portalPass } from '@/lib/portalShop';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Trash2, Plus, Minus, Loader2, ShoppingCart, Send, Gift } from 'lucide-react';
@@ -77,9 +77,9 @@ const CustomerCart = () => {
   const payNowOffered = onlinePayments?.enabled === true;
 
   // Database-resolved price book prices (variant + quantity slab + currency aware)
-  const { resolve: resolveDbPrice, currency: pbCurrency, ready: pricesReady, failed: pricesFailed, refetch: refetchPrices } = useResolvedRetailerPrices(retailer, customerPortalSupabase);
+  const { resolve: resolveDbPrice, currency: pbCurrency, ready: pricesReady, failed: pricesFailed, refetch: refetchPrices } = useResolvedRetailerPrices(retailer, supabase);
   // Something added before it left this shop's price book cannot be ordered any more.
-  const { catalogue: orderBook } = useOrderCatalogue({ retailerId: retailer.id }, { client: portalCatalogueClient });
+  const { catalogue: orderBook } = useOrderCatalogue({ retailerId: retailer.id });
 
   // Fetch cart items + products + categories in one query chain
   const { data: rawItems = [], isLoading: loading, refetch } = useQuery({
@@ -96,7 +96,7 @@ const CustomerCart = () => {
 
       const productIds = [...new Set(cartData.map((c: any) => c.product_id))];
 
-      const productsRes = await customerPortalSupabase
+      const productsRes = await supabase
         .from('products')
         .select('id, name, rate, unit, category_id, gst_percentage')
         .in('id', productIds);
@@ -107,7 +107,7 @@ const CustomerCart = () => {
       const categoryIds = [...new Set((productsRes.data || []).map((p: any) => p.category_id).filter(Boolean))];
       let categoryMap: Record<string, string> = {};
       if (categoryIds.length > 0) {
-        const { data: cats } = await customerPortalSupabase.from('product_categories').select('id, name').in('id', categoryIds);
+        const { data: cats } = await supabase.from('product_categories').select('id, name').in('id', categoryIds);
         if (cats) for (const c of cats) categoryMap[c.id] = c.name;
       }
 
@@ -191,7 +191,7 @@ const CustomerCart = () => {
       const pageSize = 1000;
       let from = 0;
       while (true) {
-        const { data, error } = await customerPortalSupabase
+        const { data, error } = await supabase
           .from('product_schemes')
           .select('id, name, scheme_type, product_id, category_id, condition_quantity, buy_quantity, buy_quantity_unit, discount_percentage, discount_amount, free_quantity, is_active, start_date, end_date')
           .eq('is_active', true)
@@ -231,7 +231,6 @@ const CustomerCart = () => {
   const getQuantity = (item: CartItem) => localQuantities[item.id] ?? item.quantity;
 
   const updateQuantity = useCallback((itemId: string, newQty: number) => {
-    if (isViewOnly()) return void toast.error(VIEW_ONLY);
     if (newQty < 1) return;
     // Optimistic local update
     setLocalQuantities(prev => ({ ...prev, [itemId]: newQty }));
@@ -260,7 +259,6 @@ const CustomerCart = () => {
   }, [refetch]);
 
   const removeItem = async (itemId: string) => {
-    if (isViewOnly()) return void toast.error(VIEW_ONLY);
     // Optimistic removal from query cache
     queryClient.setQueryData(['customer-cart', retailer.id], (old: CartItem[] | undefined) =>
       (old || []).filter(i => i.id !== itemId)
@@ -277,7 +275,6 @@ const CustomerCart = () => {
   };
 
   const submitOrder = async () => {
-    if (isViewOnly()) return void toast.error(VIEW_ONLY);
     const currentItems = items.map(i => ({ ...i, quantity: getQuantity(i) }));
     if (currentItems.length === 0 || !pricesReady) return;
     const notSold = currentItems.filter((i) => !inCatalogue(orderBook, i.product_id));
@@ -497,7 +494,7 @@ const CustomerCart = () => {
               'Content-Type': 'application/json',
               'apikey': anonKey,
             },
-            body: JSON.stringify({ orderId: order!.id, retailerId: retailer.id, pass: portalPass() }),
+            body: JSON.stringify({ orderId: order!.id, retailerId: retailer.id }),
             keepalive: true,
           })
             .then(async (res) => {

@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { attemptHold, decideStatus, needsFinalCheck, paymentBalance, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, sameCartLines, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
+import { attemptHold, decideStatus, needsFinalCheck, paymentBalance, hmacSha256Hex, orderOutstanding, isSandboxAnswer, parseSignatureHeader, resolvePaymentAmount, sameCartLines, samePhone, sessionClosed, shownStatus, webhookSignatureValid } from "./rules.ts";
 
 Deno.test("a webhook is accepted only with the signature of '<t>.<body>'", async () => {
   const key = "test-signing-key";
@@ -48,6 +48,12 @@ Deno.test("an unpaid attempt past its time is shown as expired", () => {
   assertEquals(shownStatus("pending", "2026-12-23T09:59:00Z", now), "expired");
   assertEquals(shownStatus("pending", "2026-12-23T10:05:00Z", now), "pending");
   assertEquals(shownStatus("succeeded", "2026-12-23T09:59:00Z", now), "succeeded");
+});
+
+Deno.test("phones match on their last ten digits", () => {
+  assertEquals(samePhone("+91 98765 43210", "9876543210"), true);
+  assertEquals(samePhone("9876543210", "9876543211"), false);
+  assertEquals(samePhone("", ""), false);
 });
 
 Deno.test("a session is closed when its time is over, its five tries are used or Zoho closed it", () => {

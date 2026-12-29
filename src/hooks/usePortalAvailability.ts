@@ -9,8 +9,7 @@
  * build a RetailerContext without an extra round-trip.
  */
 import { useEffect, useState } from 'react';
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { supabase as staffClient } from '@/integrations/supabase/client';
+import { supabase } from '@/integrations/supabase/client';
 import { fetchAllPaginated } from '@/utils/fetchAllPaginated';
 import type {
   AvailabilityRow,
@@ -23,8 +22,7 @@ export interface PortalAvailability {
   loading: boolean;
 }
 
-export function usePortalAvailability(client?: SupabaseClient): PortalAvailability {
-  const supabase = (client ?? staffClient) as typeof staffClient;
+export function usePortalAvailability(): PortalAvailability {
   const [availabilityByProductId, setAvail] = useState<Map<string, AvailabilityRow[]>>(new Map());
   const [territoriesById, setTerrs] = useState<Map<string, TerritoryLookupEntry>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -67,7 +65,7 @@ export function usePortalAvailability(client?: SupabaseClient): PortalAvailabili
     return () => {
       cancelled = true;
     };
-  }, [supabase]);
+  }, []);
 
   return { availabilityByProductId, territoriesById, loading };
 }
@@ -76,7 +74,7 @@ export function usePortalAvailability(client?: SupabaseClient): PortalAvailabili
  * Fetch a retailer's `state` (plus pass-through fields). Falls back to null
  * when not found. Use to enrich a CustomerPortalUser before buildRetailerContext.
  */
-export function useRetailerStateLookup(retailerId: string | null | undefined, supabase: SupabaseClient) {
+export function useRetailerStateLookup(retailerId: string | null | undefined) {
   const [state, setState] = useState<string | null>(null);
 
   useEffect(() => {
@@ -100,7 +98,7 @@ export function useRetailerStateLookup(retailerId: string | null | undefined, su
     return () => {
       cancelled = true;
     };
-  }, [retailerId, supabase]);
+  }, [retailerId]);
 
   return state;
 }
