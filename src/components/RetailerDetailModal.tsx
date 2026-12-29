@@ -1,3 +1,4 @@
+import { invoiceFilePath } from '@/lib/invoiceFilePath';
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -561,7 +562,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
     try {
       const { blob } = await fetchAndGenerateInvoice(orderId);
       
-      const fileName = `${invoiceNumber}_${Date.now()}.pdf`;
+      const fileName = await invoiceFilePath(`${invoiceNumber}_${Date.now()}.pdf`);
       const { error: uploadError } = await supabase.storage
         .from('invoices')
         .upload(fileName, blob, { contentType: 'application/pdf', upsert: true });

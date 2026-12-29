@@ -136,7 +136,7 @@ export default function InvoiceNumberSettings() {
       ];
       const { error } = await supabase
         .from('invoice_document_settings')
-        .upsert(rows, { onConflict: 'setting_key' });
+        .upsert(rows, { onConflict: 'company_id,setting_key' });
       if (error) throw error;
       toast.success('Invoice number format saved — new invoices will use it from here on');
     } catch (error) {

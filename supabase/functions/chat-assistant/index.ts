@@ -1570,7 +1570,8 @@ You help with day-to-day sales activities:
 • "Top retailers" - Best performers
 `;
 
-    const systemPrompt = `You are an intelligent, proactive AI assistant for Bharath Beverages Field Sales Management. You're like a smart colleague who anticipates needs and provides actionable insights.
+    const { data: organization } = await supabase.from('companies').select('name').limit(1).maybeSingle();
+    const systemPrompt = `You are an intelligent, proactive AI assistant for ${organization?.name ?? "this company"} Field Sales Management. You're like a smart colleague who anticipates needs and provides actionable insights.
 
 **Your Personality:**
 - Be warm, conversational, and genuinely helpful

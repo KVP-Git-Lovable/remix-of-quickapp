@@ -38,7 +38,7 @@ export default function CompanySettings() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadingQR, setUploadingQR] = useState(false);
-  const [logoUrl, setLogoUrl] = useState<string>("/bharath-beverages-logo.png");
+  const [logoUrl, setLogoUrl] = useState<string>("");
   const [qrCodeUrl, setQrCodeUrl] = useState<string>("");
   const signedLogoUrl = useSignedUrl(logoUrl);
   const signedQrUrl = useSignedUrl(qrCodeUrl);
@@ -46,18 +46,18 @@ export default function CompanySettings() {
   const form = useForm<z.infer<typeof companySchema>>({
     resolver: zodResolver(companySchema as any),
     defaultValues: {
-      name: "BHARATH BEVERAGES",
-      address: "S 15-7-366/2 -Bharath Beedi Golden Jubilee Building, 1st floor, Bharath Bagh, Kadri Rd, Mangaluru -575003",
-      contact_phone: "8951713030",
-      email: "bharath.beverages@bharathgroup.co.in",
-      gstin: "29ABDFB8743K1ZZ",
-      state: "29-Karnataka",
-      bank_name: "CANARA BANK",
-      bank_account: "120032473436",
-      ifsc: "CNRB0010105",
-      account_holder_name: "BHARATH BEVERAGES",
+      name: "",
+      address: "",
+      contact_phone: "",
+      email: "",
+      gstin: "",
+      state: "",
+      bank_name: "",
+      bank_account: "",
+      ifsc: "",
+      account_holder_name: "",
       qr_upi: "",
-      terms_conditions: "Thanks for doing business with us!",
+      terms_conditions: "",
     },
   });
 
@@ -70,7 +70,7 @@ export default function CompanySettings() {
     if (data && data.length > 0) {
       setCompanies(data);
       setSelectedCompany(data[0]);
-      setLogoUrl(data[0].logo_url || "/bharath-beverages-logo.png");
+      setLogoUrl(data[0].logo_url || "");
       setQrCodeUrl(data[0].qr_code_url || "");
       // Type-safe form reset
       form.reset({
@@ -91,7 +91,7 @@ export default function CompanySettings() {
       // No companies exist, keep defaults
       setCompanies([]);
       setSelectedCompany(null);
-      setLogoUrl("/bharath-beverages-logo.png");
+      setLogoUrl("");
       setQrCodeUrl("");
       toast.info("No company found. Please save your company details first.");
     }

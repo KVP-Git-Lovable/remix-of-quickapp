@@ -104,17 +104,17 @@ export default function InvoiceTemplateSelector() {
 
   // Sample data for preview
   const sampleCompany = {
-    name: "BHARATH BEVERAGES",
-    address: "S 15-7-366/2, Bharath Bagh, Kadri Rd, Mangaluru - 575003",
-    contact_phone: "8951713030",
-    email: "bharath.beverages@bharathgroup.co.in",
-    gstin: "29ABDFB8743K1ZZ",
+    name: "Your Company",
+    address: "12 Example Road, Your City - 560001",
+    contact_phone: "9876543210",
+    email: "accounts@example.com",
+    gstin: "29AAAAA0000A1Z5",
     state: "29-Karnataka",
-    bank_name: "CANARA BANK",
-    bank_account: "120032473436",
-    ifsc: "CNRB0010105",
-    account_holder_name: "BHARATH BEVERAGES",
-    logo_url: "/bharath-beverages-logo.png"
+    bank_name: "Your Bank",
+    bank_account: "000000000000",
+    ifsc: "BANK0000000",
+    account_holder_name: "Your Company",
+    logo_url: ""
   };
 
   const sampleRetailer = {

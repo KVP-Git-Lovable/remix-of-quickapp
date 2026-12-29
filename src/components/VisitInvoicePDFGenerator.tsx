@@ -1,3 +1,4 @@
+import { invoiceFilePath } from '@/lib/invoiceFilePath';
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Download, MessageSquare, Mail, Eye } from "lucide-react";
@@ -87,7 +88,6 @@ export const VisitInvoicePDFGenerator = ({ orders, customerPhone, className }: V
     try {
       const { blob, invoiceNumber } = await fetchAndGenerateInvoice(orderId);
       const fileName = `${invoiceNumber || orderId}.pdf`;
-      const filePath = `public/${fileName}`;
 
       if (connectivityStatus === 'offline') {
         console.log('📴 Offline: Queueing invoice send for later');
@@ -115,7 +115,7 @@ export const VisitInvoicePDFGenerator = ({ orders, customerPhone, className }: V
         return;
       }
 
-      // Upload to public/ path (same as AllInvoicesList)
+      const filePath = await invoiceFilePath(fileName);
       const { error: uploadError } = await supabase.storage
         .from('invoices')
         .upload(filePath, blob, {

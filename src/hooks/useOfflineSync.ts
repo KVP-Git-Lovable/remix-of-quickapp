@@ -1,3 +1,4 @@
+import { invoiceFilePath } from '@/lib/invoiceFilePath';
 import { useEffect, useCallback, useRef } from 'react';
 import { useConnectivity } from './useConnectivity';
 import { offlineStorage, STORES } from '@/lib/offlineStorage';
@@ -1320,7 +1321,7 @@ export function useOfflineSync() {
           // Upload to storage
           const { data: uploadData, error: uploadError } = await supabase.storage
             .from('invoices')
-            .upload(fileName, blob, {
+            .upload(await invoiceFilePath(fileName), blob, {
               contentType: 'application/pdf',
               upsert: true
             });

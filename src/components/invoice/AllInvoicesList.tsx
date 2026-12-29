@@ -1,3 +1,4 @@
+import { invoiceFilePath } from '@/lib/invoiceFilePath';
 import { useState, useEffect, useCallback } from "react";
 import { subMonths, addDays } from "date-fns";
 import { toLocalISODate } from "@/utils/dateUtils";
@@ -115,7 +116,7 @@ export default function AllInvoicesList() {
       // Generate and upload the PDF first so the correct invoice is available
       const { blob } = await fetchAndGenerateInvoice(orderId);
       const fileName = `${invoiceNumber || orderId}.pdf`;
-      const filePath = `public/${fileName}`;
+      const filePath = await invoiceFilePath(fileName);
 
       const { error: uploadError } = await supabase.storage
         .from("invoices")
@@ -144,7 +145,7 @@ export default function AllInvoicesList() {
     try {
       const { blob } = await fetchAndGenerateInvoice(orderId);
       const fileName = `${invoiceNumber || orderId}.pdf`;
-      const filePath = `public/${fileName}`;
+      const filePath = await invoiceFilePath(fileName);
 
       // Upload to invoices bucket (upsert to overwrite if exists)
       const { error: uploadError } = await supabase.storage

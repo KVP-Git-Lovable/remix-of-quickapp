@@ -192,7 +192,7 @@ const WorkingDaysConfig = () => {
         if (entry.id) {
           await supabase.from('working_days_config').update(data).eq('id', entry.id);
         } else {
-          await supabase.from('working_days_config').upsert(data, { onConflict: 'year,month' });
+          await supabase.from('working_days_config').upsert(data, { onConflict: 'company_id,year,month' });
         }
       }
 

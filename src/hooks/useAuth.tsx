@@ -11,7 +11,7 @@ import { isReadOnlySession } from '@/lib/readOnlySession/flag';
 import { SUPER_ADMIN_KEY, SUPER_ADMIN_PATH, VIEWING_KEY, viewedOrganization } from '@/lib/readOnlySession/viewing';
 import { clearDeviceAfterReadOnlySession } from '@/lib/readOnlySession/device';
 import { clearRetailerIndex } from '@/lib/retailerIndex';
-import { clearUserScopedCaches } from '@/utils/userScopedCache';
+import { clearUserScopedCaches, forgetPreviousPerson } from '@/utils/userScopedCache';
 import { requestLocationPermission, requestStoragePermission } from '@/utils/permissions';
 import { registerNativePush, unregisterNativePush } from '@/utils/pushRegistration';
 import { Capacitor } from '@capacitor/core';
@@ -646,6 +646,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       key.startsWith('sb-') || key.startsWith('supabase')
     );
     supabaseKeys.forEach(key => localStorage.removeItem(key));
+    forgetPreviousPerson();
     
     localStorage.removeItem(VIEWING_KEY);
     localStorage.removeItem(SUPER_ADMIN_KEY);

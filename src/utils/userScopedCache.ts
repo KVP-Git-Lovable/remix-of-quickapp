@@ -19,11 +19,21 @@ const USER_SCOPED_LOCAL_KEYS = [
   'cached_security_profile',
   'master_data_cached_at',
   'cache_warmed_at',
+  // what the previous person's organization looked like and had filtered
+  'header_branding_cache',
+  'week_off_config',
+  'week_off_config_cached_at',
+  'operations_user_filter',
+  'operations_search_term',
 ];
 
 const USER_SCOPED_PREFERENCE_KEYS = [
   'visit_status_cache',
 ];
+
+export function forgetPreviousPerson() {
+  USER_SCOPED_LOCAL_KEYS.forEach((key) => localStorage.removeItem(key));
+}
 
 export async function clearUserScopedCaches(options: {
   previousUserId?: string | null;
@@ -56,7 +66,7 @@ export async function clearUserScopedCaches(options: {
   }
 
   try {
-    USER_SCOPED_LOCAL_KEYS.forEach((key) => localStorage.removeItem(key));
+    forgetPreviousPerson();
     Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
       .filter((key): key is string => !!key)
       .filter((key) => USER_SCOPED_LOCAL_PREFIXES.some((prefix) => key.startsWith(prefix)))

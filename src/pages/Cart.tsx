@@ -1,3 +1,4 @@
+import { CompanyBankDetails } from '@/components/invoice/CompanyBankDetails';
 import React from "react";
 import { Layout } from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -3424,12 +3425,7 @@ export const Cart = () => {
                     {paymentMethods.includes("cheque") && <div className="space-y-1.5">
                         <div className="p-2 bg-background rounded-md border">
                           <p className="text-xs font-medium mb-1.5">Bank Details for Cheque</p>
-                          <div className="text-xs text-muted-foreground space-y-0.5">
-                            <p><span className="font-medium">Bank Name:</span> HDFC Bank</p>
-                            <p><span className="font-medium">Account Name:</span> Bharath Beverages Pvt Ltd</p>
-                            <p><span className="font-medium">Account Number:</span> 1234567890</p>
-                            <p><span className="font-medium">IFSC Code:</span> HDFC0001234</p>
-                          </div>
+                          <CompanyBankDetails />
                         </div>
                         <Button onClick={() => {
                   setCameraMode("cheque");
@@ -3485,12 +3481,7 @@ export const Cart = () => {
                     {paymentMethods.includes("neft") && <div className="space-y-1.5">
                         <div className="p-2 bg-background rounded-md border">
                           <p className="text-xs font-medium mb-1.5">Bank Details for NEFT</p>
-                          <div className="text-xs text-muted-foreground space-y-0.5">
-                            <p><span className="font-medium">Bank Name:</span> HDFC Bank</p>
-                            <p><span className="font-medium">Account Name:</span> Bharath Beverages Pvt Ltd</p>
-                            <p><span className="font-medium">Account Number:</span> 1234567890</p>
-                            <p><span className="font-medium">IFSC Code:</span> HDFC0001234</p>
-                          </div>
+                          <CompanyBankDetails />
                         </div>
                         <Button onClick={() => {
                   setCameraMode("neft");

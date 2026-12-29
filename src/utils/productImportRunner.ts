@@ -575,7 +575,7 @@ async function executeChunkPerRow(
     try {
       const { data: up, error: upErr } = await supabase
         .from('products')
-        .upsert(built.payload, { onConflict: 'sku' })
+        .upsert(built.payload, { onConflict: 'company_id,sku' })
         .select('id')
         .single();
       if (upErr) throw upErr;
@@ -684,7 +684,7 @@ export async function executeImport(
     try {
       const { data: upserted, error: upErr } = await supabase
         .from('products')
-        .upsert(payloads, { onConflict: 'sku' })
+        .upsert(payloads, { onConflict: 'company_id,sku' })
         .select('id, sku');
       if (upErr) throw upErr;
 
@@ -850,7 +850,7 @@ export async function executeImport(
         try {
           const { error } = await supabase
             .from('product_variants')
-            .upsert(payload, { onConflict: 'sku' });
+            .upsert(payload, { onConflict: 'company_id,sku' });
           if (error) throw error;
           if (existingVariantSkus.has(v.sku)) result.variantsUpdated++;
           else result.variantsInserted++;

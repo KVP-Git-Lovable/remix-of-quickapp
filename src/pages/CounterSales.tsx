@@ -1,3 +1,4 @@
+import { CompanyBankDetails } from '@/components/invoice/CompanyBankDetails';
 import { useState, useEffect, useMemo } from "react";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
@@ -956,12 +957,7 @@ function CounterCustomerCard({
                   <div className="space-y-1.5 pt-1">
                     <div className="p-2 bg-background rounded-md border">
                       <p className="text-xs font-medium mb-1.5">Bank Details for Cheque</p>
-                      <div className="text-xs text-muted-foreground space-y-0.5">
-                        <p><span className="font-medium">Bank Name:</span> HDFC Bank</p>
-                        <p><span className="font-medium">Account Name:</span> Bharath Beverages Pvt Ltd</p>
-                        <p><span className="font-medium">Account Number:</span> 1234567890</p>
-                        <p><span className="font-medium">IFSC Code:</span> HDFC0001234</p>
-                      </div>
+                      <CompanyBankDetails />
                     </div>
                     <Button
                       onClick={() => onOpenCamera("cheque")}
@@ -1021,12 +1017,7 @@ function CounterCustomerCard({
                   <div className="space-y-1.5 pt-1">
                     <div className="p-2 bg-background rounded-md border">
                       <p className="text-xs font-medium mb-1.5">Bank Details for NEFT</p>
-                      <div className="text-xs text-muted-foreground space-y-0.5">
-                        <p><span className="font-medium">Bank Name:</span> HDFC Bank</p>
-                        <p><span className="font-medium">Account Name:</span> Bharath Beverages Pvt Ltd</p>
-                        <p><span className="font-medium">Account Number:</span> 1234567890</p>
-                        <p><span className="font-medium">IFSC Code:</span> HDFC0001234</p>
-                      </div>
+                      <CompanyBankDetails />
                     </div>
                     <Button
                       onClick={() => onOpenCamera("neft")}
