@@ -1,7 +1,7 @@
 // Checks of what the window sends, used by the main process before anything
 // is done with it. A request is rebuilt from its checked parts: a field the
 // console does not know is dropped, a value of the wrong kind is refused.
-import type { AnswerRequest, DecideRequest, Decision, EvidenceRequest, ExportRequest, PushRequest, SearchRequest, Settings } from "./ipc.ts";
+import type { AnswerRequest, DecideRequest, Decision, EvidenceRequest, ExportRequest, FixChoiceRequest, PushRequest, SearchRequest, Settings } from "./ipc.ts";
 
 export type Checked<T> = { ok: true; value: T } | { ok: false; message: string };
 
@@ -104,4 +104,13 @@ export function validatePush(value: unknown): Checked<PushRequest> {
   const head = shortText(source.head, 64);
   if (!head || !/^[0-9a-f]{7,64}$/.test(head)) return fail("The commit is not readable.");
   return { ok: true, value: { head, confirmDeclined: source.confirmDeclined === true } };
+}
+
+export function validateFixChoice(value: unknown): Checked<FixChoiceRequest> {
+  const source = record(value);
+  if (!source) return fail("The request is not readable.");
+  const commit = shortText(source.commit, 64);
+  if (!commit || !/^[0-9a-f]{40,64}$/.test(commit)) return fail("The fix is not known.");
+  if (source.choice !== "leave_out" && source.choice !== "put_back") return fail("The choice is not known.");
+  return { ok: true, value: { commit, choice: source.choice } };
 }

@@ -23,6 +23,7 @@ export const CHANNELS = {
   openEvidence: "qac:open-evidence",
   previewPush: "qac:preview-push",
   confirmPush: "qac:confirm-push",
+  chooseFix: "qac:choose-fix",
 } as const;
 
 /** Notifications: main -> window. */
@@ -227,6 +228,22 @@ export interface GateView {
 
 export interface CommitView { sha: string; subject: string; author: string; date: string }
 
+/** An accepted fix or repaired test that is in what would be pushed, and whether the user left it out. */
+export interface FixChoiceView {
+  /** The commit of the fix. */
+  commit: string;
+  mode: "fix" | "repair";
+  /** The test it was made for. */
+  title: string;
+  summary: string;
+  files: string[];
+  at: string;
+  /** "in": it goes with the push. "out": a later commit undoes it, so the pushed code is without it. */
+  state: "in" | "out";
+  /** The commit that undoes it ("" while it is in). */
+  undoneBy: string;
+}
+
 export interface PushPreview {
   ok: boolean;
   problem: string;
@@ -237,6 +254,8 @@ export interface PushPreview {
   /** git's own summary of the files that change. */
   stat: string;
   declined: { id: string; title: string }[];
+  /** The fixes and repaired tests in this push, and which of them were left out. */
+  fixes: FixChoiceView[];
   /** What the push sets off besides updating the branch. */
   consequences: string[];
 }
@@ -263,6 +282,8 @@ export interface ConsoleSnapshot {
   /** Why a check is due ("" when the code as it is has been checked, or nothing is new). */
   needsCheck: string;
   fix: FixView | null;
+  /** The accepted fixes and repaired tests the main branch does not have yet: the user chooses which of them go. */
+  fixes: FixChoiceView[];
   gate: GateView;
   records: { count: number; file: string; unreadable: number };
   backup: { folder: string; lastAt: string | null; lastFile: string; problem: string };
@@ -281,6 +302,8 @@ export interface EvidenceRequest { caseId: string; what: "trace" | "video" | "fo
 export interface SearchRequest { text: string; types: string[]; caseId: string; limit: number }
 export interface ExportRequest { format: "json" | "csv"; text: string; types: string[]; caseId: string }
 export interface PushRequest { head: string; confirmDeclined: boolean }
+/** "leave_out": undo the fix with a new commit. "put_back": undo that commit again. */
+export interface FixChoiceRequest { commit: string; choice: "leave_out" | "put_back" }
 
 export type Result<T = unknown> = ({ ok: true } & T) | { ok: false; message: string };
 
@@ -303,4 +326,5 @@ export interface ConsoleApi {
   openEvidence(request: EvidenceRequest): Promise<Result>;
   previewPush(): Promise<PushPreview>;
   confirmPush(request: PushRequest): Promise<Result>;
+  chooseFix(request: FixChoiceRequest): Promise<Result>;
 }

@@ -6,7 +6,7 @@
 // No handler returns a credential, and there is none that could.
 import { CHANNELS, type Result } from "../shared/ipc.ts";
 import {
-  validateAnswer, validateDecide, validateEvidence, validateExport, validateFolderKind, validatePush, validateSearch, validateSettings,
+  validateAnswer, validateDecide, validateEvidence, validateExport, validateFolderKind, validateFixChoice, validatePush, validateSearch, validateSettings,
 } from "../shared/validate.ts";
 import type { ConsoleController } from "./controller.ts";
 import type { IpcEventLike } from "./security.ts";
@@ -67,6 +67,10 @@ export function registerIpc(
     [CHANNELS.confirmPush]: (payload) => {
       const request = validatePush(payload);
       return request.ok ? controller.confirmPush(request.value) : invalid(request.message);
+    },
+    [CHANNELS.chooseFix]: (payload) => {
+      const request = validateFixChoice(payload);
+      return request.ok ? controller.chooseFix(request.value) : invalid(request.message);
     },
   };
 

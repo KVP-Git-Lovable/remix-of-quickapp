@@ -149,6 +149,17 @@ Pressing **Approve: push to …** pushes nothing yet. The console asks the serve
 
 The push is a plain push of the checked commit. The console never forces a push and never overwrites the main branch. If the main branch moved on the server in the meantime, nothing is pushed.
 
+### Choosing which fixes go
+
+The Final Approve screen lists every fix and repaired test you accepted that the main branch does not have yet, under **Fixes in this push**. Each one goes with the push unless you press **Leave out**; **Put back** reverses that.
+
+- Leaving a fix out adds a commit that undoes it. Nothing is rewritten: the fix stays in the history, and the code that is pushed is without it.
+- The code then differs from what was checked, so the push locks until one more full check has run.
+- In that check the test the fix was made for does not pass again. Decline or Ignore it there; it is then listed in the warning you confirm before the push.
+- A fix that later changes build on cannot be taken out on its own. The console says so and changes nothing.
+
+The window that confirms the push says for each fix whether it goes or was left out.
+
 ## The record
 
 Every check, test result, plan, new test, decision, fix, repair, discard and push is one line in `records.jsonl` in the folder `QuickApp QA Console` in your user folder. Lines are only added, never changed or removed. The console works out what it remembers (ignored tests, earlier fixes, the last full check) from this file each time it starts.

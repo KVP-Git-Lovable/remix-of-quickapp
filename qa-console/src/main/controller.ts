@@ -20,7 +20,7 @@ import { looksLikeProject, normalise, SettingsStore, type Settings } from "../co
 import { LocalStack, type DockerState, type StackPort } from "../core/stack.ts";
 import {
   EVENTS, type AnswerRequest, type CaseView, type CheckView, type ConsoleSnapshot, type DecideRequest, type EvidenceRequest, type ExportRequest,
-  type FixView, type GateView, type ProjectView, type PushPreview, type PushRequest, type RecordView, type Result,
+  type FixChoiceRequest, type FixChoiceView, type FixView, type GateView, type ProjectView, type PushPreview, type PushRequest, type RecordView, type Result,
   type SearchRequest, type ToolsView,
 } from "../shared/ipc.ts";
 import { CheckRun } from "./check.ts";
@@ -102,6 +102,9 @@ export class ConsoleController {
   #fix: FixRun | null = null;
   #stoppingDatabase = false;
   #pushing = false;
+  #choosing = false;
+  /** The accepted fixes and repaired tests the main branch does not have yet. */
+  #fixes: FixChoiceView[] = [];
 
   constructor(ports: ControllerPorts) {
     this.ports = ports;
@@ -201,6 +204,7 @@ export class ConsoleController {
       check: this.checkView(),
       needsCheck: this.needsCheck(),
       fix: this.fixView(),
+      fixes: this.#fixes,
       gate: this.gateView(),
       records: { count: this.store.count, file: this.store.file, unreadable: this.store.unreadable },
       backup: this.settings.backupFolder || this.store.count === 0
@@ -526,9 +530,95 @@ export class ConsoleController {
     return result;
   }
 
+  /** The accepted fixes and repaired tests whose commits the main branch does not have yet, oldest first. */
+  async #readFixes(): Promise<FixChoiceView[]> {
+    const memory = this.store.memory();
+    const all = [...memory.fixes.values()].flat();
+    if (all.length === 0) return [];
+    const waiting = new Set((await this.git().commitsBetween(this.mainRef, "HEAD", 5_000)).map((commit) => commit.sha));
+    return all.filter((fix) => waiting.has(fix.commit)).sort((a, b) => a.at.localeCompare(b.at)).map((fix) => {
+      const out = memory.leftOut.get(fix.commit);
+      const undone = out !== undefined && waiting.has(out.by);
+      return {
+        commit: fix.commit, mode: fix.mode, title: fix.title || "a test", summary: fix.summary, files: fix.files, at: fix.at,
+        state: undone ? "out" as const : "in" as const, undoneBy: undone ? out.by : "",
+      };
+    });
+  }
+
+  /**
+   * The user's choice, at the final Approve, whether an accepted fix or repaired test goes to the main
+   * branch. Leaving one out undoes it with a new commit, and putting it back undoes that commit: nothing
+   * is rewritten. Either way the code changes, so the rule of the final Approve asks for a new full check.
+   */
+  async chooseFix(request: FixChoiceRequest): Promise<Result> {
+    if (this.isWorking()) return { ok: false, message: "A check, a fix or a push is under way. Choose when it has ended." };
+    this.#choosing = true;
+    try {
+      await this.refresh(false);
+      if (!this.project.ok) return { ok: false, message: this.project.problem || "The project folder is not ready." };
+      const fix = this.#fixes.find((entry) => entry.commit === request.commit);
+      if (!fix) return { ok: false, message: "That fix is not among the ones waiting to be pushed. Look again." };
+      const leave = request.choice === "leave_out";
+      const what = fix.mode === "repair" ? "repair of the test" : "fix";
+      const main = this.settings.mainBranch;
+      if (leave && fix.state === "out") return { ok: false, message: `The ${what} for "${fix.title}" is already left out.` };
+      if (!leave && fix.state === "in") return { ok: false, message: `The ${what} for "${fix.title}" is not left out.` };
+      if (this.project.uncommitted.length > 0) {
+        return { ok: false, message: `Files of the app or its tests are changed but not committed (${this.project.uncommitted.slice(0, 6).join(", ")}). Commit or discard them first: leaving a fix out is a commit of its own.` };
+      }
+      this.setBusy(leave ? `Leaving the ${what} out...` : `Putting the ${what} back...`);
+      const short = fix.commit.slice(0, 8);
+      const message = leave
+        ? [
+          `Leave out ${fix.mode === "repair" ? "test repair" : "fix"}: ${fix.title}`.slice(0, 110),
+          "",
+          `Undoes commit ${short}, so that this ${what} does not reach ${main}.`,
+          "Chosen by the user at the final Approve of the QuickApp QA Console; it can be put back there.",
+          "",
+        ]
+        : [
+          `Put back ${fix.mode === "repair" ? "test repair" : "fix"}: ${fix.title}`.slice(0, 110),
+          "",
+          `Brings back commit ${short}, which commit ${fix.undoneBy.slice(0, 8)} had left out.`,
+          "Chosen by the user at the final Approve of the QuickApp QA Console.",
+          "",
+        ];
+      const done = await this.git().undo(leave ? fix.commit : fix.undoneBy, message.join("\n"));
+      if (!done.ok) {
+        const why = done.reason === "staged"
+          ? "Files are staged for a commit in the project folder. Commit or unstage them first."
+          : done.reason === "nothing"
+            ? "There is nothing left to undo: the code no longer holds that change."
+            : `Later changes build on the same lines, so git cannot ${leave ? "take this change out" : "bring this change back"} on its own.`;
+        return { ok: false, message: `Nothing was changed. ${why}` };
+      }
+      let caseId = "";
+      for (const [id, fixes] of this.store.memory().fixes) if (fixes.some((entry) => entry.commit === fix.commit)) caseId = id;
+      this.store.append({
+        type: leave ? "fix_left_out" : "fix_put_back", ...(caseId ? { caseId } : {}),
+        text: leave
+          ? `The ${what} for "${fix.title}" (commit ${short}) was left out of the push by you: commit ${done.commit.slice(0, 8)} undoes it.`
+          : `The ${what} for "${fix.title}" (commit ${short}) was put back by you: commit ${done.commit.slice(0, 8)} brings it back.`,
+        data: { commit: fix.commit, by: done.commit, undone: leave ? fix.commit : fix.undoneBy, mode: fix.mode, title: fix.title, files: fix.files },
+      });
+      if (this.#reading) await this.#reading;
+      await this.refresh(false);
+      this.notify("ok", leave
+        ? `The ${what} for "${fix.title}" is left out. Run a full check before the final Approve: its test will not pass again, and waits for your Decline or Ignore.`
+        : `The ${what} for "${fix.title}" is back in. Run a full check before the final Approve.`);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.#choosing = false;
+      this.setBusy("");
+    }
+  }
+
   /** Asks the server copy again and shows exactly what the final Approve would push. Pushes nothing. */
   async previewPush(): Promise<PushPreview> {
-    const empty: PushPreview = { ok: false, problem: "", from: "", to: "", head: "", commits: [], stat: "", declined: [], consequences: [] };
+    const empty: PushPreview = { ok: false, problem: "", from: "", to: "", head: "", commits: [], stat: "", declined: [], fixes: [], consequences: [] };
     if (this.checkActive || this.fixActive) return { ...empty, problem: "A check or a fix is under way." };
     await this.refresh(true);
     const gate = this.gateView();
@@ -544,6 +634,7 @@ export class ConsoleController {
         commits: await git.commitsBetween(this.mainRef, "HEAD"),
         stat: await git.diffStat(this.mainRef, "HEAD"),
         declined: gate.declined,
+        fixes: this.#fixes,
         consequences: await this.#consequences(files, from),
       };
     } catch (error) {
@@ -575,7 +666,7 @@ export class ConsoleController {
       const data = {
         ok: pushed.ok, head, from, branch: this.settings.mainBranch, remote: this.settings.remote, devBranch: this.project.branch,
         commits: commits.map((commit) => ({ sha: commit.sha, subject: commit.subject })), checkId: this.store.memory().lastFinished?.id ?? "",
-        declined: gate.declined.map((item) => item.title), ignored: gate.ignored.map((item) => item.title), passed: gate.passed, answer: pushed.message,
+        leftOut: this.#fixes.filter((fix) => fix.state === "out").map((fix) => fix.title), declined: gate.declined.map((item) => item.title), ignored: gate.ignored.map((item) => item.title), passed: gate.passed, answer: pushed.message,
       };
       if (!pushed.ok) {
         this.store.append({ type: "push", text: `The push to ${this.settings.mainBranch} did not work: ${pushed.message.split(/\r?\n/).pop() ?? "no answer"}`, data });
@@ -669,6 +760,7 @@ export class ConsoleController {
       project = emptyProject(settings, error instanceof Error ? error.message : String(error));
     }
     this.project = project;
+    this.#fixes = project.ahead === null ? [] : await this.#readFixes().catch(() => []);
     await this.refreshTests().catch(() => "");
     this.readCases();
   }
@@ -744,7 +836,7 @@ export class ConsoleController {
 
   /** True while something runs that the settings must not change under. */
   isWorking(): boolean {
-    return this.checkActive || this.#stoppingDatabase || this.fixActive || this.#pushing;
+    return this.checkActive || this.#stoppingDatabase || this.fixActive || this.#pushing || this.#choosing;
   }
 
   // --- the record and its daily copy ---------------------------------------------

@@ -22,6 +22,8 @@ export const TYPE_WORDS: Record<string, string> = {
   fix_round: "Fix try",
   fix_accepted: "Fix or repair accepted",
   fix_discarded: "Fix or repair discarded",
+  fix_left_out: "Fix left out of the push",
+  fix_put_back: "Fix put back",
   push: "Push",
   backup: "Backup",
   settings: "Settings",

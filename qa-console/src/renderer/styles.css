@@ -355,3 +355,10 @@ pre.reason, .item pre { font: inherit; margin: 0; white-space: pre-wrap; word-br
 .question .field input { max-width: 320px; }
 
 .where-buttons { margin: 0 0 4px; max-width: 110ch; }
+
+.fix-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.fix-choice { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+.fix-choice > .block { min-width: 0; gap: 7px; }
+.fix-choice > .btn { flex: 0 0 auto; }
+.fix-choice.out strong { color: var(--muted); text-decoration: line-through; }
+.fix-choice p { margin: 0; }

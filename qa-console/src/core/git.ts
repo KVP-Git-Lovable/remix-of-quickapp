@@ -151,6 +151,29 @@ export class Git {
     return this.head();
   }
 
+  /**
+   * Undoes one commit with a new commit; nothing is rewritten. When git cannot undo it on its own
+   * (later changes build on the same lines), or there is nothing left to undo, the folder is put
+   * back as it was and the reason is returned.
+   */
+  async undo(sha: string, message: string): Promise<{ ok: true; commit: string } | { ok: false; reason: "staged" | "conflict" | "nothing" }> {
+    if ((await this.#git(["diff", "--cached", "--quiet"], true)).code !== 0) return { ok: false, reason: "staged" };
+    if ((await this.#git(["revert", "--no-commit", sha], true)).code !== 0) {
+      await this.#git(["revert", "--abort"], true);
+      return { ok: false, reason: "conflict" };
+    }
+    if ((await this.#git(["diff", "--cached", "--quiet"], true)).code === 0) {
+      await this.#git(["revert", "--abort"], true);
+      return { ok: false, reason: "nothing" };
+    }
+    const result = await this.#run({ program: "git", args: ["commit", "--quiet", "-F", "-"], cwd: this.#cwd, stdin: message, timeoutMs: 120_000 });
+    if (result.code !== 0) {
+      await this.#git(["revert", "--abort"], true);
+      throw new GitError(`The commit did not work: ${result.out.trim().split(/\r?\n/).slice(-3).join(" ")}`);
+    }
+    return { ok: true, commit: await this.head() };
+  }
+
   /** Puts the given files back as they are in the last commit, and removes the ones that were new. */
   async discard(changes: Change[]): Promise<void> {
     const known = changes.filter((change) => change.kind !== "?").map((change) => change.path);

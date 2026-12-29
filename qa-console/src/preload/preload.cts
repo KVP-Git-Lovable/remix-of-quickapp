@@ -27,6 +27,7 @@ const CHANNELS = {
   openEvidence: "qac:open-evidence",
   previewPush: "qac:preview-push",
   confirmPush: "qac:confirm-push",
+  chooseFix: "qac:choose-fix",
 } as const;
 
 const EVENTS = {
@@ -58,6 +59,7 @@ const api: Api = {
   openEvidence: (request) => ipcRenderer.invoke(CHANNELS.openEvidence, request),
   previewPush: () => ipcRenderer.invoke(CHANNELS.previewPush),
   confirmPush: (request) => ipcRenderer.invoke(CHANNELS.confirmPush, request),
+  chooseFix: (request) => ipcRenderer.invoke(CHANNELS.chooseFix, request),
 };
 
 contextBridge.exposeInMainWorld("qac", api);

@@ -18,7 +18,7 @@ export type RecordType =
   | "plan_made" | "plan_approved" | "test_generated" | "test_rejected" | "test_accepted"
   | "check_stopped" | "check_finished"
   | "decision"
-  | "fix_started" | "fix_round" | "fix_accepted" | "fix_discarded"
+  | "fix_started" | "fix_round" | "fix_accepted" | "fix_discarded" | "fix_left_out" | "fix_put_back"
   | "push"
   | "backup" | "settings" | "note"
   // Written by the console's first version (TestSprite); still readable, no longer written.
@@ -27,7 +27,7 @@ export type RecordType =
 export const RECORD_TYPES: readonly RecordType[] = [
   "check_started", "free_check", "stack", "case_result", "pages_affected",
   "plan_made", "plan_approved", "test_generated", "test_rejected", "test_accepted",
-  "check_stopped", "check_finished", "decision", "fix_started", "fix_round", "fix_accepted", "fix_discarded",
+  "check_stopped", "check_finished", "decision", "fix_started", "fix_round", "fix_accepted", "fix_discarded", "fix_left_out", "fix_put_back",
   "push", "backup", "settings", "note", "readonly_build", "cases_generated",
 ];
 
@@ -82,6 +82,8 @@ export interface RememberedFix {
   rounds: number;
   /** "fix": the app was changed. "repair": the test was changed. */
   mode: "fix" | "repair";
+  /** The test it was made for, in words. */
+  title: string;
 }
 
 /** What the console knows from its record. */
@@ -91,6 +93,8 @@ export interface Memory {
   declined: Map<string, { at: string; note: string; checkId: string }>;
   results: Map<string, RememberedResult>;
   fixes: Map<string, RememberedFix[]>;
+  /** Accepted fixes the user left out of the push afterwards, by the fix's commit: the commit that undoes it. */
+  leftOut: Map<string, { at: string; by: string }>;
   discarded: Map<string, { at: string; reason: string; rounds: number }[]>;
   /** Tests generated in this console and accepted: the feature description and the area they were written for. */
   generated: Map<string, { at: string; description: string; area: string }>;
@@ -140,7 +144,7 @@ function evidenceOf(value: unknown): RememberedEvidence | null {
 /** Replays the record into what the console remembers. */
 export function remember(records: readonly QaRecord[]): Memory {
   const memory: Memory = {
-    ignored: new Map(), declined: new Map(), results: new Map(), fixes: new Map(), discarded: new Map(),
+    ignored: new Map(), declined: new Map(), results: new Map(), fixes: new Map(), leftOut: new Map(), discarded: new Map(),
     generated: new Map(), lastCheck: null, lastFinished: null, lastFixAt: null, openFix: null, lastPush: null, lastBackupAt: null,
   };
   // What each case's result was before a fix ran it again, so a discarded fix leaves no result behind.
@@ -211,12 +215,18 @@ export function remember(records: readonly QaRecord[]): Memory {
         const fix: RememberedFix = {
           at: record.at, commit: str(data.commit), summary: str(data.summary),
           files: Array.isArray(data.files) ? data.files.filter((file): file is string => typeof file === "string") : [],
-          rounds: typeof data.rounds === "number" ? data.rounds : 1, mode: modeOf(data.mode),
+          rounds: typeof data.rounds === "number" ? data.rounds : 1, mode: modeOf(data.mode), title: str(data.title),
         };
         memory.fixes.set(caseId, [...(memory.fixes.get(caseId) ?? []), fix]);
         memory.lastFixAt = record.at;
         break;
       }
+      case "fix_left_out":
+        if (str(data.commit)) memory.leftOut.set(str(data.commit), { at: record.at, by: str(data.by) });
+        break;
+      case "fix_put_back":
+        memory.leftOut.delete(str(data.commit));
+        break;
       case "fix_discarded": {
         if (memory.openFix?.fixId === str(data.fixId)) memory.openFix = null;
         // The results the discarded fix produced are for code that no longer exists.
