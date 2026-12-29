@@ -2,7 +2,7 @@ import { useState, useRef, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Camera, X, Loader2, Upload, ShoppingCart } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
+import { customerPortalSupabase as supabase } from '@/integrations/supabase/portal-client';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { compressImageFile } from '@/utils/imageCompression';

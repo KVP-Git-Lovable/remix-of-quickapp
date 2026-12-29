@@ -1,17 +1,17 @@
 // Retailer portal: whether Pay Now is offered, and the retailer's own online
 // payments (Zoho Payments SANDBOX). Reads only. Pay Now is offered to every
 // retailer once the Sandbox is set up; the payments returned are only those
-// of the retailer whose id and phone number were confirmed. Payments started
+// of the retailer whose pass came with the request. Payments started
 // from My Orders are listed apart, by order, and are not in the cart's list.
 import { z } from "npm:zod@3.23.8";
 import { orderOutstanding, paymentBalance, refundBalance, sameCartLines, shownStatus, type AttemptStatus, type CartLineForBalance, type OrderForPayment } from "../_shared/zoho-payments/rules.ts";
 import {
-  attachRefunds, corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
+  PortalPass, attachRefunds, corsHeaders, findRetailer, json, readBody, readZohoConfig, refuse, serviceClient,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
   retailer_id: z.string().uuid(),
-  phone: z.string().trim().min(10).max(20),
+  pass: PortalPass,
 });
 
 Deno.serve(async (req) => {
@@ -23,7 +23,7 @@ Deno.serve(async (req) => {
 
   try {
     const admin = serviceClient();
-    const retailer = await findRetailer(admin, parsed.data.retailer_id, parsed.data.phone);
+    const retailer = await findRetailer(admin, parsed.data.retailer_id, parsed.data.pass, { onlyLook: true });
     if (!retailer) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
 
     const enabled = !!readZohoConfig();

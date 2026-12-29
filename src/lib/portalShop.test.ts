@@ -1,56 +1,86 @@
-// The headers sit on a part of the Supabase client that is not public, so this
+// The header sits on a part of the Supabase client that is not public, so this
 // looks at the requests that really go out: an update of the library that moves
-// them must fail here.
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+// it must fail here.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sent = vi.hoisted(() => {
-  const calls: { url: string; headers: Headers }[] = [];
-  // Before the clients are made: they keep the fetch they find.
+const net = vi.hoisted(() => {
+  const state = { calls: [] as { url: string; headers: Headers }[], answer: '[]' };
+  // Before the client is made: it keeps the fetch it finds.
   globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(url), headers: new Headers(init?.headers) });
-    return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    state.calls.push({ url: String(url), headers: new Headers(init?.headers) });
+    return new Response(state.answer, { status: 200, headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;
-  return calls;
-});
-vi.mock('@/integrations/supabase/client', async () => {
-  const { createClient } = await import('@supabase/supabase-js');
-  return { supabase: createClient('https://backend.invalid', 'key', { auth: { persistSession: false } }) };
+  return state;
 });
 vi.mock('@/integrations/supabase/portal-client', async () => {
   const { createClient } = await import('@supabase/supabase-js');
   return { customerPortalSupabase: createClient('https://backend.invalid', 'key', { auth: { persistSession: false } }) };
 });
-import { supabase } from '@/integrations/supabase/client';
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
-import { setPortalShop } from './portalShop';
+import { endPortalSession, isViewOnly, openPortalAsStaff, portalPass, restorePortalSession, savePortalSession } from './portalShop';
 
-const ask = async () => {
-  sent.length = 0;
-  for (const client of [supabase, customerPortalSupabase]) {
-    await client.from('products').select('id');
-    await client.from('customer_portal_cart').insert({ quantity: 1 });
-    await client.rpc('banner_feed');
-  }
-  return sent.map(({ headers }) => [headers.get('x-portal-shop'), headers.get('x-portal-phone')]);
+const shop = { id: 'shop-1', name: 'Shop', phone: '9000000001' };
+const KEY = 'customer_portal_user';
+const sentPasses = async () => {
+  net.calls.length = 0;
+  await customerPortalSupabase.from('products').select('id');
+  await customerPortalSupabase.from('customer_portal_cart').insert({ quantity: 1 });
+  await customerPortalSupabase.rpc('banner_feed');
+  return net.calls.map(({ headers }) => headers.get('x-portal-pass'));
 };
 
-beforeEach(() => setPortalShop(null));
-afterEach(() => setPortalShop(null));
-
-it('sends the shop and its phone number with every table and function request of both clients', async () => {
-  setPortalShop({ id: 'shop-1', phone: '+91 90000-00001' });
-  expect(await ask()).toEqual(Array(6).fill(['shop-1', '9000000001']));
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  restorePortalSession();
+  net.answer = '[]';
 });
 
-it('sends the new shop after switching, and nothing after logging out', async () => {
-  setPortalShop({ id: 'shop-1', phone: '9000000001' });
-  setPortalShop({ id: 'shop-2', phone: '9000000002' });
-  expect(await ask()).toEqual(Array(6).fill(['shop-2', '9000000002']));
-  setPortalShop(null);
-  expect(await ask()).toEqual(Array(6).fill([null, null]));
-});
+describe('the login of the customer portal', () => {
+  it('sends the pass with every table and function request', async () => {
+    savePortalSession('pass-1', shop);
+    expect(await sentPasses()).toEqual(['pass-1', 'pass-1', 'pass-1']);
+  });
 
-it('sends nothing for a saved shop without a phone number', async () => {
-  setPortalShop({ id: 'shop-1', phone: '' });
-  expect(await ask()).toEqual(Array(6).fill([null, null]));
+  it('is still there after the page is loaded again', async () => {
+    localStorage.setItem(KEY, JSON.stringify({ pass: 'pass-1', shop }));
+    expect(restorePortalSession()).toEqual(shop);
+    expect(await sentPasses()).toEqual(['pass-1', 'pass-1', 'pass-1']);
+  });
+
+  it('drops a login from before the codes, and anything that cannot be read', () => {
+    for (const old of [JSON.stringify(shop), '{']) {
+      localStorage.setItem(KEY, old);
+      expect(restorePortalSession()).toBeNull();
+      expect(localStorage.getItem(KEY)).toBeNull();
+    }
+  });
+
+  it('ends the pass on the server when logging out, and forgets it', async () => {
+    savePortalSession('pass-1', shop);
+    net.calls.length = 0;
+    endPortalSession();
+    await vi.waitFor(() => expect(net.calls).toHaveLength(1));
+    expect(net.calls[0].url).toContain('/rpc/portal_log_out');
+    expect(net.calls[0].headers.get('x-portal-pass')).toBe('pass-1');
+    expect([portalPass(), localStorage.getItem(KEY)]).toEqual(['', null]);
+    expect(await sentPasses()).toEqual([null, null, null]);
+  });
+
+  it('keeps a look by staff in their tab and leaves the login on the device alone', async () => {
+    savePortalSession('pass-1', shop);
+    net.answer = JSON.stringify({ ...shop, id: 'shop-2', view_only: true });
+    expect((await openPortalAsStaff('staff-pass'))?.id).toBe('shop-2');
+    expect([isViewOnly(), restorePortalSession()?.id]).toEqual([true, 'shop-2']);
+    sessionStorage.clear();   // the tab is closed
+    expect([restorePortalSession()?.id, isViewOnly()]).toEqual(['shop-1', false]);
+  });
+
+  it('refuses a staff link that no longer works, or that is not one', async () => {
+    for (const answer of ['null', JSON.stringify(shop)]) {
+      net.answer = answer;
+      expect(await openPortalAsStaff('staff-pass')).toBeNull();
+      expect(portalPass()).toBe('');
+    }
+  });
 });

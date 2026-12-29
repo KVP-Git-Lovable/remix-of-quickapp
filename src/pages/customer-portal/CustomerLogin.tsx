@@ -1,181 +1,127 @@
-import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Loader2, Store, ChevronRight } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { ChevronRight, Loader2, Store } from 'lucide-react';
 import { toast } from 'sonner';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { InputOTP, InputOTPGroup, InputOTPSlot } from '@/components/ui/input-otp';
 import { useCustomerPortalAuth } from '@/hooks/useCustomerPortalAuth';
-import { setPortalShop } from '@/lib/portalShop';
+import {
+  checkCode, chooseShop, loginProblem, mobileDigits, sendCode, type LoginAnswer, type ShopChoice,
+} from '@/lib/portalLogin';
+import { openPortalAsStaff } from '@/lib/portalShop';
 
-interface RetailerChoice {
-  id: string;
-  name: string;
-  phone: string | null;
-  address: string | null;
-  beat_id: string | null;
-  territory_id: string | null;
-  distributor_id: string | null;
-  owner_id: string | null;
-  parent_name?: string | null;
-}
+type Step = { name: 'phone' } | { name: 'code' } | { name: 'choose'; ticket: string; shops: ShopChoice[] };
+
+const HEADLINE: Record<Step['name'], string> = {
+  phone: 'Enter your registered mobile number to log in',
+  code: 'Enter the 6-digit code',
+  choose: 'Select your store to continue',
+};
+const RESEND_AFTER = 60;
+/** Set by "Open Portal" in the staff app. The part after # is never sent to a server. */
+const staffPass = () => window.location.hash.match(/^#staff=([0-9a-f]{64})$/)?.[1] ?? null;
 
 const CustomerLogin = () => {
-  const [phone, setPhone] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [choices, setChoices] = useState<RetailerChoice[]>([]);
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const autoTriedRef = useRef(false);
+  const navigate = useNavigate();
+  const { login, retailer, loading: restoring } = useCustomerPortalAuth();
+  const [step, setStep] = useState<Step>({ name: 'phone' });
+  const [phone, setPhone] = useState(() => mobileDigits(searchParams.get('phone') ?? '') ?? '');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [resendIn, setResendIn] = useState(0);
+  const [asStaff, setAsStaff] = useState(staffPass);
 
-  // Safety net: clear stale SW caches on first portal load
+  // Safety net: clear stale caches and service workers on the first portal load.
   useEffect(() => {
-    // Clear ALL caches to ensure fresh routing
-    if ('caches' in window) {
-      caches.keys().then(names => {
-        names.forEach(n => caches.delete(n));
-      });
-    }
-    // Unregister stale service workers
+    if ('caches' in window) caches.keys().then((names) => names.forEach((n) => caches.delete(n)));
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistrations().then(regs => {
-        regs.forEach(r => r.unregister());
-      });
+      navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister()));
     }
   }, []);
-  const { login, retailer } = useCustomerPortalAuth();
 
-  // If already logged in, redirect
-  if (retailer) {
-    navigate('/customer-portal/home', { replace: true });
-    return null;
-  }
-
-  // Auto-login when launched from "Open Portal" with phone/retailerId in URL
   useEffect(() => {
-    if (autoTriedRef.current) return;
-    const auto = searchParams.get('auto');
-    const qPhone = searchParams.get('phone');
-    const qRetailerId = searchParams.get('retailerId');
-    if (auto !== '1' || !qPhone) return;
-    autoTriedRef.current = true;
-
-    const digitsOnly = qPhone.replace(/\D/g, '');
-    const cleanPhone = digitsOnly.startsWith('91') && digitsOnly.length === 12
-      ? digitsOnly.slice(2)
-      : digitsOnly;
-    setPhone(cleanPhone);
-    const phoneVariants = [cleanPhone, `+91${cleanPhone}`, `91${cleanPhone}`];
-
-    (async () => {
-      setLoading(true);
-      try {
-        const { data, error } = await (supabase as any)
-          .rpc('portal_login_by_phone', { p_phone: cleanPhone });
-        if (error) throw error;
-        const rows = (data as any[]) || [];
-        const match = qRetailerId
-          ? rows.find((r: any) => r.id === qRetailerId) || rows[0]
-          : rows[0];
-        if (match) {
-          await finalizeLogin(match as RetailerChoice, cleanPhone);
-        } else {
-          toast.error('Portal access not found for this retailer.');
-        }
-      } catch (err: any) {
-        console.error('Auto-login error:', err);
-        toast.error('Unable to open portal. Please login manually.');
-      } finally {
-        setLoading(false);
+    if (!asStaff) return;
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+    openPortalAsStaff(asStaff).then((shop) => {
+      if (shop) navigate('/customer-portal/home', { replace: true });
+      else {
+        setAsStaff(null);
+        setProblem('This link no longer works. Open the portal again from the shop in the app.');
       }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const finalizeLogin = async (r: RetailerChoice, cleanPhone: string) => {
-    // The distributor is looked up by name, so only within the shop's organization.
-    setPortalShop({ id: r.id, phone: r.phone || cleanPhone });
-    let distributorId = r.distributor_id || undefined;
-    if (!distributorId && r.parent_name) {
-      const { data: dist } = await supabase
-        .from('distributors')
-        .select('id')
-        .ilike('name', r.parent_name)
-        .maybeSingle();
-      if (dist) distributorId = dist.id;
-    }
-
-    login({
-      id: r.id,
-      name: r.name,
-      phone: r.phone || cleanPhone,
-      address: r.address || undefined,
-      beat_id: r.beat_id || undefined,
-      territory_id: r.territory_id || undefined,
-      distributor_id: distributorId,
-      owner_id: r.owner_id || undefined,
     });
+  }, [asStaff, navigate]);
 
-    toast.success(`Welcome, ${r.name}!`);
-    navigate('/customer-portal/home', { replace: true });
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = setTimeout(() => setResendIn((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendIn]);
+
+  if (restoring || asStaff) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+      </div>
+    );
+  }
+  if (retailer) return <Navigate to="/customer-portal/home" replace />;
+
+  const run = async (question: Promise<LoginAnswer>, then: (answer: LoginAnswer) => void) => {
+    setBusy(true);
+    setProblem('');
+    const answer = await question;
+    setBusy(false);
+    setProblem(loginProblem(answer) ?? '');
+    then(answer);
   };
 
-  const handleLogin = async () => {
-    const digitsOnly = phone.replace(/\D/g, '');
-    const cleanPhone = digitsOnly.startsWith('91') && digitsOnly.length === 12
-      ? digitsOnly.slice(2)
-      : digitsOnly;
-
-    const phoneVariants = [cleanPhone, `+91${cleanPhone}`, `91${cleanPhone}`];
-
-    if (cleanPhone.length !== 10) {
-      toast.error('Please enter a valid 10-digit phone number');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const { data, error } = await (supabase as any)
-        .rpc('portal_login_by_phone', { p_phone: cleanPhone });
-
-      if (error) throw error;
-
-      const rows = (data as any[]) || [];
-      if (rows.length === 0) {
-        toast.error('Phone number not found. Please use your registered number.');
-        return;
-      }
-
-      if (rows.length === 1) {
-        await finalizeLogin(rows[0] as RetailerChoice, cleanPhone);
-        return;
-      }
-
-      // Multiple retailers share this phone — prompt user to pick
-      setChoices(rows as RetailerChoice[]);
-    } catch (err: any) {
-      console.error('Login error:', err);
-      toast.error('Something went wrong. Please try again.');
-    } finally {
-      setLoading(false);
+  const enter = (answer: LoginAnswer) => {
+    if (answer.status === 'ok' && answer.pass && answer.shop) {
+      login(answer.pass, answer.shop);
+      toast.success(`Welcome, ${answer.shop.name}!`);
+    } else if (answer.status === 'choose') {
+      setStep({ name: 'choose', ticket: answer.ticket, shops: answer.shops });
     }
   };
 
-  const handlePickRetailer = async (r: RetailerChoice) => {
-    setLoading(true);
-    try {
-      const digitsOnly = phone.replace(/\D/g, '');
-      const cleanPhone = digitsOnly.startsWith('91') && digitsOnly.length === 12
-        ? digitsOnly.slice(2)
-        : digitsOnly;
-      await finalizeLogin(r, cleanPhone);
-    } catch (err: any) {
-      console.error('Selection error:', err);
-      toast.error('Something went wrong. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+  const askForCode = (number: string) => run(sendCode(number), (answer) => {
+    // "wait" means that a code was sent a moment ago: it can still be typed.
+    if (answer.status !== 'ok' && answer.status !== 'wait') return;
+    setProblem('');
+    setCode('');
+    setStep({ name: 'code' });
+    setResendIn(answer.status === 'wait' ? answer.seconds : RESEND_AFTER);
+  });
+
+  const submitPhone = (event: FormEvent) => {
+    event.preventDefault();
+    const digits = mobileDigits(phone);
+    if (!digits) return setProblem('Please enter a valid 10-digit mobile number.');
+    setPhone(digits);
+    void askForCode(digits);
+  };
+
+  const submitCode = (value: string) => {
+    if (value.length !== 6 || busy) return;
+    void run(checkCode(phone, value), (answer) => {
+      if (loginProblem(answer)) setCode('');
+      enter(answer);
+    });
+  };
+
+  const pick = (ticket: string, shop: string) => run(chooseShop(ticket, shop), (answer) => {
+    if (loginProblem(answer)) startOver(loginProblem(answer)!);
+    enter(answer);
+  });
+
+  const startOver = (why = '') => {
+    setStep({ name: 'phone' });
+    setCode('');
+    setProblem(why);
   };
 
   return (
@@ -185,63 +131,78 @@ const CustomerLogin = () => {
           <div className="mx-auto w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center">
             <Store className="h-8 w-8 text-primary" />
           </div>
-          <CardTitle className="text-xl font-bold text-foreground">
-            Retailer Portal
-          </CardTitle>
-          <p className="text-sm text-muted-foreground">
-            {choices.length > 0
-              ? 'Select your store to continue'
-              : 'Enter your registered phone number to login'}
-          </p>
+          <CardTitle className="text-xl font-bold text-foreground">Retailer Portal</CardTitle>
+          <p className="text-sm text-muted-foreground">{HEADLINE[step.name]}</p>
         </CardHeader>
         <CardContent className="space-y-4 pt-2">
-          {choices.length === 0 ? (
-            <>
+          {problem && (
+            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{problem}</p>
+          )}
+
+          {step.name === 'phone' && (
+            <form onSubmit={submitPhone} className="space-y-4">
               <Input
                 type="tel"
-                placeholder="Enter registered phone number"
+                autoComplete="tel"
+                aria-label="Mobile number"
+                placeholder="Enter registered mobile number"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                onChange={(e) => setPhone(e.target.value.replace(/[^\d+ -]/g, '').slice(0, 16))}
                 className="h-14 text-lg tracking-wide"
-                maxLength={12}
-                onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
+                autoFocus
               />
-              <Button
-                onClick={handleLogin}
-                disabled={loading || phone.length < 10}
-                className="w-full h-14 text-lg font-semibold"
-                size="lg"
-              >
-                {loading ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
-                {loading ? 'Checking...' : 'Login'}
+              <Button type="submit" size="lg" className="w-full h-14 text-lg font-semibold" disabled={busy || phone.replace(/\D/g, '').length < 10}>
+                {busy && <Loader2 className="h-5 w-5 animate-spin mr-2" />}
+                {busy ? 'Please wait...' : 'Send code'}
               </Button>
+            </form>
+          )}
+
+          {step.name === 'code' && (
+            <>
+              <p className="text-center text-sm text-muted-foreground">
+                If <span className="font-medium text-foreground">+91 {phone.slice(0, 5)} {phone.slice(5)}</span> is registered
+                with us, a code is on its way by SMS. It works for 5 minutes.
+              </p>
+              <div className="flex justify-center">
+                <InputOTP maxLength={6} value={code} onChange={setCode} onComplete={submitCode} disabled={busy}
+                  autoFocus autoComplete="one-time-code" inputMode="numeric" aria-label="6-digit code">
+                  <InputOTPGroup>
+                    {[0, 1, 2, 3, 4, 5].map((i) => <InputOTPSlot key={i} index={i} className="h-12 w-11 text-lg" />)}
+                  </InputOTPGroup>
+                </InputOTP>
+              </div>
+              <Button size="lg" className="w-full h-14 text-lg font-semibold" disabled={busy || code.length !== 6} onClick={() => submitCode(code)}>
+                {busy && <Loader2 className="h-5 w-5 animate-spin mr-2" />}
+                {busy ? 'Checking...' : 'Log in'}
+              </Button>
+              <div className="flex items-center justify-between text-sm">
+                <Button variant="link" className="h-auto p-0" disabled={busy} onClick={() => startOver()}>Change number</Button>
+                {resendIn > 0
+                  ? <span className="text-muted-foreground">New code in {resendIn} s</span>
+                  : <Button variant="link" className="h-auto p-0" disabled={busy} onClick={() => askForCode(phone)}>Send a new code</Button>}
+              </div>
             </>
-          ) : (
+          )}
+
+          {step.name === 'choose' && (
             <div className="space-y-2">
-              {choices.map((r) => (
+              {step.shops.map((shop) => (
                 <button
-                  key={r.id}
-                  onClick={() => handlePickRetailer(r)}
-                  disabled={loading}
+                  key={shop.id}
+                  onClick={() => pick(step.ticket, shop.id)}
+                  disabled={busy}
                   className="w-full flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-left hover:bg-accent/40 transition-colors disabled:opacity-50"
                 >
                   <div className="min-w-0">
-                    <p className="font-semibold text-foreground truncate">{r.name}</p>
-                    {r.address && (
-                      <p className="text-xs text-muted-foreground truncate">{r.address}</p>
-                    )}
+                    <p className="font-semibold text-foreground truncate">{shop.name}</p>
+                    {shop.organization && <p className="text-xs text-foreground/80 truncate">{shop.organization}</p>}
+                    {shop.address && <p className="text-xs text-muted-foreground truncate">{shop.address}</p>}
                   </div>
                   <ChevronRight className="h-5 w-5 text-muted-foreground shrink-0" />
                 </button>
               ))}
-              <Button
-                variant="ghost"
-                onClick={() => setChoices([])}
-                disabled={loading}
-                className="w-full"
-              >
-                Use a different number
-              </Button>
+              <Button variant="ghost" onClick={() => startOver()} disabled={busy} className="w-full">Use a different number</Button>
             </div>
           )}
         </CardContent>

@@ -137,9 +137,9 @@ verify_jwt = true
 [functions.fleet-telematics-webhook]
 verify_jwt = false
 
-# Zoho Payments SANDBOX for the retailer portal. Retailers sign in by phone and
-# hold no Supabase session, and Zoho cannot present one: the functions check
-# the retailer (id with its stored phone, test list) or Zoho's signature in code.
+# Zoho Payments SANDBOX for the retailer portal. Retailers sign in with an SMS
+# code and hold no Supabase session, and Zoho cannot present one: the functions check
+# the retailer (its portal pass) or Zoho's signature in code.
 [functions.zoho-payment-create-session]
 verify_jwt = false
 
@@ -158,4 +158,9 @@ verify_jwt = false
 # Refunds of test payments: called by a signed-in system administrator, whose
 # token and administrator status are checked in the function itself.
 [functions.zoho-payment-refund]
+verify_jwt = false
+
+# Customer portal login with a code: called before anybody is logged in. The
+# limits and the check of the code are in the database (schema shop_portal).
+[functions.portal-login]
 verify_jwt = false

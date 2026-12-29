@@ -5,12 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
-import { Globe, ShoppingCart, Clock, KeyRound, Power, ExternalLink, Loader2, Copy } from "lucide-react";
+import { Globe, ShoppingCart, Clock, Power, ExternalLink, Loader2 } from "lucide-react";
 import { format } from "date-fns";
 
 interface PortalData {
   portalEnabled: boolean;
-  portalPin: string | null;
   totalPortalOrders: number;
   lastPortalOrder: { id: string; created_at: string; total_amount: number } | null;
   lastLogin: string | null;
@@ -20,7 +19,6 @@ interface Props {
   retailerId: string;
   retailerPhone: string | null;
   portalEnabled?: boolean | null;
-  portalPin?: string | null;
   onPortalUpdate?: () => void;
 }
 
@@ -28,19 +26,17 @@ export function RetailerCustomerPortalSection({
   retailerId,
   retailerPhone,
   portalEnabled = false,
-  portalPin = null,
   onPortalUpdate,
 }: Props) {
   const [portalData, setPortalData] = useState<PortalData>({
     portalEnabled: !!portalEnabled,
-    portalPin: portalPin ?? null,
     totalPortalOrders: 0,
     lastPortalOrder: null,
     lastLogin: null,
   });
   const [loading, setLoading] = useState(true);
   const [initiating, setInitiating] = useState(false);
-  const [resetting, setResetting] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   useEffect(() => {
     loadPortalData();
@@ -52,12 +48,11 @@ export function RetailerCustomerPortalSection({
     try {
       const { data: retailerData } = await supabase
         .from("retailers")
-        .select("portal_enabled, portal_pin")
+        .select("portal_enabled")
         .eq("id", retailerId)
         .maybeSingle();
 
       const currentEnabled = (retailerData as any)?.portal_enabled ?? portalEnabled ?? false;
-      const currentPin = (retailerData as any)?.portal_pin ?? portalPin ?? null;
 
       const { count } = await supabase
         .from("orders")
@@ -76,7 +71,6 @@ export function RetailerCustomerPortalSection({
 
       setPortalData({
         portalEnabled: !!currentEnabled,
-        portalPin: currentPin,
         totalPortalOrders: count || 0,
         lastPortalOrder: lastOrder
           ? {
@@ -94,8 +88,6 @@ export function RetailerCustomerPortalSection({
     }
   };
 
-  const generatePin = () => Math.floor(1000 + Math.random() * 9000).toString();
-
   const handleInitiatePortal = async () => {
     if (!retailerPhone) {
       toast({
@@ -107,38 +99,18 @@ export function RetailerCustomerPortalSection({
     }
     setInitiating(true);
     try {
-      const pin = generatePin();
       const { error } = await supabase
         .from("retailers")
-        .update({ portal_enabled: true, portal_pin: pin } as any)
+        .update({ portal_enabled: true } as any)
         .eq("id", retailerId);
       if (error) throw error;
-      setPortalData((prev) => ({ ...prev, portalEnabled: true, portalPin: pin }));
-      toast({ title: "Portal Activated", description: `Customer portal enabled. PIN: ${pin}` });
+      setPortalData((prev) => ({ ...prev, portalEnabled: true }));
+      toast({ title: "Portal Activated", description: `The shop logs in with a code sent to ${retailerPhone}.` });
       onPortalUpdate?.();
     } catch (error: any) {
       toast({ title: "Error", description: error.message || "Failed to activate portal", variant: "destructive" });
     } finally {
       setInitiating(false);
-    }
-  };
-
-  const handleResetPin = async () => {
-    setResetting(true);
-    try {
-      const newPin = generatePin();
-      const { error } = await supabase
-        .from("retailers")
-        .update({ portal_pin: newPin } as any)
-        .eq("id", retailerId);
-      if (error) throw error;
-      setPortalData((prev) => ({ ...prev, portalPin: newPin }));
-      toast({ title: "PIN Reset", description: `New PIN: ${newPin}` });
-      onPortalUpdate?.();
-    } catch (error: any) {
-      toast({ title: "Error", description: error.message || "Failed to reset PIN", variant: "destructive" });
-    } finally {
-      setResetting(false);
     }
   };
 
@@ -149,24 +121,28 @@ export function RetailerCustomerPortalSection({
         .update({ portal_enabled: false, portal_pin: null } as any)
         .eq("id", retailerId);
       if (error) throw error;
-      setPortalData((prev) => ({ ...prev, portalEnabled: false, portalPin: null }));
-      toast({ title: "Portal Deactivated", description: "Customer portal access has been disabled." });
+      setPortalData((prev) => ({ ...prev, portalEnabled: false }));
+      toast({ title: "Portal Deactivated", description: "Phones that were logged in are logged out." });
       onPortalUpdate?.();
     } catch (error: any) {
       toast({ title: "Error", description: error.message || "Failed to deactivate portal", variant: "destructive" });
     }
   };
 
-  const copyPin = () => {
-    if (portalData.portalPin) {
-      navigator.clipboard.writeText(portalData.portalPin);
-      toast({ title: "Copied", description: "PIN copied to clipboard" });
+  // Staff open it with their own login, to look only. The tab opens at the click, or the browser blocks it.
+  const handleOpenPortal = async () => {
+    const tab = window.open("", "_blank");
+    setOpening(true);
+    const { data: pass, error } = await supabase.rpc("portal_open_as_staff" as any, { p_shop: retailerId });
+    setOpening(false);
+    if (error || !tab) {
+      tab?.close();
+      toast({ title: "The portal could not be opened", description: error?.message ?? "Allow pop-ups for this page and try again.", variant: "destructive" });
+      return;
     }
+    tab.opener = null;
+    tab.location.href = `${window.location.origin}/customer-portal/login#staff=${pass}`;
   };
-
-  const portalUrl = retailerPhone
-    ? `${window.location.origin}/customer-portal/login?phone=${encodeURIComponent(retailerPhone)}${portalData.portalPin ? `&pin=${encodeURIComponent(portalData.portalPin)}` : ''}&retailerId=${encodeURIComponent(retailerId)}&auto=1`
-    : `${window.location.origin}/customer-portal/login`;
 
   return (
     <Card>
@@ -226,30 +202,10 @@ export function RetailerCustomerPortalSection({
                     <span className="text-xs text-muted-foreground block">Login Phone</span>
                     <span className="font-medium">{retailerPhone}</span>
                   </div>
-                  {portalData.portalPin && (
-                    <div>
-                      <span className="text-xs text-muted-foreground block">PIN</span>
-                      <div className="flex items-center gap-1">
-                        <span className="font-mono font-medium">{portalData.portalPin}</span>
-                        <button
-                          onClick={copyPin}
-                          className="text-muted-foreground hover:text-foreground transition-colors"
-                          aria-label="Copy PIN"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
-                <a
-                  href={portalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-primary hover:underline mt-1"
-                >
-                  Open Portal <ExternalLink className="h-3 w-3" />
-                </a>
+                <Button variant="link" size="sm" className="h-auto gap-1 p-0 text-xs" onClick={handleOpenPortal} disabled={opening}>
+                  Open Portal (view only) {opening ? <Loader2 className="h-3 w-3 animate-spin" /> : <ExternalLink className="h-3 w-3" />}
+                </Button>
               </div>
             )}
 
@@ -269,31 +225,15 @@ export function RetailerCustomerPortalSection({
                   Initiate Customer Portal
                 </Button>
               ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={handleResetPin}
-                    disabled={resetting}
-                    className="gap-1.5"
-                  >
-                    {resetting ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <KeyRound className="h-3.5 w-3.5" />
-                    )}
-                    Reset PIN
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={handleDeactivatePortal}
-                    className="gap-1.5 text-destructive hover:text-destructive"
-                  >
-                    <Power className="h-3.5 w-3.5" />
-                    Deactivate
-                  </Button>
-                </>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleDeactivatePortal}
+                  className="gap-1.5 text-destructive hover:text-destructive"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  Deactivate
+                </Button>
               )}
             </div>
 

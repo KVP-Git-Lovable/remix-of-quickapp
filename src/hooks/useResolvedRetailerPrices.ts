@@ -57,7 +57,7 @@ export const useResolvedRetailerPrices = (
 
   const query = useQuery({
     queryKey: ['resolved-retailer-prices', shop?.id, shop?.phone],
-    queryFn: () => fetchPortalPrices(shop!, sb),
+    queryFn: () => fetchPortalPrices(sb),
     enabled: !!shop?.id,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,

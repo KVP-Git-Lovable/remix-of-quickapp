@@ -9,13 +9,13 @@ import { z } from "npm:zod@3.23.8";
 import { sameMoney } from "../_shared/zoho-payments/cartPricing.ts";
 import { attemptHold, orderOutstanding, paymentBalance, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
-  attachRefunds, ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
+  PortalPass, attachRefunds, ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
   refuse, serviceClient, settleClosedAttempts, zohoCall, type AttemptRow,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
   retailer_id: z.string().uuid(),
-  phone: z.string().trim().min(10).max(20),
+  pass: PortalPass,
   order_id: z.string().uuid(),
   expected_amount: z.number().finite().positive().max(10_000_000),
   requested_amount: z.number().finite().positive().max(10_000_000).optional(),
@@ -35,14 +35,14 @@ Deno.serve(async (req) => {
 
   const parsed = Body.safeParse(await readBody(req));
   if (!parsed.success) return json({ ok: false, code: "invalid_request", errors: parsed.error.flatten().fieldErrors }, 400);
-  const { retailer_id, phone, order_id, expected_amount, requested_amount } = parsed.data;
+  const { retailer_id, pass, order_id, expected_amount, requested_amount } = parsed.data;
 
   try {
     const cfg = readZohoConfig();
     if (!cfg) return refuse(503, "not_configured", "Online payment is not set up yet.");
 
     const admin = serviceClient();
-    const retailer = await findRetailer(admin, retailer_id, phone);
+    const retailer = await findRetailer(admin, retailer_id, pass);
     if (!retailer) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
 
     // Only an order of this retailer; another retailer's order reads as not found.

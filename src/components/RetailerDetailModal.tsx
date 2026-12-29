@@ -1501,7 +1501,6 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                 retailerId={formData.id}
                 retailerPhone={formData.phone}
                 portalEnabled={(formData as any).portal_enabled}
-                portalPin={(formData as any).portal_pin}
               />
 
               {/* Distributor Mapping */}

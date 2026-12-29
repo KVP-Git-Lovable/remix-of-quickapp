@@ -10,13 +10,13 @@ import { onlyOrganization, organizationOfRow } from "../_shared/organization.ts"
 import { priceCart, roundMoney, sameMoney, type PricingPriceRow, type PricingScheme } from "../_shared/zoho-payments/cartPricing.ts";
 import { attemptHold, paymentBalance, resolvePaymentAmount } from "../_shared/zoho-payments/rules.ts";
 import {
-  attachRefunds, ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
+  PortalPass, attachRefunds, ATTEMPT_COLUMNS, ZohoCheckFailed, balanceExceeded, corsHeaders, findRetailer, json, readBody, readZohoConfig,
   refuse, serviceClient, settleClosedAttempts, zohoCall, type AttemptRow,
 } from "../_shared/zoho-payments/server.ts";
 
 const Body = z.object({
   retailer_id: z.string().uuid(),
-  phone: z.string().trim().min(10).max(20),
+  pass: PortalPass,
   expected_total: z.number().finite().positive().max(10_000_000),
   requested_amount: z.number().finite().positive().max(10_000_000).optional(),
 });
@@ -46,14 +46,14 @@ Deno.serve(async (req) => {
 
   const parsed = Body.safeParse(await readBody(req));
   if (!parsed.success) return json({ ok: false, code: "invalid_request", errors: parsed.error.flatten().fieldErrors }, 400);
-  const { retailer_id, phone, expected_total, requested_amount } = parsed.data;
+  const { retailer_id, pass, expected_total, requested_amount } = parsed.data;
 
   try {
     const cfg = readZohoConfig();
     if (!cfg) return refuse(503, "not_configured", "Online payment is not set up yet.");
 
     const admin = serviceClient(retailer_id);
-    const retailer = await findRetailer(admin, retailer_id, phone);
+    const retailer = await findRetailer(admin, retailer_id, pass);
     const org = retailer && await organizationOfRow(admin, "retailers", retailer.id);
     if (!retailer || !org) return refuse(403, "unknown_retailer", "We could not confirm your account. Please sign in again.");
 
@@ -73,7 +73,7 @@ Deno.serve(async (req) => {
     // The same prices the cart screen shows. A database without the portal's
     // own function yet is asked the way it was before.
     const prices = await allRows<PricingPriceRow>((from, to) =>
-      admin.rpc("portal_shop_prices", { p_retailer_id: retailer.id, p_phone: phone }).range(from, to))
+      admin.rpc("portal_shop_prices", { p_retailer_id: retailer.id, p_phone: retailer.phone }).range(from, to))
       .catch((error) => {
         if (error?.code !== "PGRST202") throw error;
         return allRows<PricingPriceRow>((from, to) =>

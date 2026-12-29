@@ -1224,7 +1224,6 @@ export default function RetailManagement() {
                 retailerId={selectedRetailer.id}
                 retailerPhone={selectedRetailer.phone}
                 portalEnabled={selectedRetailer.portal_enabled ?? false}
-                portalPin={selectedRetailer.portal_pin ?? null}
                 onPortalUpdate={loadData}
               />
             )}
