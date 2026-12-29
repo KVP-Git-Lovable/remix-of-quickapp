@@ -7,14 +7,14 @@ import type { RouteStop } from "@/hooks/useVisitOptimizerInsights";
 /**
  * "AI Visit Optimizer" section for /visits/retailers — consumer of the same
  * stored visit_optimiser run that powers the AI Workflows agent. The agent
- * computed the stop order server-side (recency, pending dues, productivity,
- * priority, typical order time of day, and nearest-neighbour GPS routing);
+ * computed the stop order server-side from the 4 factors (GPS proximity,
+ * ordering time, visit recency, conversion & 30-day sales value — pending
+ * dues and priority are display-only and no longer rendered on the card);
  * this card only narrates it and, on "Suggest Route", asks the page to
  * re-arrange the retailer list into that order. No agent runs are triggered
  * here and nothing is written to the database.
  */
 
-const inr = (n: number) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
 const haversineKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
   const toRad = (x: number) => (x * Math.PI) / 180;
@@ -32,8 +32,6 @@ function stopReason(s: RouteStop): string {
   if (s.typicalOrderTime) parts.push(`usually orders around ${s.typicalOrderTime}`);
   if (s.daysSinceLastVisit == null) parts.push("not visited yet");
   else if (s.daysSinceLastVisit > 0) parts.push(`last visit ${s.daysSinceLastVisit}d ago`);
-  if (s.pending > 0) parts.push(`${inr(s.pending)} pending`);
-  if (s.visits > 0) parts.push(`${s.productivityPct}% order strike rate`);
   return parts.join(" · ");
 }
 
@@ -125,7 +123,7 @@ export function VisitOptimizerRouteCard({ stops, totalKm, routeNote, loading, ap
         {!loading && stops.length > 0 && expanded && (
           <div id="visit-optimizer-details">
             <p className="mt-2 text-[11px] leading-tight text-amber-900/70 dark:text-amber-200/70">
-              Best visiting order from your order times, GPS distances and dues
+              Best visiting order from your order times, GPS distances and visit history
             </p>
 
             <p className="mt-2.5 text-xs text-amber-950 dark:text-amber-100">

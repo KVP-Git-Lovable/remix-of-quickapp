@@ -71,6 +71,7 @@ export const HIERARCHICAL_MODULES: HierarchicalModule[] = [
       { name: 'action_visit_van_stock', label: 'Van Stock' },
       { name: 'action_visit_activity', label: 'Activity' },
       { name: 'action_activity_create', label: 'Log / configure activity' },
+      { name: 'action_distributor_visit_create', label: 'Schedule / log distributor visit' },
     ],
     widgets: [
       { name: 'widget_visit_todays_progress', label: "Today's Progress" },
@@ -255,8 +256,10 @@ export const HIERARCHICAL_MODULES: HierarchicalModule[] = [
     actions: [
       { name: 'action_order_create', label: 'Create Order' },
       { name: 'action_order_edit', label: 'Edit Order' },
+      { name: 'action_order_cancel', label: 'Cancel Order' },
       { name: 'action_order_view_details', label: 'View Details' },
       { name: 'action_order_inventory_sync', label: 'Inventory Sync' },
+      { name: 'action_primary_order_on_behalf', label: 'Place order on behalf of distributor' },
     ],
     widgets: [
       { name: 'widget_order_list', label: 'Order List' },
@@ -870,6 +873,31 @@ export const HIERARCHICAL_MODULES: HierarchicalModule[] = [
       { name: 'order_out_of_beat', label: 'Place out-of-beat orders' },
       { name: 'order_edit', label: 'Edit placed orders' },
       { name: 'operations_config', label: 'Operations configuration' },
+    ],
+  },
+  {
+    name: 'communication_center',
+    label: 'Communication Center',
+    fields: [],
+    actions: [
+      { name: 'action_communication_center_whatsapp', label: 'Use WhatsApp Tab' },
+      { name: 'action_communication_center_whatsapp_send', label: 'Send WhatsApp Messages' },
+      { name: 'action_communication_center_journey_builder', label: 'Use Journey Builder Tab' },
+      { name: 'action_communication_center_journey_publish', label: 'Publish / Pause Journeys' },
+      { name: 'action_communication_center_meta', label: 'Use Meta Tab' },
+      { name: 'action_communication_center_meta_post', label: 'Create / Publish Organic Posts' },
+      { name: 'action_communication_center_meta_connection', label: 'Use Meta Connection Tab' },
+      { name: 'action_communication_center_google_ads', label: 'Use Google Ads Tab' },
+      { name: 'action_communication_center_agentic_marketing', label: 'Use Agentic Marketing Tab' },
+      { name: 'action_communication_center_agentic_marketing_create', label: 'Plan / Create Draft Journeys via Agentic Marketing' },
+    ],
+    widgets: [
+      { name: 'widget_communication_center_whatsapp_tab', label: 'WhatsApp Tab' },
+      { name: 'widget_communication_center_journey_tab', label: 'Journey Builder Tab' },
+      { name: 'widget_communication_center_meta_tab', label: 'Meta Tab' },
+      { name: 'widget_communication_center_metaconn_tab', label: 'Meta Connection Tab' },
+      { name: 'widget_communication_center_google_ads_tab', label: 'Google Ads Tab' },
+      { name: 'widget_communication_center_agentic_marketing_tab', label: 'Agentic Marketing Tab' },
     ],
   },
 ];

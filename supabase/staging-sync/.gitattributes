@@ -1,0 +1,2 @@
+# The tested files, byte for byte, on every computer (see the checksums in README.md).
+*.sql text eol=lf

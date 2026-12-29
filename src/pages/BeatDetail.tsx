@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Layout } from "@/components/Layout";
 import { supabase } from "@/integrations/supabase/client";
+import { filterActiveProfileRows } from "@/lib/activeUserFilter";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "sonner";
 import { BeatVisitCalendar } from "@/components/BeatVisitCalendar";
@@ -21,7 +22,13 @@ import { useRecommendations, Recommendation } from "@/hooks/useRecommendations";
 import { BeatInsightModal } from "@/components/BeatInsightModal";
 import { RetailerDetailModal } from "@/components/RetailerDetailModal";
 import { BeatRetailerExport } from "@/components/BeatRetailerExport";
+import { BeatRetailerIntelligence } from "@/components/beat/BeatRetailerIntelligence";
 import { TargetVsActualCard } from "@/components/performance/TargetVsActualCard";
+import { BeatSkuPieCard } from "@/components/beats/BeatSkuPieCard";
+import { BeatChartDateFilter, ChartRangePreset, resolveChartRange } from "@/components/beats/BeatChartDateFilter";
+import { buildBeatChartData, BeatChartSource } from "@/utils/beatChartData";
+import { NewRetailersDrawer } from "@/components/beats/NewRetailersDrawer";
+
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 
@@ -82,6 +89,8 @@ export const BeatDetail = () => {
   const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
   const [showHealthInsight, setShowHealthInsight] = useState(false);
   const [cannotDeleteOpen, setCannotDeleteOpen] = useState(false);
+  const [showNewRetailersDrawer, setShowNewRetailersDrawer] = useState(false);
+  const [selectedNewRetailerBucket, setSelectedNewRetailerBucket] = useState<string | null>(null);
   const [cannotDeleteReasons, setCannotDeleteReasons] = useState<string[]>([]);
 
   const filteredRetailers = useMemo(() => {
@@ -106,17 +115,19 @@ export const BeatDetail = () => {
     lifetimeValue: 0,
     lastVisitedDate: null as string | null
   });
-  const [beatChartData, setBeatChartData] = useState<{
-    ordersByMonth: { month: string; orders: number; revenue: number }[];
-    salesBySKU: { name: string; value: number }[];
-    topRetailers: { name: string; revenue: number }[];
-    retailersByMonth: { month: string; count: number }[];
-  }>({
-    ordersByMonth: [],
-    salesBySKU: [],
-    topRetailers: [],
-    retailersByMonth: []
-  });
+  const [chartSource, setChartSource] = useState<BeatChartSource | null>(null);
+  const [chartPreset, setChartPreset] = useState<ChartRangePreset>('this_month');
+  const [chartFrom, setChartFrom] = useState<Date | undefined>(undefined);
+  const [chartTo, setChartTo] = useState<Date | undefined>(undefined);
+  const chartRange = useMemo(
+    () => resolveChartRange(chartPreset, chartFrom, chartTo),
+    [chartPreset, chartFrom, chartTo]
+  );
+  const beatChartData = useMemo(
+    () => buildBeatChartData(chartSource, chartRange.start, chartRange.end),
+    [chartSource, chartRange]
+  );
+
   
   const { metrics, loading: metricsLoading } = useBeatMetrics(beatQueryId || "", user?.id || "");
   const { recommendations, generateRecommendation, provideFeedback, loading: recommendationsLoading } = useRecommendations('beat_visit', beatData?.id);
@@ -369,92 +380,31 @@ export const BeatDetail = () => {
 
   const generateChartData = async (beatId: string, userId: string, retailerIds: string[], sixMonthsAgo: Date, allOrders: any[], retailers: any[]) => {
     try {
-      // Orders by month (last 6 months)
-      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const ordersByMonth: { month: string; orders: number; revenue: number }[] = [];
-      
-      for (let i = 5; i >= 0; i--) {
-        const d = new Date();
-        d.setMonth(d.getMonth() - i);
-        const monthStart = new Date(d.getFullYear(), d.getMonth(), 1);
-        const monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-        
-        const monthOrders = allOrders.filter(o => {
-          const orderDate = new Date(o.created_at);
-          return orderDate >= monthStart && orderDate <= monthEnd;
-        });
-        
-        ordersByMonth.push({
-          month: monthNames[d.getMonth()],
-          orders: monthOrders.length,
-          revenue: monthOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0)
-        });
-      }
-
-      // Get order items for SKU data
+      // Load order line items once; chart datasets are derived client-side per selected period
       const { data: orderItems } = await supabase
         .from('order_items')
-        .select('quantity, total, product_name')
+        .select('order_id, quantity, total, product_name')
         .in('order_id', allOrders.map(o => o.id || '').filter(Boolean));
 
-      // Sales by SKU (aggregate by product)
-      const skuMap = new Map<string, number>();
-      orderItems?.forEach(item => {
-        const productName = item.product_name || 'Unknown';
-        const value = item.total || 0;
-        skuMap.set(productName, (skuMap.get(productName) || 0) + value);
+      setChartSource({
+        orders: allOrders || [],
+        orderItems: (orderItems || []) as any[],
+        retailers: (retailers || []).map((r: any) => ({
+          id: r.id,
+          name: r.name,
+          created_at: r.created_at,
+          address: r.address,
+          phone: r.phone,
+          category: r.category,
+          priority: r.priority,
+          user_id: r.user_id,
+        })),
       });
-      
-      const salesBySKU = Array.from(skuMap.entries())
-        .map(([name, value]) => ({ name: name.substring(0, 15), value }))
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 10);
-
-      // Top 20 retailers by revenue
-      const retailerRevenueMap = new Map<string, number>();
-      allOrders.forEach(order => {
-        const retailer = retailers.find(r => r.id === order.retailer_id);
-        if (retailer) {
-          retailerRevenueMap.set(retailer.name, (retailerRevenueMap.get(retailer.name) || 0) + (order.total_amount || 0));
-        }
-      });
-      
-      const topRetailers = Array.from(retailerRevenueMap.entries())
-        .map(([name, revenue]) => ({ name: name.substring(0, 12), revenue }))
-        .sort((a, b) => b.revenue - a.revenue)
-        .slice(0, 20);
-
-      // Retailers count by created date (last 6 months)
-      const retailersByMonth: { month: string; count: number }[] = [];
-      for (let i = 5; i >= 0; i--) {
-        const d = new Date();
-        d.setMonth(d.getMonth() - i);
-        const monthStart = new Date(d.getFullYear(), d.getMonth(), 1);
-        const monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-        
-        const count = retailers.filter(r => {
-          if (!r.created_at) return false;
-          const createdDate = new Date(r.created_at);
-          return createdDate >= monthStart && createdDate <= monthEnd;
-        }).length;
-        
-        retailersByMonth.push({
-          month: monthNames[d.getMonth()],
-          count
-        });
-      }
-
-      setBeatChartData({
-        ordersByMonth,
-        salesBySKU,
-        topRetailers,
-        retailersByMonth
-      });
-
     } catch (error) {
       console.error('Error generating chart data:', error);
     }
   };
+
 
   const getCategoryByGrowth = (growthRate: number): string => {
     if (growthRate >= 50) return 'Hyper growth';
@@ -610,8 +560,9 @@ export const BeatDetail = () => {
 
       // Fetch available users
       const { data: users } = await supabase.rpc('get_profiles_for_selector');
+      const activeUsers = await filterActiveProfileRows(users || []);
       setAvailableUsers(
-        (users || []).filter((u: any) => u.id !== user.id).map((u: any) => ({ id: u.id, full_name: u.full_name }))
+        activeUsers.filter((u: any) => u.id !== user.id).map((u: any) => ({ id: u.id, full_name: u.full_name }))
       );
     } catch (error) {
       console.error('Error fetching delete data:', error);
@@ -908,92 +859,41 @@ export const BeatDetail = () => {
           beatName={beatData?.beat_name || ''}
         />
 
-        {/* Target vs Actual Section */}
-        <TargetVsActualCard entityType="beat" entityId={beatData?.id || ''} beatTextId={beatData?.beat_id} userId={user?.id} />
+        {/* Recurring Schedule */}
+        {metrics.isRecurring && (
+          <div className="flex items-center gap-2 p-3 bg-primary/10 rounded-lg border border-primary/20">
+            <CalendarDays className="h-4 w-4 text-primary" />
+            <span className="text-sm font-medium text-primary">Recurring Schedule: {metrics.recurringDetails}</span>
+          </div>
+        )}
 
-        {/* Beat Info Card */}
-        <Card className="shadow-card">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-lg">Beat Information</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div>
-                <p className="text-xs text-muted-foreground">Beat Name</p>
-                <p className="font-semibold">{beatData.beat_name}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Category (Growth Based)</p>
-                <Badge className={getCategoryColor(getCategoryByGrowth(performanceStats.growthRate))}>
-                  {getCategoryByGrowth(performanceStats.growthRate)}
-                </Badge>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Total Retailers</p>
-                <p className="font-semibold">{beatData.retailers.length}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Created</p>
-                <p className="font-semibold">{new Date(beatData.created_at).toLocaleDateString()}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Last Visited</p>
-                <p className="font-semibold">
-                  {performanceStats.lastVisitedDate 
-                    ? new Date(performanceStats.lastVisitedDate).toLocaleDateString() 
-                    : 'Never'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Total Lifetime Value</p>
-                <p className="font-semibold text-green-600">Rs. {performanceStats.lifetimeValue.toLocaleString()}</p>
-              </div>
-              {beatData.territory_name && (
-                <div>
-                  <p className="text-xs text-muted-foreground">Territory</p>
-                  <p className="font-semibold">{beatData.territory_name}</p>
-                </div>
-              )}
-              {beatData.travel_allowance !== undefined && beatData.travel_allowance !== null && Number(beatData.travel_allowance) > 0 && (
-                <div>
-                  <p className="text-xs text-muted-foreground">Travel Allowance</p>
-                  <p className="font-semibold">Rs. {Number(beatData.travel_allowance).toLocaleString()}</p>
-                </div>
-              )}
-              {beatData.average_km !== undefined && beatData.average_km !== null && Number(beatData.average_km) > 0 && (
-                <div>
-                  <p className="text-xs text-muted-foreground">Average Distance</p>
-                  <p className="font-semibold">{Number(beatData.average_km)} km</p>
-                </div>
-              )}
-              {beatData.average_time_minutes !== undefined && beatData.average_time_minutes !== null && Number(beatData.average_time_minutes) > 0 && (
-                <div>
-                  <p className="text-xs text-muted-foreground">Avg Time</p>
-                  <p className="font-semibold">{Number(beatData.average_time_minutes)} mins</p>
-                </div>
-              )}
-            </div>
-            
-            {/* Recurring Info */}
-            {metrics.isRecurring && (
-              <div className="flex items-center gap-2 p-3 bg-primary/10 rounded-lg border border-primary/20 mt-3">
-                <CalendarDays className="h-4 w-4 text-primary" />
-                <span className="text-sm font-medium text-primary">Recurring Schedule: {metrics.recurringDetails}</span>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        {/* Shared date filter for all four beat charts */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border bg-card">
+          <div className="text-sm font-semibold">Beat Performance</div>
+          <BeatChartDateFilter
+            preset={chartPreset}
+            onPresetChange={setChartPreset}
+            from={chartFrom}
+            to={chartTo}
+            onFromChange={setChartFrom}
+            onToChange={setChartTo}
+            periodLabel={chartRange.label}
+          />
+        </div>
 
-        {/* Beat Performance Charts */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Beat Performance Charts (2x2) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+          <BeatSkuPieCard data={beatChartData.salesBySKU} periodLabel={chartRange.label} />
+
           {/* Orders by Month */}
           <Card className="shadow-card">
             <CardHeader className="pb-3">
               <CardTitle className="text-lg flex items-center gap-2">
                 <BarChart size={20} className="text-primary" />
-                Orders by Month (Last 6M)
+                Orders Trend ({chartRange.label})
               </CardTitle>
             </CardHeader>
+
             <CardContent>
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
@@ -1009,51 +909,12 @@ export const BeatDetail = () => {
             </CardContent>
           </Card>
 
-          {/* Sales by SKU */}
-          <Card className="shadow-card">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-lg flex items-center gap-2">
-                <Package size={20} className="text-primary" />
-                Sales by Product SKU (Last 6M)
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="h-64">
-                {beatChartData.salesBySKU.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={beatChartData.salesBySKU}
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={80}
-                        dataKey="value"
-                        nameKey="name"
-                        label={({ name, percent }) => `${name} (${(percent * 100).toFixed(0)}%)`}
-                        labelLine={false}
-                      >
-                        {beatChartData.salesBySKU.map((_, index) => (
-                          <Cell key={`cell-${index}`} fill={`hsl(${index * 36}, 70%, 50%)`} />
-                        ))}
-                      </Pie>
-                      <RechartsTooltip formatter={(value: number) => [`Rs. ${value.toLocaleString()}`, 'Value']} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <div className="h-full flex items-center justify-center text-muted-foreground">
-                    No product sales data available
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
           {/* Top 20 Retailers Revenue */}
           <Card className="shadow-card">
             <CardHeader className="pb-3">
               <CardTitle className="text-lg flex items-center gap-2">
                 <Users size={20} className="text-primary" />
-                Top 20 Retailers by Revenue
+                Top 20 Retailers by Revenue ({chartRange.label})
               </CardTitle>
             </CardHeader>
             <CardContent>
@@ -1082,118 +943,52 @@ export const BeatDetail = () => {
             <CardHeader className="pb-3">
               <CardTitle className="text-lg flex items-center gap-2">
                 <Store size={20} className="text-primary" />
-                New Retailers by Month (Last 6M)
+                New Retailers ({chartRange.label})
               </CardTitle>
             </CardHeader>
             <CardContent>
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
-                  <RechartsBarChart data={beatChartData.retailersByMonth}>
+                  <RechartsBarChart
+                    data={beatChartData.retailersByMonth}
+                    onClick={(state: any) => {
+                      const bucket = state?.activePayload?.[0]?.payload;
+                      if (!bucket) return;
+                      setSelectedNewRetailerBucket(bucket.month);
+                      setShowNewRetailersDrawer(true);
+                    }}
+                  >
                     <CartesianGrid strokeDasharray="3 3" />
                     <XAxis dataKey="month" fontSize={12} />
                     <YAxis fontSize={12} allowDecimals={false} />
                     <RechartsTooltip />
-                    <Bar dataKey="count" fill="hsl(var(--chart-3))" radius={[4, 4, 0, 0]} name="New Retailers" />
+                    <Bar
+                      dataKey="count"
+                      radius={[4, 4, 0, 0]}
+                      name="New Retailers"
+                      cursor="pointer"
+                    >
+                      {beatChartData.retailersByMonth.map((b) => (
+                        <Cell
+                          key={b.month}
+                          fill={
+                            selectedNewRetailerBucket === b.month
+                              ? 'hsl(var(--primary))'
+                              : 'hsl(var(--chart-3))'
+                          }
+                        />
+                      ))}
+                    </Bar>
                   </RechartsBarChart>
                 </ResponsiveContainer>
               </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Click a bar to see the retailers added in that period.
+              </p>
             </CardContent>
           </Card>
         </div>
 
-        {/* SWOT Analysis */}
-        <Card className="shadow-card">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <Target size={20} className="text-primary" />
-              SWOT Analysis
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Strengths */}
-              <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg border border-green-200 dark:border-green-800">
-                <div className="flex items-center gap-2 mb-3">
-                  <Shield className="h-5 w-5 text-green-600" />
-                  <h3 className="font-semibold text-green-700 dark:text-green-400">Strengths</h3>
-                </div>
-                <ul className="space-y-2">
-                  {swot.strengths.length > 0 ? swot.strengths.map((item, i) => (
-                    <li key={i} className="text-sm text-green-700 dark:text-green-300 flex items-start gap-2">
-                      <span className="text-green-500 mt-1">•</span>
-                      {item}
-                    </li>
-                  )) : (
-                    <li className="text-sm text-muted-foreground italic">No significant strengths identified yet</li>
-                  )}
-                </ul>
-              </div>
-
-              {/* Weaknesses */}
-              <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800">
-                <div className="flex items-center gap-2 mb-3">
-                  <AlertTriangle className="h-5 w-5 text-red-600" />
-                  <h3 className="font-semibold text-red-700 dark:text-red-400">Weaknesses</h3>
-                </div>
-                <ul className="space-y-2">
-                  {swot.weaknesses.length > 0 ? swot.weaknesses.map((item, i) => (
-                    <li key={i} className="text-sm text-red-700 dark:text-red-300 flex items-start gap-2">
-                      <span className="text-red-500 mt-1">•</span>
-                      {item}
-                    </li>
-                  )) : (
-                    <li className="text-sm text-muted-foreground italic">No significant weaknesses identified</li>
-                  )}
-                </ul>
-              </div>
-
-              {/* Opportunities */}
-              <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
-                <div className="flex items-center gap-2 mb-3">
-                  <Lightbulb className="h-5 w-5 text-blue-600" />
-                  <h3 className="font-semibold text-blue-700 dark:text-blue-400">Opportunities</h3>
-                </div>
-                <ul className="space-y-2">
-                  {swot.opportunities.map((item, i) => (
-                    <li key={i} className="text-sm text-blue-700 dark:text-blue-300 flex items-start gap-2">
-                      <span className="text-blue-500 mt-1">•</span>
-                      {item}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* Threats */}
-              <div className="p-4 bg-orange-50 dark:bg-orange-900/20 rounded-lg border border-orange-200 dark:border-orange-800">
-                <div className="flex items-center gap-2 mb-3">
-                  <AlertTriangle className="h-5 w-5 text-orange-600" />
-                  <h3 className="font-semibold text-orange-700 dark:text-orange-400">Threats</h3>
-                </div>
-                <ul className="space-y-2">
-                  {swot.threats.map((item, i) => (
-                    <li key={i} className="text-sm text-orange-700 dark:text-orange-300 flex items-start gap-2">
-                      <span className="text-orange-500 mt-1">•</span>
-                      {item}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Beat Visit History Calendar */}
-        <Card className="shadow-card">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <CalendarDays size={20} className="text-primary" />
-              Visit History Calendar
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <BeatVisitCalendar beatId={beatData.beat_id} beatName={beatData.beat_name} />
-          </CardContent>
-        </Card>
 
         {/* Retailers List */}
         <Card className="shadow-card">
@@ -1242,89 +1037,130 @@ export const BeatDetail = () => {
                 <p className="text-muted-foreground">No retailers match your search</p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {filteredRetailers.map((retailer) => (
-                  <Card key={retailer.id} className="border-l-4 border-l-primary">
-                    <CardContent className="p-4">
-                      <div className="space-y-2">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <h4 
-                              className="font-semibold text-primary cursor-pointer hover:underline"
-                              onClick={() => {
-                                setSelectedRetailer({
-                                  id: retailer.id,
-                                  name: retailer.name,
-                                  address: retailer.address,
-                                  phone: retailer.phone || null,
-                                  category: retailer.category || null,
-                                  priority: retailer.priority || null,
-                                  beat_id: beatData?.beat_id || '',
-                                  status: null,
-                                  created_at: '',
-                                  last_visit_date: retailer.last_visit_date || null,
-                                  order_value: retailer.order_value || null
-                                });
-                                setShowRetailerModal(true);
-                              }}
-                            >
-                              {retailer.name}
-                            </h4>
-                            <div className="flex items-center gap-2 mt-1">
-                              {retailer.category && (
-                                <Badge variant="outline">{retailer.category}</Badge>
-                              )}
-                              {retailer.priority && (
-                                <Badge className={getPriorityColor(retailer.priority)}>
-                                  {retailer.priority}
-                                </Badge>
-                              )}
-                            </div>
-                          </div>
-                          <div className="text-right space-y-1">
-                            {retailer.order_value && (
-                              <div>
-                                <p className="text-xs text-muted-foreground">Last order value</p>
-                                <p className="font-semibold text-primary">₹{retailer.order_value.toLocaleString()}</p>
-                              </div>
-                            )}
-                            {retailer.fyOrderValue !== undefined && retailer.fyOrderValue > 0 && (
-                              <div>
-                                <p className="text-xs text-muted-foreground">Order value this FY</p>
-                                <p className="font-semibold text-green-600">₹{retailer.fyOrderValue.toLocaleString()}</p>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="space-y-1">
-                          <div className="flex items-start gap-2 text-sm text-muted-foreground">
-                            <MapPin size={14} className="mt-0.5 flex-shrink-0" />
-                            <span>{retailer.address}</span>
-                          </div>
-                          
-                          {retailer.phone && (
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                              <Phone size={14} />
-                              <span>{retailer.phone}</span>
-                            </div>
-                          )}
-                          
-                          {retailer.last_visit_date && (
-                            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                              <Calendar size={12} />
-                              <span>Last visit: {new Date(retailer.last_visit_date).toLocaleDateString()}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
+              <BeatRetailerIntelligence
+                retailers={filteredRetailers}
+                beatName={beatData.beat_name}
+                ownerName={beatData.owner_name}
+                onOpenRetailer={(retailer) => {
+                  setSelectedRetailer({
+                    id: retailer.id,
+                    name: retailer.name,
+                    address: retailer.address,
+                    phone: retailer.phone || null,
+                    category: retailer.category || null,
+                    priority: retailer.priority || null,
+                    beat_id: beatData?.beat_id || '',
+                    status: null,
+                    created_at: '',
+                    last_visit_date: retailer.last_visit_date || null,
+                    order_value: retailer.order_value || null,
+                  });
+                  setShowRetailerModal(true);
+                }}
+              />
             )}
           </CardContent>
         </Card>
+
+        {/* SWOT Analysis */}
+        <Card className="shadow-card">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Target size={20} className="text-primary" />
+              SWOT Analysis
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg border border-green-200 dark:border-green-800">
+                <div className="flex items-center gap-2 mb-3">
+                  <Shield className="h-5 w-5 text-green-600" />
+                  <h3 className="font-semibold text-green-700 dark:text-green-400">Strengths</h3>
+                </div>
+                <ul className="space-y-2">
+                  {swot.strengths.length > 0 ? swot.strengths.map((item, i) => (
+                    <li key={i} className="text-sm text-green-700 dark:text-green-300 flex items-start gap-2">
+                      <span className="text-green-500 mt-1">•</span>
+                      {item}
+                    </li>
+                  )) : (
+                    <li className="text-sm text-muted-foreground italic">No significant strengths identified yet</li>
+                  )}
+                </ul>
+              </div>
+
+              <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800">
+                <div className="flex items-center gap-2 mb-3">
+                  <AlertTriangle className="h-5 w-5 text-red-600" />
+                  <h3 className="font-semibold text-red-700 dark:text-red-400">Weaknesses</h3>
+                </div>
+                <ul className="space-y-2">
+                  {swot.weaknesses.length > 0 ? swot.weaknesses.map((item, i) => (
+                    <li key={i} className="text-sm text-red-700 dark:text-red-300 flex items-start gap-2">
+                      <span className="text-red-500 mt-1">•</span>
+                      {item}
+                    </li>
+                  )) : (
+                    <li className="text-sm text-muted-foreground italic">No significant weaknesses identified</li>
+                  )}
+                </ul>
+              </div>
+
+              <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+                <div className="flex items-center gap-2 mb-3">
+                  <Lightbulb className="h-5 w-5 text-blue-600" />
+                  <h3 className="font-semibold text-blue-700 dark:text-blue-400">Opportunities</h3>
+                </div>
+                <ul className="space-y-2">
+                  {swot.opportunities.map((item, i) => (
+                    <li key={i} className="text-sm text-blue-700 dark:text-blue-300 flex items-start gap-2">
+                      <span className="text-blue-500 mt-1">•</span>
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="p-4 bg-orange-50 dark:bg-orange-900/20 rounded-lg border border-orange-200 dark:border-orange-800">
+                <div className="flex items-center gap-2 mb-3">
+                  <AlertTriangle className="h-5 w-5 text-orange-600" />
+                  <h3 className="font-semibold text-orange-700 dark:text-orange-400">Threats</h3>
+                </div>
+                <ul className="space-y-2">
+                  {swot.threats.map((item, i) => (
+                    <li key={i} className="text-sm text-orange-700 dark:text-orange-300 flex items-start gap-2">
+                      <span className="text-orange-500 mt-1">•</span>
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+
+
+
+
+
+
+        {/* Beat Visit History Calendar */}
+        <Card className="shadow-card">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-lg flex items-center gap-2">
+              <CalendarDays size={20} className="text-primary" />
+              Visit History Calendar
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <BeatVisitCalendar beatId={beatData.beat_id} beatName={beatData.beat_name} />
+          </CardContent>
+        </Card>
+
+        {/* Target vs Actual Section */}
+        <TargetVsActualCard entityType="beat" entityId={beatData?.id || ''} beatTextId={beatData?.beat_id} userId={user?.id} />
+
 
         {/* Activity History (Audit Timeline) */}
         <Card>
@@ -1373,6 +1209,20 @@ export const BeatDetail = () => {
           userId={user.id}
         />
       )}
+
+      {/* New retailers drill-down (click on a bar) */}
+      <NewRetailersDrawer
+        open={showNewRetailersDrawer}
+        onOpenChange={(o) => {
+          setShowNewRetailersDrawer(o);
+          if (!o) setSelectedNewRetailerBucket(null);
+        }}
+        periodLabel={selectedNewRetailerBucket || ''}
+        retailers={
+          beatChartData.retailersByMonth.find(b => b.month === selectedNewRetailerBucket)?.retailers || []
+        }
+        fallbackOwnerName={beatData?.owner_name}
+      />
 
       {/* Retailer Detail Modal */}
       <RetailerDetailModal

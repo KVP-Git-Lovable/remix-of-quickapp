@@ -69,7 +69,8 @@ async function loadProductUnitsFromOfflineCache(productId: string): Promise<Prod
           }];
         }
         // ...otherwise synthesize from the PRODUCT ROW alone (real uom id, no cache needed).
-        const uomId = prod.default_sales_uom_id || prod.price_basis_uom_id || `synth-uom-${productId}`;
+        // No real UOM id available — keep it null (never fabricate a non-UUID; it breaks DB writes).
+        const uomId = (prod.default_sales_uom_id || prod.price_basis_uom_id || null) as unknown as string;
         return [{
           mappingId: `synth-base-${productId}`,
           uomId, code: baseCode, name: baseCode,
@@ -86,6 +87,45 @@ async function loadProductUnitsFromOfflineCache(productId: string): Promise<Prod
   }
 }
 
+
+/** Online fallback: build a single synthetic base unit straight from the
+ *  `products` row when the product has NO product_uom_mapping rows yet.
+ *  Without this, manually setting `base_unit` in Product Master never shows
+ *  up on order entry (the Unit cell renders "Configure UOM"). */
+async function loadProductUnitsFromProductRow(productId: string): Promise<ProductUnit[]> {
+  try {
+    const { data: prod } = await supabase
+      .from('products')
+      .select('id, base_unit, base_unit_category, default_sales_uom_id, price_basis_uom_id')
+      .eq('id', productId)
+      .maybeSingle();
+    const baseCode = (prod as any)?.base_unit ? String((prod as any).base_unit).trim() : '';
+    if (!baseCode) return [];
+
+    const { data: uomRows } = await supabase
+      .from('uom_master')
+      .select('id, code, name, category')
+      .or(`code.ilike.${baseCode},name.ilike.${baseCode}`)
+      .limit(1);
+    const u = (uomRows || [])[0] as any;
+
+    return [{
+      mappingId: `synth-base-${productId}`,
+      uomId: (u?.id || (prod as any)?.default_sales_uom_id || (prod as any)?.price_basis_uom_id || null) as unknown as string,
+      code: u?.code || baseCode,
+      name: u?.name || baseCode,
+      category: (u?.category || (prod as any)?.base_unit_category || 'unit') as UomCategory,
+      conversionToBase: 1,
+      isBase: true,
+      isDefaultSales: true,
+      isPriceBasis: true,
+      isDefaultPurchase: true,
+    }];
+  } catch (err) {
+    console.warn('[uomEngine] product-row UOM fallback failed:', err);
+    return [];
+  }
+}
 
 /**
  * UoM category code. Historically a fixed union of 4 values but now data-driven
@@ -232,6 +272,14 @@ export async function loadProductUnits(productId: string): Promise<ProductUnit[]
     isPriceBasis: !!r.is_price_basis,
     isDefaultPurchase: !!r.is_default_purchase,
   }));
+  if (mapped.length === 0) {
+    // No mapping rows for this product — do NOT cache the empty result,
+    // otherwise a later Product Master unit edit can never surface.
+    const fromMaster = await loadProductUnitsFromOfflineCache(productId);
+    if (fromMaster.length > 0) return fromMaster;
+    return await loadProductUnitsFromProductRow(productId);
+  }
+
   productCache.set(productId, mapped);
   void idbSet(`product:${productId}`, mapped);
   return mapped;
@@ -384,6 +432,95 @@ export async function convert(
   if ((fromCode || '').toUpperCase() === (toCode || '').toUpperCase()) return qty;
   const base = await convertToBase(productId, qty, fromCode);
   return convertFromBase(productId, base, toCode);
+}
+
+// --------------------------- strict conversion API -------------------------
+//
+// The three functions above answer an unknown unit by handing the number back
+// unchanged — "assume base". That is the right call for a display surface
+// making a best effort, and the wrong one for a write: there is no factor
+// between weight and quantity, so assuming base is how 10,000 g is stored as
+// 10,000 pieces, and nothing downstream can tell afterwards.
+//
+// These three say null instead, leaving the caller to refuse. Use them on any
+// path that persists a quantity. The lenient three are unchanged and remain
+// what order entry and the display surfaces call.
+
+// The arithmetic takes an already-loaded unit list, so a render path that has
+// the units in hand (via prefetchAllProductUnits + getCachedProductUnits, or
+// useProductUnits) can convert without awaiting. The async forms below are the
+// same functions with the load in front.
+
+/** The configured unit matching `code` in an already-loaded list, or null.
+ *
+ *  Spelling is matched the way the lenient path matches it — case-insensitively
+ *  on the code — and deliberately no further: `pcs` and `piece` are the same
+ *  unit, but grams and pieces never are, and a helpful-looking alias table here
+ *  would be the place that stopped being true. */
+export function findUnitIn(
+  units: ProductUnit[] | undefined,
+  code: string,
+): ProductUnit | null {
+  if (!units || units.length === 0) return null;
+  return findByCode(units, code) ?? null;
+}
+
+/** To the base unit, or null if `code` is not one of `units`. */
+export function toBaseIn(
+  units: ProductUnit[] | undefined,
+  qty: number,
+  code: string,
+): number | null {
+  const u = findUnitIn(units, code);
+  if (!u) return null;
+  return qty * u.conversionToBase;
+}
+
+/** From the base unit, or null if `code` is not one of `units` — or its factor
+ *  is zero and would divide by nothing. */
+export function fromBaseIn(
+  units: ProductUnit[] | undefined,
+  baseQty: number,
+  code: string,
+): number | null {
+  const u = findUnitIn(units, code);
+  if (!u || !u.conversionToBase) return null;
+  return baseQty / u.conversionToBase;
+}
+
+/** The unit a product should be offered in: what the admin marked as the
+ *  default for selling, else its base, else the first it has. */
+export function defaultSalesUnitIn(units: ProductUnit[] | undefined): ProductUnit | null {
+  if (!units || units.length === 0) return null;
+  return units.find((u) => u.isDefaultSales) ?? units.find((u) => u.isBase) ?? units[0];
+}
+
+/** {@link findUnitIn}, loading the product's units first. */
+export async function findUnit(
+  productId: string,
+  code: string,
+): Promise<ProductUnit | null> {
+  return findUnitIn(await loadProductUnits(productId), code);
+}
+
+/** Like {@link convertToBase}, but null when the unit is not configured for
+ *  this product rather than assuming it is already the base. */
+export async function convertToBaseStrict(
+  productId: string,
+  qty: number,
+  uomCode: string,
+): Promise<number | null> {
+  return toBaseIn(await loadProductUnits(productId), qty, uomCode);
+}
+
+/** Like {@link convertFromBase}, but null when the unit is not configured for
+ *  this product, or its factor is zero and would divide by nothing. */
+export async function convertFromBaseStrict(
+  productId: string,
+  baseQty: number,
+  uomCode: string,
+): Promise<number | null> {
+  return fromBaseIn(await loadProductUnits(productId), baseQty, uomCode);
 }
 
 export function clearUomCache(productId?: string) {

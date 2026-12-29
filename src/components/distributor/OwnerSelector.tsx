@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,7 +42,7 @@ export function OwnerSelector({ value, valueName, onChange }: Props) {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name, username, phone_number')
+        .select('id, full_name, username, phone_number').match(ACTIVE_PROFILE)
         .order('full_name');
 
       if (error) throw error;

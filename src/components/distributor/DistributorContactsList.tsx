@@ -418,12 +418,14 @@ export function DistributorContactsList({ distributorId }: Props) {
               </div>
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">No contacts added</p>
+            <p className="text-sm text-muted-foreground">No one added yet</p>
           )
         ) : (
           // Expanded view - show all contacts
           contacts.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-4">No contacts added yet</p>
+            <p className="text-sm text-muted-foreground py-1">
+              No one added yet — the people you actually deal with at this distributor.
+            </p>
           ) : (
             <div className="space-y-3">
               {contacts.map(contact => (

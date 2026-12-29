@@ -78,6 +78,19 @@ export async function deactivateOrDeleteRetailer(
   }
 }
 
+/**
+ * Always deactivate, never hard-delete. Used by the Retailer Overview, where
+ * the action is presented to the user as "Deactivate" — so it must not fall
+ * through to a real delete just because the retailer happens to have no
+ * history yet. deactivateOrDeleteRetailer keeps its existing behaviour for
+ * the other call sites.
+ */
+export async function deactivateRetailer(retailerId: string): Promise<SafeDeleteResult> {
+  const res = await softDeactivateRetailer(retailerId);
+  if (res.action === "deactivated") toast.success("Retailer deactivated.");
+  return res;
+}
+
 async function softDeactivateRetailer(retailerId: string): Promise<SafeDeleteResult> {
   const { error } = await supabase
     .from("retailers")

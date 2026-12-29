@@ -17,6 +17,49 @@ export interface AllocationResult {
 
 export type AllocationStrategy = 'FEFO' | 'FIFO' | 'LIFO';
 
+/**
+ * How FEFO treats a batch with no expiry date.
+ *
+ * Agreed rule: undated batches sort LAST -- after every dated batch -- and are
+ * used rather than blocked. The reasoning is that a missing expiry is a
+ * data-entry gap, not a property of the stock: refusing to issue would stop
+ * real work over a blank field, while picking it first would ship the one batch
+ * whose age nobody can vouch for.
+ *
+ * Both allocate_inventory_batches and preview_inventory_allocation order
+ * NULLS LAST, so the ordering is enforced in the database. What the database
+ * cannot do is tell the person doing the issuing, which is what these helpers
+ * are for.
+ */
+export const UNDATED_BATCH_RULE =
+  'Batches without an expiry date are used last, after all dated stock.';
+
+/** The allocated batches that carry no expiry date. */
+export function undatedAllocations<T extends { expiry_date: string | null }>(
+  allocations: T[] | undefined | null,
+): T[] {
+  return (allocations || []).filter((a) => !a.expiry_date);
+}
+
+/**
+ * A sentence to show when an allocation reaches undated stock, or null when it
+ * does not. Null rather than an empty string so a caller cannot render a blank
+ * warning box by accident.
+ */
+export function undatedAllocationWarning(
+  allocations: Array<{ batch_no: string; expiry_date: string | null; allocated_qty: number }> | undefined | null,
+): string | null {
+  const undated = undatedAllocations(allocations);
+  if (undated.length === 0) return null;
+
+  const qty = undated.reduce((sum, a) => sum + (a.allocated_qty || 0), 0);
+  const names = undated.map((a) => a.batch_no).join(', ');
+
+  return undated.length === 1
+    ? `${qty} unit${qty === 1 ? '' : 's'} are coming from ${names}, which has no expiry date recorded. Dated stock was used first.`
+    : `${qty} units are coming from ${undated.length} batches with no expiry date (${names}). Dated stock was used first.`;
+}
+
 export interface PreviewAllocation {
   batch_id: string;
   batch_no: string;

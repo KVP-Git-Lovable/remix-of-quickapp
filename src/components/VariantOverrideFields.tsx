@@ -30,6 +30,7 @@ export interface VariantOverrideValues {
   base_unit: string | null;
   net_weight_g: number | null;
   net_volume_ml: number | null;
+  mrp: number | null;
   standard_cost: number | null;
   sku_image_url: string | null;
   reorder_level: number | null;
@@ -224,6 +225,10 @@ export const VariantOverrideFields: React.FC<Props> = ({ base, values, onChange,
       {section('Pricing & Tax', [
         { key: 'tax_master_id', label: 'GST Bracket', type: 'select', options: taxOptions,
           baseDisplay: (b) => b?.tax_master_id ?? null },
+        // Pack sizes carry their own printed price -- 100g at 20, 1kg at 160 --
+        // so MRP belongs here rather than only on the product.
+        { key: 'mrp', label: 'MRP (₹)', type: 'number',
+          baseDisplay: (b) => b?.mrp ?? null },
         { key: 'standard_cost', label: 'Standard Cost (₹)', type: 'number',
           baseDisplay: (b) => b?.standard_cost ?? null },
       ])}
@@ -268,7 +273,7 @@ export const emptyVariantOverrides = (): VariantOverrideValues => ({
   tax_master_id: null, gst_percentage: null, category_id: null, brand: null,
   hsn_code: null, product_type: null, description: null,
   default_sales_uom_id: null, price_basis_uom_id: null, base_unit: null,
-  net_weight_g: null, net_volume_ml: null, standard_cost: null,
+  net_weight_g: null, net_volume_ml: null, mrp: null, standard_cost: null,
   sku_image_url: null, reorder_level: null, reorder_quantity: null,
   manufacturer: null, country_of_origin: null,
 });

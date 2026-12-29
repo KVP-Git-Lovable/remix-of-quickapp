@@ -7,16 +7,26 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ShoppingCart, Package, Gift, ArrowLeft, Plus, Check, Grid3X3, Table, Minus, ChevronDown, ChevronRight, Search, X, XCircle, UserX, DoorClosed, Camera, RotateCcw, Star, Sparkles, Target, MessageSquare, Mic, Clock, AlertCircle, Loader2 } from "lucide-react";
+import { ShoppingCart, Package, Gift, ArrowLeft, Plus, Check, Grid3X3, Table, Minus, ChevronDown, ChevronRight, Search, X, Camera, RotateCcw, Star, Sparkles, Target, MessageSquare, Mic, Clock, AlertCircle, Loader2 } from "lucide-react";
 import { hasAttendanceTodayOfflineSupport } from "@/utils/attendanceUtils";
+import { useGatesFor, strictest } from "@/hooks/useProcessGates";
+import { useOrderCatalogue } from "@/hooks/useOrderCatalogue";
+import { PriceBookNotice } from "@/components/pricebooks/PriceBookNotice";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
 import { VoiceOrderAssistant } from "@/components/VoiceOrderAssistant";
 import { SmartBasketButton } from "@/components/SmartBasketButton";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "@/hooks/use-toast";
-import { PitchSuggestionsCard } from "@/components/PitchSuggestionsCard";
 import { TableOrderForm, TableOrderFormHandle } from "@/components/TableOrderForm";
+import { PitchSuggestionsCard } from "@/components/PitchSuggestionsCard";
+import { PitchSuggestionsErrorBoundary } from "@/components/PitchSuggestionsErrorBoundary";
+import { useEligibleOrderSchemes } from "@/hooks/useEligibleOrderSchemes";
+import { useAutomaticOrderSchemes } from "@/hooks/useAutomaticOrderSchemes";
+import { useSchemeFreeRates } from "@/hooks/useSchemeFreeRates";
+import { calculateOrderWithSchemes, type SchemeItem } from "@/utils/schemeEngine";
+import { pitchCatalogRate } from "@/utils/pitchCatalogRate";
+import { pitchOrderKey, retainManualSchemes, nearMissScheme, type PitchSchemeContext } from "@/utils/pitchSchemeSelection";
 import { OrderSummaryModal } from "@/components/OrderSummaryModal";
 import { SchemeDetailsModal } from "@/components/SchemeDetailsModal";
 import { supabase } from "@/integrations/supabase/client";
@@ -33,6 +43,7 @@ import { useRetailerVisitTracking } from "@/hooks/useRetailerVisitTracking";
 import { RetailerVisitDetailsModal } from "@/components/RetailerVisitDetailsModal";
 import { getLocalTodayDate } from "@/utils/dateUtils";
 import { OrderGuideManualButton } from "@/components/OrderGuideManualButton";
+import { useOrderCurrency } from "@/hooks/useOrderCurrency";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -48,6 +59,7 @@ interface Product {
   id: string;
   name: string;
   category: string;
+  category_id?: string | null;
   rate: number;
   unit: string;
   base_unit?: string;
@@ -62,6 +74,8 @@ interface Product {
   focused_territories?: string[] | null;
 }
 interface CartItem extends Product {
+  product_id?: string;
+  variant_id?: string | null;
   quantity: number;
   total: number;
   schemeConditionQuantity?: number;
@@ -71,11 +85,14 @@ interface CartItem extends Product {
     condition_quantity?: number;
     discount_percentage?: number;
   }>;
+  display_quantity?: number;
+  display_unit?: string;
 }
 interface GridProduct {
   id: string;
   name: string;
   category: string;
+  category_id?: string | null;
   rate: number;
   unit: string;
   base_unit?: string;
@@ -119,7 +136,10 @@ export const OrderEntry = () => {
   const [searchParams] = useSearchParams();
   const visitId = searchParams.get("visitId") || '';
   const retailerId = searchParams.get("retailerId") || '';
+  // Order amounts render in the retailer's TRANSACTION currency (never converted).
+  const { currency: txnCurrency, format } = useOrderCurrency(retailerId);
   const retailerName = searchParams.get("retailer") || "Retailer Name";
+
   const isPhoneOrder = searchParams.get("phoneOrder") === "true";
   const editOrderId = searchParams.get("editOrderId") || '';
   const isEditMode = !!editOrderId;
@@ -133,7 +153,7 @@ export const OrderEntry = () => {
   
   // Offline order entry hook
   const {
-    products: cachedProducts,
+    products: masterProducts,
     loading: offlineLoading,
     isOnline,
     fetchProducts: fetchOfflineProducts,
@@ -142,10 +162,17 @@ export const OrderEntry = () => {
 
   // Force-refresh the full master data cache (re-syncs products end-to-end).
   // Used by the "Refresh products" button + the 10-min staleness check on open.
-  const { forceRefreshMasterData, availabilityByProductId, territoriesById } = useMasterDataCache();
+  const { forceRefreshMasterData, hardRefreshProducts, availabilityByProductId, territoriesById } = useMasterDataCache();
 
-  // Manual refresh: re-sync product master AND reload the picker list.
+  // Manual refresh: HARD wipe of product/variant caches, re-sync master data,
+  // then reload the picker list so DB edits (base_unit / variant_name / rate)
+  // show up immediately.
   const reloadProductsFromMaster = useCallback(async () => {
+    try {
+      await hardRefreshProducts();
+    } catch (err) {
+      console.warn('[OrderEntry] hardRefreshProducts failed', err);
+    }
     try {
       await forceRefreshMasterData();
     } catch (err) {
@@ -153,11 +180,20 @@ export const OrderEntry = () => {
     }
     // Reset the in-memory de-dupe guard so the next fetchOfflineProducts
     // actually re-reads the freshly cached rows instead of returning early.
-    // Reset the in-memory de-dupe guard so the next fetchOfflineProducts
-    // actually re-reads the freshly cached rows instead of returning early.
     resetOfflineProductsGuard?.();
     await fetchOfflineProducts();
-  }, [forceRefreshMasterData, fetchOfflineProducts, resetOfflineProductsGuard]);
+  }, [hardRefreshProducts, forceRefreshMasterData, fetchOfflineProducts, resetOfflineProductsGuard]);
+
+
+  // Client-side navigation doesn't reset scroll position on its own — land at
+  // the top instead of wherever the previous page (e.g. a long visit list)
+  // had scrolled to. `<body>` is the app's actual scrolling container
+  // (see index.css: html is overflow:hidden, body is overflow:auto), so
+  // window.scrollTo (which targets the document/html scrolling element) is
+  // a no-op here.
+  useEffect(() => {
+    document.body.scrollTo({ top: 0, behavior: "instant" });
+  }, []);
 
   // On OPEN: if online and cache is older than ~10 min, kick a background refresh
   // so newly-added products appear without waiting for the 45-min interval.
@@ -245,11 +281,8 @@ export const OrderEntry = () => {
   const [selectedUnits, setSelectedUnits] = useState<{
     [key: string]: string;
   }>({});
-  const [orderMode, setOrderMode] = useState<"grid" | "table" | "no-order" | "return-stock" | "competition">("table");
+  const [orderMode, setOrderMode] = useState<"grid" | "table" | "return-stock" | "competition">("table");
   const [searchTerm, setSearchTerm] = useState("");
-  const [noOrderReason, setNoOrderReason] = useState<string>("");
-  const [customNoOrderReason, setCustomNoOrderReason] = useState<string>("");
-  const [noOrderSubmitting, setNoOrderSubmitting] = useState(false);
   const [showOverstockPrompt, setShowOverstockPrompt] = useState(false);
   const [hasCompetitionData, setHasCompetitionData] = useState(false);
   const [categories, setCategories] = useState<string[]>(["All"]);
@@ -264,6 +297,26 @@ export const OrderEntry = () => {
   
   // Ref for TableOrderForm to call applyVoiceAutoFill
   const tableFormRef = useRef<TableOrderFormHandle>(null);
+  const [tableSchemeContext, setTableSchemeContext] = useState<PitchSchemeContext>();
+  const { schemes: eligibleGridSchemes, loading: gridEligibilityLoading } = useEligibleOrderSchemes(retailerId, searchParams.get("editOrderId") || "");
+  const gridSchemeItems = useMemo<SchemeItem[]>(() => products.flatMap(product => {
+    const identities = [{ variantId: undefined as string | undefined, id: product.id }, ...(product.variants || []).map(v => ({ variantId: v.id, id: `${product.id}_variant_${v.id}` }))];
+    return identities.flatMap(({ id, variantId }) => {
+      const quantity = quantities[id] || 0;
+      if (quantity <= 0) return [];
+      const unit = selectedUnits[id] || product.unit;
+      const variant = variantId ? product.variants?.find(v => v.id === variantId) : undefined;
+      const rate = pitchCatalogRate(products, product.id, variantId, unit) || 0;
+      const effectiveRate = variant ? variant.discount_percentage > 0 ? rate * (1 - variant.discount_percentage / 100) : Math.max(0, rate - (variant.discount_amount || 0)) : rate;
+      return [{ id, product_id: product.id, variant_id: variantId, quantity, rate: effectiveRate, name: variant?.variant_name || product.name, category_id: product.category_id, unit }];
+    });
+  }), [products, quantities, selectedUnits]);
+  const resolveGridRate = useCallback((productId: string, variantId: string | undefined, unit: string | undefined) => pitchCatalogRate(products, productId, variantId, unit), [products]);
+  const resolveFreeRate = useSchemeFreeRates(eligibleGridSchemes);
+  const gridAutomatic = useAutomaticOrderSchemes(visitId || "", retailerId || "", gridSchemeItems, eligibleGridSchemes, resolveFreeRate, orderMode === "grid" && !gridEligibilityLoading);
+  const gridOrderCalculation = useMemo(() => calculateOrderWithSchemes(gridSchemeItems, eligibleGridSchemes, gridAutomatic.selectedSchemeIds, gridAutomatic.manualSelections), [gridSchemeItems, eligibleGridSchemes, gridAutomatic.selectedSchemeIds, gridAutomatic.manualSelections]);
+  const gridSchemeContext: PitchSchemeContext = { items: gridSchemeItems, schemes: eligibleGridSchemes, policies: gridAutomatic.policies, resolveRate: resolveGridRate, resolveFreeRate, categoryId: id => products.find(p => p.id === id)?.category_id };
+
 
   // Fetch and set user ID on component mount
   useEffect(() => {
@@ -382,6 +435,12 @@ export const OrderEntry = () => {
   
   // Fix retailerId validation - don't use "." as a valid retailerId  
   const validRetailerId = retailerId && retailerId !== '.' && retailerId.length > 1 ? retailerId : null;
+
+  // The customer's price book decides what is listed and at what price. With the
+  // rule off this returns the same list untouched.
+  const orderBook = useOrderCatalogue({ retailerId: validRetailerId, userId });
+  const applyOrderBook = orderBook.apply;
+  const cachedProducts = useMemo(() => applyOrderBook(masterProducts), [applyOrderBook, masterProducts]);
   const validVisitId = visitId && visitId.length > 1 ? visitId : null;
 
   // Retailer visit tracking states
@@ -398,6 +457,12 @@ export const OrderEntry = () => {
   const hasRecordedFirstInteraction = useRef(false);
 
   // Attendance gate state - block order entry until attendance is marked
+  /* Whether attendance is required before an order is a configured rule, not
+     a fact about this screen. It can be softened to a warning or switched off
+     for a profile, a user or a distributor without a deploy. */
+  const { gates: orderGates, loading: gatesLoading } = useGatesFor('order_create');
+  const attendanceGate = orderGates.find((g) => g.requirement === 'attendance_marked');
+
   const [attendanceChecked, setAttendanceChecked] = useState(false);
   const [hasAttendance, setHasAttendance] = useState(false);
   const [checkingAttendance, setCheckingAttendance] = useState(true);
@@ -494,6 +559,16 @@ export const OrderEntry = () => {
         setCheckingAttendance(false);
         return;
       }
+      // Still resolving the rules. Not knowing yet is not the same as there
+      // being no rule, so wait rather than letting the order through.
+      if (gatesLoading) return;
+      // No gate for this person: nothing to check, and no round trip to make.
+      if (!attendanceGate) {
+        setHasAttendance(true);
+        setAttendanceChecked(true);
+        setCheckingAttendance(false);
+        return;
+      }
       if (!userId) {
         setCheckingAttendance(false);
         return;
@@ -525,7 +600,7 @@ export const OrderEntry = () => {
     };
     
     checkAttendance();
-  }, [userId, isAdminEdit]);
+  }, [userId, isAdminEdit, gatesLoading, attendanceGate]);
 
   // Global click handler - ANY click/touch inside Order Entry page triggers check-in
   const handlePageInteraction = useCallback(() => {
@@ -722,7 +797,7 @@ export const OrderEntry = () => {
         if (isEmpty) {
           const { data: items, error: itemsError } = await supabase
             .from('order_items')
-            .select('id, product_id, variant_id, product_name, category, rate, unit, quantity, total, hsn_code, uom_id, uom_code, conversion_to_base, original_rate, discount_amount')
+            .select('id, product_id, variant_id, product_name, category, rate, unit, quantity, total, hsn_code, uom_id, uom_code, conversion_to_base, original_rate, discount_amount, products:product_id(category_id)')
             .eq('order_id', editOrderId);
           if (itemsError) {
             console.error('[OrderEntry][edit] failed to load original order_items:', itemsError);
@@ -754,6 +829,7 @@ export const OrderEntry = () => {
               id: cartId,
               name: it.product_name,
               category: it.category || '',
+              category_id: it.products?.category_id ?? liveProduct?.category_id ?? null,
               rate: Number(it.rate) || 0,
               unit: it.unit || 'pcs',
               quantity: Number(it.quantity) || 0,
@@ -1000,7 +1076,7 @@ export const OrderEntry = () => {
   // Map cached products ONLY when Grid mode is used (keeps initial Table load fast)
   useEffect(() => {
     if (orderMode !== "grid") return;
-    if (!cachedProducts || cachedProducts.length === 0) return;
+    if (!masterProducts || masterProducts.length === 0) return;
 
     const run = () => {
       try {
@@ -1024,6 +1100,7 @@ export const OrderEntry = () => {
             id: p.id,
             name: p.name,
             category: categoryName,
+            category_id: p.category_id ?? null,
             rate: p.rate,
             unit: p.unit,
             base_unit: p.base_unit,
@@ -1072,7 +1149,7 @@ export const OrderEntry = () => {
     const ric = (window as any).requestIdleCallback as undefined | ((cb: () => void) => void);
     if (ric) ric(run);
     else setTimeout(run, 0);
-  }, [cachedProducts, orderMode]);
+  }, [cachedProducts, masterProducts, orderMode]);
 
   // Real-time subscriptions DISABLED for performance
   // Products load from cache instantly and sync in background
@@ -1293,7 +1370,7 @@ export const OrderEntry = () => {
       return `${scheme.name} (${scheme.discount_percentage}% off)`;
     }
     if (scheme.discount_amount) {
-      return `${scheme.name} (₹${scheme.discount_amount} off)`;
+      return `${scheme.name} (${format(scheme.discount_amount)} off)`;
     }
     return scheme.name;
   };
@@ -1305,7 +1382,7 @@ export const OrderEntry = () => {
       if (scheme.discount_percentage) {
         return `${conditionText}, get ${scheme.discount_percentage}% off`;
       } else if (scheme.discount_amount) {
-        return `${conditionText}, get ₹${scheme.discount_amount} off`;
+        return `${conditionText}, get ${format(scheme.discount_amount)} off`;
       }
     } else if (scheme.scheme_type === 'buy_get') {
       return `${conditionText}, get ${scheme.free_quantity} free`;
@@ -1313,71 +1390,13 @@ export const OrderEntry = () => {
     return scheme.description || 'Special offer';
   };
 
-  // Helper function to calculate scheme discount
+  // Same order-wide result is used by all grid lines; never stack every matching offer.
   const calculateSchemeDiscount = (productId: string, variantId: string | null, quantity: number, basePrice: number) => {
-    // Validate inputs
-    const safeQuantity = Number(quantity) || 0;
-    const safeBasePrice = Number(basePrice) || 0;
-    const applicableSchemes = schemes.filter(scheme => scheme.product_id === productId && (scheme.variant_id === variantId || scheme.variant_id === null));
-    console.log('Calculating scheme discount:', {
-      productId,
-      variantId,
-      quantity: safeQuantity,
-      basePrice: safeBasePrice,
-      availableSchemes: applicableSchemes.map(s => ({
-        id: s.id,
-        name: s.name,
-        variant_id: s.variant_id,
-        condition_quantity: s.condition_quantity,
-        quantity_condition_type: s.quantity_condition_type,
-        discount_percentage: s.discount_percentage,
-        scheme_type: s.scheme_type
-      }))
-    });
-    let totalDiscount = 0;
-    let freeQuantity = 0;
-    applicableSchemes.forEach(scheme => {
-      const conditionQty = Number(scheme.condition_quantity) || 0;
-      // Fix condition logic: "more_than" should check >= not just >
-      const meetsCondition = scheme.quantity_condition_type === 'more_than' ? safeQuantity >= conditionQty // Changed from > to >=
-      : safeQuantity === conditionQty;
-      console.log('Scheme condition check:', {
-        schemeName: scheme.name,
-        conditionType: scheme.quantity_condition_type,
-        conditionQty,
-        actualQty: safeQuantity,
-        meetsCondition
-      });
-      if (meetsCondition) {
-        if (scheme.scheme_type === 'discount' || scheme.scheme_type === 'volume_discount') {
-          const discountPct = Number(scheme.discount_percentage) || 0;
-          const discountAmt = Number(scheme.discount_amount) || 0;
-          if (discountPct > 0) {
-            const schemeDiscount = safeBasePrice * safeQuantity * discountPct / 100;
-            totalDiscount += schemeDiscount;
-            console.log('Applied percentage discount:', {
-              discountPct,
-              schemeDiscount,
-              totalDiscount
-            });
-          } else if (discountAmt > 0) {
-            totalDiscount += discountAmt;
-            console.log('Applied fixed discount:', {
-              discountAmt,
-              totalDiscount
-            });
-          }
-        } else if (scheme.scheme_type === 'buy_get') {
-          freeQuantity += Number(scheme.free_quantity) || 0;
-        }
-      }
-    });
-    const result = {
-      totalDiscount: Number(totalDiscount) || 0,
-      freeQuantity: Number(freeQuantity) || 0
+    const id = variantId ? `${productId}_variant_${variantId}` : productId;
+    return {
+      totalDiscount: gridOrderCalculation.itemDiscounts[id] || 0,
+      freeQuantity: gridOrderCalculation.appliedSchemes.flatMap(s => s.free_items || []).filter(f => f.product_id === productId && (f.variant_id || null) === variantId).reduce((sum, f) => sum + f.quantity, 0),
     };
-    console.log('Final scheme calculation result:', result);
-    return result;
   };
 
   // Function to save stock data to database
@@ -1467,6 +1486,17 @@ export const OrderEntry = () => {
       return;
     }
 
+    // Van stock at zero means there's physically nothing in the van to sell --
+    // block the order instead of letting it through and going negative.
+    if (stockQuantity <= 0) {
+      toast({
+        title: "Out of Stock",
+        description: `${displayProduct.name} has no stock left in the van. Update Van Stock before ordering this product.`,
+        variant: "destructive"
+      });
+      return;
+    }
+
     // Apply unit conversion to get correct price
     let effectiveRate = Number(displayProduct.rate);
     const selectedUnit = selectedUnits[product.id] || product.unit || 'kg';
@@ -1542,7 +1572,7 @@ export const OrderEntry = () => {
         return newCart;
       });
     }
-    const schemeMessage = totalDiscount > 0 ? ` (Saved ₹${totalDiscount.toFixed(2)})` : '';
+    const schemeMessage = totalDiscount > 0 ? ` (Saved ${format(totalDiscount)})` : '';
     const freeMessage = freeQuantity > 0 ? ` + ${freeQuantity} free` : '';
 
     // Save stock data if stock quantity is provided
@@ -1556,40 +1586,9 @@ export const OrderEntry = () => {
   };
   const handleBulkCartUpdate = (items: CartItem[]) => {
     console.log('Bulk update from TableOrderForm:', items);
-    // 1) Update cart by replacing quantities/totals for incoming items
-    setCart(prev => {
-      const newCart = [...prev];
-      items.forEach(item => {
-        const existingIndex = newCart.findIndex(cartItem => cartItem.id === item.id);
-        if (existingIndex >= 0) {
-          newCart[existingIndex] = {
-            ...newCart[existingIndex],
-            quantity: item.quantity,
-            total: item.total,
-            closingStock: item.closingStock
-          };
-        } else if (item.quantity > 0) {
-          newCart.push(item);
-        }
-      });
-      // Also remove any items that now have zero quantity
-      return newCart.filter(ci => ci.quantity > 0);
-    });
-
-    // 2) Sync "Current" selection values immediately
-    setQuantities(prev => {
-      const updated = {
-        ...prev
-      };
-      items.forEach(it => {
-        if (it.quantity > 0) {
-          updated[it.id] = it.quantity;
-        } else {
-          delete updated[it.id];
-        }
-      });
-      return updated;
-    });
+    // The table snapshot is authoritative, including removed lines and exact identities.
+    setCart(items.filter(item => item.quantity > 0));
+    setQuantities(Object.fromEntries(items.filter(item => item.quantity > 0).map(item => [item.id, item.quantity])));
 
     // 3) Sync closing stock values as well
     setClosingStocks(prev => {
@@ -1662,46 +1661,11 @@ export const OrderEntry = () => {
   const getSelectionValue = () => {
     // In table mode, rely on cart snapshot from TableOrderForm for immediate header updates
     if (orderMode === "table") {
-      const cartTotal = cart.reduce((sum, item) => sum + (Number(item.total) || Number(item.rate) * Number(item.quantity) || 0), 0);
+      if (tableSchemeContext?.calculation) return tableSchemeContext.calculation.finalTotal;
+      const cartTotal = cart.reduce((sum, item) => sum + (Number.isFinite(Number(item.total)) ? Number(item.total) : Number(item.rate) * Number(item.quantity) || 0), 0);
       return Number(cartTotal) || 0;
     }
-    let total = 0;
-
-    // Include all products regardless of category to match cart behavior
-    products.forEach(product => {
-      // Check base product quantity
-      const baseQty = Number(quantities[product.id]) || 0;
-      if (baseQty > 0) {
-        const productRate = Number(product.rate) || 0;
-        const {
-          totalDiscount
-        } = calculateSchemeDiscount(product.id, null, baseQty, productRate);
-        const discountValue = Number(totalDiscount) || 0;
-        const subtotal = baseQty * productRate - discountValue;
-        total += Number(subtotal) || 0;
-      }
-
-      // Check all variant quantities using composite IDs
-      if (product.variants) {
-        product.variants.forEach(variant => {
-          const variantCompositeId = `${product.id}_variant_${variant.id}`;
-          const variantQty = Number(quantities[variantCompositeId]) || 0;
-          if (variantQty > 0) {
-            const basePrice = Number(variant.price) || 0;
-            const discountPct = Number(variant.discount_percentage) || 0;
-            const discountAmt = Number(variant.discount_amount) || 0;
-            const variantPrice = discountPct > 0 ? basePrice - basePrice * discountPct / 100 : discountAmt > 0 ? basePrice - discountAmt : basePrice;
-            const {
-              totalDiscount
-            } = calculateSchemeDiscount(product.id, variant.id, variantQty, variantPrice);
-            const discountValue = Number(totalDiscount) || 0;
-            const subtotal = variantQty * variantPrice - discountValue;
-            total += Number(subtotal) || 0;
-          }
-        });
-      }
-    });
-    return Number(total) || 0;
+    return gridOrderCalculation.finalTotal;
   };
 
   // Get total selected items count
@@ -1733,17 +1697,17 @@ export const OrderEntry = () => {
         const product = products.find(p => p.id === baseId);
         const savings = Math.max(0, Number(ci.rate) * Number(ci.quantity) - Number(ci.total || 0));
         const appliedOffers: string[] = [];
-        if (savings > 0) appliedOffers.push(`Savings: ₹${savings.toFixed(2)}`);
+        if (savings > 0) appliedOffers.push(`Savings: ${format(savings)}`);
         return {
           id: ci.id,
           variantName: ci.name,
           selectedItem: ci.name,
           quantity: Number(ci.quantity) || 0,
           rate: Number(ci.rate) || 0,
-          totalPrice: Number(ci.total) || Number(ci.rate) * Number(ci.quantity) || 0,
+          totalPrice: tableSchemeContext?.calculation ? Math.max(0, Number(ci.rate) * Number(ci.quantity) - (tableSchemeContext.calculation.itemDiscounts[ci.id] || 0)) : Number.isFinite(Number(ci.total)) ? Number(ci.total) : Number(ci.rate) * Number(ci.quantity) || 0,
           savings,
           appliedOffers,
-          unit: product?.unit || 'piece'
+          unit: ci.unit || product?.unit || 'piece'
         };
       });
       const totalSavings = items.reduce((s, it) => s + (Number(it.savings) || 0), 0);
@@ -1761,7 +1725,9 @@ export const OrderEntry = () => {
       // Check base product quantity
       const baseQty = quantities[product.id] || 0;
       if (baseQty > 0) {
-        const total = baseQty * product.rate;
+        const currentLine = gridSchemeItems.find(line => line.id === product.id);
+        const effectiveRate = currentLine?.rate ?? product.rate;
+        const total = baseQty * effectiveRate;
         const {
           totalDiscount
         } = calculateSchemeDiscount(product.id, null, baseQty, product.rate);
@@ -1771,10 +1737,11 @@ export const OrderEntry = () => {
           variantName: product.name,
           selectedItem: product.name,
           quantity: baseQty,
-          rate: product.rate,
+          rate: effectiveRate,
+          unit: currentLine?.unit || product.unit,
           totalPrice: total - totalDiscount,
           savings: totalDiscount,
-          appliedOffers: totalDiscount > 0 ? [`Scheme discount: ₹${totalDiscount.toFixed(2)}`] : []
+          appliedOffers: totalDiscount > 0 ? [`Scheme discount: ${format(totalDiscount)}`] : []
         });
       }
 
@@ -1785,7 +1752,8 @@ export const OrderEntry = () => {
           const variantCompositeId = `${product.id}_variant_${variant.id}`;
           const variantQty = quantities[variantCompositeId] || 0;
           if (variantQty > 0) {
-            const variantPrice = variant.discount_percentage > 0 ? variant.price - variant.price * variant.discount_percentage / 100 : variant.discount_amount > 0 ? variant.price - variant.discount_amount : variant.price;
+            const currentLine = gridSchemeItems.find(line => line.id === variantCompositeId);
+            const variantPrice = currentLine?.rate ?? (variant.discount_percentage > 0 ? variant.price - variant.price * variant.discount_percentage / 100 : variant.discount_amount > 0 ? variant.price - variant.discount_amount : variant.price);
             const variantSavings = variant.discount_percentage > 0 ? variant.price * variant.discount_percentage / 100 : variant.discount_amount;
             const baseTotal = variantQty * variantPrice;
             const {
@@ -1794,18 +1762,18 @@ export const OrderEntry = () => {
             totalSavings += variantSavings * variantQty + totalDiscount;
             const appliedOffers = [] as string[];
             if (variantSavings > 0) {
-              appliedOffers.push(`Variant discount: ₹${(variantSavings * variantQty).toFixed(2)}`);
+              appliedOffers.push(`Variant discount: ${format(variantSavings * variantQty)}`);
             }
             if (totalDiscount > 0) {
-              appliedOffers.push(`Scheme discount: ₹${totalDiscount.toFixed(2)}`);
+              appliedOffers.push(`Scheme discount: ${format(totalDiscount)}`);
             }
             items.push({
               id: `${product.id}_variant_${variant.id}`,
               variantName: variant.variant_name,
               selectedItem: variant.variant_name,
               quantity: variantQty,
-              rate: variant.price,
-              // Use original price, not discounted
+              rate: variantPrice,
+              unit: currentLine?.unit || product.unit,
               totalPrice: baseTotal - totalDiscount,
               savings: variantSavings * variantQty + totalDiscount,
               appliedOffers
@@ -1846,32 +1814,18 @@ export const OrderEntry = () => {
       const isVariant = item.id.includes('_variant_');
       const variantId = isVariant ? item.id.split('_variant_')[1] : null;
 
-      // Find applicable schemes for discount calculation
-      const applicableSchemes = schemes.filter(scheme => scheme.product_id === baseProductId && (scheme.variant_id === variantId || scheme.variant_id === null));
-
-      // Get the active scheme (if any)
-      const activeScheme = applicableSchemes.find(scheme => {
-        const meetsCondition = scheme.quantity_condition_type === 'more_than' ? item.quantity > scheme.condition_quantity : item.quantity === scheme.condition_quantity;
-        return meetsCondition;
-      });
       const cartItem: CartItem = {
         id: item.id,
         name: item.selectedItem,
         category: product?.category || "Unknown",
+        category_id: product?.category_id ?? null,
         rate: item.rate,
-        unit: product?.unit || "piece",
+        unit: item.unit || product?.unit || "piece",
         quantity: item.quantity,
         total: item.totalPrice,
-        // Add scheme information for discount calculations
-        ...(activeScheme && {
-          schemeConditionQuantity: activeScheme.condition_quantity,
-          schemeDiscountPercentage: activeScheme.discount_percentage || 0,
-          schemes: [{
-            is_active: true,
-            condition_quantity: activeScheme.condition_quantity,
-            discount_percentage: activeScheme.discount_percentage || 0
-          }]
-        })
+        product_id: baseProductId,
+        variant_id: variantId,
+        schemes: [],
       };
       newCartItems.push(cartItem);
     });
@@ -1912,33 +1866,19 @@ export const OrderEntry = () => {
       const isVariant = item.id.includes('_variant_');
       const variantId = isVariant ? item.id.split('_variant_')[1] : null;
 
-      // Find applicable schemes for discount calculation
-      const applicableSchemes = schemes.filter(scheme => scheme.product_id === baseProductId && (scheme.variant_id === variantId || scheme.variant_id === null));
-
-      // Get the active scheme (if any)
-      const activeScheme = applicableSchemes.find(scheme => {
-        const meetsCondition = scheme.quantity_condition_type === 'more_than' ? item.quantity > scheme.condition_quantity : item.quantity === scheme.condition_quantity;
-        return meetsCondition;
-      });
       const cartItem: CartItem = {
         id: item.id,
         name: item.selectedItem,
         category: product?.category || "Unknown",
+        category_id: product?.category_id ?? null,
         rate: item.rate,
-        unit: product?.unit || "piece",
+        unit: item.unit || product?.unit || "piece",
         base_unit: product?.base_unit, // Include base_unit for proper invoice calculations
         quantity: item.quantity,
         total: item.totalPrice,
-        // Add scheme information for discount calculations
-        ...(activeScheme && {
-          schemeConditionQuantity: activeScheme.condition_quantity,
-          schemeDiscountPercentage: activeScheme.discount_percentage || 0,
-          schemes: [{
-            is_active: true,
-            condition_quantity: activeScheme.condition_quantity,
-            discount_percentage: activeScheme.discount_percentage || 0
-          }]
-        })
+        product_id: baseProductId,
+        variant_id: variantId,
+        schemes: [],
       };
       newCartItems.push(cartItem);
     });
@@ -1996,8 +1936,8 @@ export const OrderEntry = () => {
     setShowSchemeModal(true);
   };
 
-  // Show loading while checking attendance
-  if (checkingAttendance) {
+  // Show loading while the rules and the attendance record are being read
+  if (checkingAttendance || gatesLoading) {
     return (
       <Layout>
         <div className="flex items-center justify-center min-h-screen">
@@ -2008,8 +1948,9 @@ export const OrderEntry = () => {
     );
   }
 
-  // Show attendance required dialog if not marked
-  if (attendanceChecked && !hasAttendance) {
+  // Blocked only when a gate says so. A gate set to 'warn' lets the rep
+  // through and says its piece on the page instead.
+  if (attendanceChecked && !hasAttendance && strictest([attendanceGate!].filter(Boolean)) === 'block') {
     return (
       <Layout>
         <div className="flex flex-col items-center justify-center min-h-screen p-4">
@@ -2021,9 +1962,11 @@ export const OrderEntry = () => {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {/* The wording belongs to the rule, so an admin who relaxes or
+                  renames it changes what the rep is told too. */}
               <p className="text-muted-foreground">
-                You need to mark your attendance before placing orders. 
-                Please start your day first.
+                {attendanceGate?.message
+                  ?? 'You need to mark your attendance before placing orders.'}
               </p>
               <div className="flex flex-col gap-2">
                 <Button 
@@ -2048,7 +1991,26 @@ export const OrderEntry = () => {
     );
   }
 
+  /* Set to 'warn', the same unmet rule says its piece and gets out of the way.
+     This is the setting that lets a rule be relaxed and watched for a week
+     before anyone switches it off for good. */
+  const attendanceWarning = attendanceChecked && !hasAttendance
+    && attendanceGate && attendanceGate.enforcement === 'warn' ? (
+      <div className="mx-4 mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3
+                      flex items-start gap-2">
+        <AlertCircle className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm">{attendanceGate.message}</p>
+          <Button variant="link" className="h-auto p-0 text-xs"
+            onClick={() => navigate('/attendance')}>
+            Mark attendance
+          </Button>
+        </div>
+      </div>
+    ) : null;
+
   return <Layout>
+    {attendanceWarning}
     <div 
       className="min-h-screen bg-background pb-20 pt-2"
       onClick={handlePageInteraction}
@@ -2133,9 +2095,9 @@ export const OrderEntry = () => {
                 }
               }} className="text-primary-foreground hover:bg-primary-foreground/20 h-auto p-1.5 sm:p-2 min-w-[50px] sm:min-w-[60px]" disabled={getSelectionValue() === 0}>
                   <div className="text-center">
-                    <p className="text-[9px] sm:text-[10px] text-primary-foreground/80 leading-tight">Current</p>
+                    <p className="text-[9px] sm:text-[10px] text-primary-foreground/80 leading-tight">Current ({txnCurrency})</p>
                     <p className="text-xs sm:text-sm font-bold leading-tight break-all">
-                      ₹{getSelectionValue().toLocaleString()}
+                      {format(getSelectionValue())}
                     </p>
                   </div>
                 </Button>
@@ -2194,6 +2156,8 @@ export const OrderEntry = () => {
                 </Button>
               </div>
               
+              <PriceBookNotice message={orderBook.message} />
+
               {/* Row 2: Voice Order + Smart Basket */}
               <div className="flex gap-1.5">
                 <VoiceOrderAssistant
@@ -2274,21 +2238,8 @@ export const OrderEntry = () => {
                   <RotateCcw size={12} className="mr-0.5" />
                   Returns
                 </Button>
-                <Button 
-                  variant={orderMode === "no-order" ? "default" : "outline"} 
-                  onClick={() => {
-                    setOrderMode("no-order");
-                    // Record action for time tracking - first call = check-in, subsequent = check-out update
-                    recordAction('order').catch(() => {});
-                  }}
-                  className="flex-1 h-7 text-xs" 
-                  size="sm"
-                >
-                  <XCircle size={12} className="mr-0.5" />
-                  No Order
-                </Button>
-                <Button 
-                  variant={orderMode === "competition" ? "default" : "outline"} 
+                <Button
+                  variant={orderMode === "competition" ? "default" : "outline"}
                   onClick={() => {
                     setOrderMode("competition");
                     // Record action for time tracking - first call = check-in, subsequent = check-out update
@@ -2309,8 +2260,21 @@ export const OrderEntry = () => {
             (ai-pitch-suggestions edge function); Take Action auto-fills the
             suggested lines via the same path Voice/Smart Basket use. */}
         {validRetailerId && (orderMode === "grid" || orderMode === "table") && (
+          <PitchSuggestionsErrorBoundary resetKey={validRetailerId}>
           <PitchSuggestionsCard
             retailerId={validRetailerId}
+            schemeContext={orderMode === "table" ? tableSchemeContext : gridSchemeContext}
+            orderedKeys={(orderMode === "table" ? tableSchemeContext?.items || [] : gridSchemeItems).filter(item => item.quantity > 0).map(item => pitchOrderKey(item.product_id || item.id, item.variant_id))}
+            onRemove={({ productId, variantId }) => {
+              // Exact-line removal: table mode removes the row through the
+              // form's cart-sync path; grid mode zeroes the quantity key.
+              if (orderMode === "table" && tableFormRef.current) {
+                tableFormRef.current.removeProduct(productId, variantId);
+              } else {
+                const key = variantId ? `${productId}_variant_${variantId}` : productId;
+                handleQuantityChange(key, 0);
+              }
+            }}
             onAutoFill={(results) => {
               // Resolve each suggestion against the SAME product list the
               // table form uses. Suggestions built from order history can
@@ -2329,26 +2293,25 @@ export const OrderEntry = () => {
                 let variantId: string | undefined;
                 let variantName: string | undefined;
 
+                // Exact variant chosen by the suggestion: keep it, never fall
+                // back to the parent product.
+                if (result.variantId) {
+                  const parent = list.find(p => (p.variants || []).some((v: any) => v.id === result.variantId));
+                  const v = parent ? (parent.variants || []).find((v: any) => v.id === result.variantId) : undefined;
+                  if (parent && v) {
+                    resolved.push({ ...result, productId: parent.id, variantId: v.id, variantName: v.variant_name });
+                  } else {
+                    skipped.push(result.variantName || result.productName);
+                  }
+                  return;
+                }
+
                 if (!match) {
                   match = list.find(p => (p.variants || []).some((v: any) => v.id === result.productId));
                   if (match) {
                     const v = (match.variants || []).find((v: any) => v.id === result.productId);
                     variantId = v?.id;
                     variantName = v?.variant_name;
-                  }
-                }
-                if (!match) {
-                  match = list.find(p => norm(p.name) === norm(result.productName));
-                }
-                if (!match) {
-                  for (const p of list) {
-                    const v = (p.variants || []).find((v: any) => norm(v.variant_name) === norm(result.productName));
-                    if (v) {
-                      match = p;
-                      variantId = v.id;
-                      variantName = v.variant_name;
-                      break;
-                    }
                   }
                 }
 
@@ -2361,17 +2324,21 @@ export const OrderEntry = () => {
 
               if (resolved.length > 0) {
                 if (orderMode === "table" && tableFormRef.current) {
-                  tableFormRef.current.applyVoiceAutoFill(resolved);
+                  tableFormRef.current.applyPitchAutoFill(resolved);
                 } else {
                   resolved.forEach(result => {
-                    handleQuantityChange(result.productId, result.quantity);
+                    const key = result.variantId ? `${result.productId}_variant_${result.variantId}` : result.productId;
+                    if (result.variantId) handleVariantChange(result.productId, result.variantId);
+                    handleQuantityChange(key, result.quantity);
                     if (result.unit) {
                       setSelectedUnits(prev => ({
                         ...prev,
-                        [result.productId]: result.unit
+                        [key]: result.unit
                       }));
                     }
                   });
+                  const pitchIds = [...new Set(resolved.map(r => r.schemeId).filter((id): id is string => Boolean(id) && eligibleGridSchemes.some(s => s.id === id)))];
+                  if (pitchIds.length) gridAutomatic.replaceSchemes(retainManualSchemes(pitchIds, gridAutomatic.appliedSchemeIds, eligibleGridSchemes, gridAutomatic.policies));
                 }
               }
 
@@ -2391,10 +2358,11 @@ export const OrderEntry = () => {
               }
             }}
           />
+          </PitchSuggestionsErrorBoundary>
         )}
 
         {/* Search Bar - Compact */}
-        
+
 
         {orderMode === "return-stock" ? <>
             {/* Return Stock Section */}
@@ -2405,208 +2373,6 @@ export const OrderEntry = () => {
           });
           setOrderMode("grid");
         }} />
-          </> : orderMode === "no-order" ? <>
-            {/* No Order Section */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-lg">Select No Order Reason</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {[{
-              value: "over-stocked",
-              label: "Over Stocked",
-              description: "Retailer has sufficient inventory",
-              icon: Package,
-              color: "text-warning"
-            }, {
-              value: "owner-not-available",
-              label: "Owner Not Available",
-              description: "Decision maker is not present",
-              icon: UserX,
-              color: "text-muted-foreground"
-            }, {
-              value: "store-closed",
-              label: "Store Closed",
-              description: "Store is temporarily closed",
-              icon: DoorClosed,
-              color: "text-destructive"
-            }, {
-              value: "permanently-closed",
-              label: "Permanently Closed",
-              description: "Store has shut down permanently",
-              icon: XCircle,
-              color: "text-destructive"
-            }, {
-              value: "other",
-              label: "Other",
-              description: "Specify a custom reason",
-              icon: MessageSquare,
-              color: "text-primary"
-            }].map(reason => {
-              const IconComponent = reason.icon;
-              return <Card 
-                key={reason.value} 
-                className={`cursor-pointer transition-all duration-200 hover:shadow-md ${noOrderReason === reason.value ? 'ring-2 ring-primary bg-primary/5' : 'hover:border-primary/50'}`} 
-                onClick={(e) => {
-                  e.preventDefault();
-                  console.log('No order reason clicked:', reason.value);
-                  
-                  // Mark as selected
-                  setNoOrderReason(reason.value);
-                  
-                  if (reason.value === "over-stocked") {
-                    setShowOverstockPrompt(true);
-                  }
-                  
-                  // Reset custom reason if switching away from "other"
-                  if (reason.value !== "other") {
-                    setCustomNoOrderReason("");
-                  }
-                }}>
-                      <CardContent className="p-4">
-                        <div className="flex items-center gap-3">
-                          <IconComponent className={`size-5 ${reason.color}`} />
-                          <div className="flex-1">
-                            <h4 className="font-medium text-card-foreground">{reason.label}</h4>
-                            <p className="text-sm text-muted-foreground">{reason.description}</p>
-                          </div>
-                          {noOrderReason === reason.value && (
-                            <Check className="size-5 text-primary" />
-                          )}
-                        </div>
-                      </CardContent>
-                    </Card>;
-            })}
-            
-            {/* Show input field when "Other" is selected */}
-            {noOrderReason === "other" && (
-              <div className="space-y-2 mt-4">
-                <label className="text-sm font-medium text-foreground">Enter Reason</label>
-                <Input
-                  placeholder="Type your reason here..."
-                  value={customNoOrderReason}
-                  onChange={(e) => setCustomNoOrderReason(e.target.value)}
-                  className="w-full"
-                  autoFocus
-                />
-              </div>
-            )}
-            
-            {/* Show submit button when any reason is selected */}
-            {noOrderReason && (
-              <Button 
-                onClick={async (e) => {
-                  e.preventDefault();
-                  
-                  // Prevent double-click
-                  if (noOrderSubmitting) return;
-                  setNoOrderSubmitting(true);
-                  
-                  console.log('🔴 NO ORDER: Submit clicked (LOCAL-FIRST)', { 
-                    noOrderReason, 
-                    customNoOrderReason,
-                    visitId,
-                    retailerId
-                  });
-                  
-                  const finalReason = noOrderReason === "other" ? customNoOrderReason.trim() : noOrderReason;
-                  
-                  if (!finalReason) {
-                    toast({
-                      title: "Error",
-                      description: "Please enter a reason",
-                      variant: "destructive"
-                    });
-                    setNoOrderSubmitting(false);
-                    return;
-                  }
-                  
-                  if (!retailerId) {
-                    toast({
-                      title: "Error",
-                      description: "Retailer ID is missing",
-                      variant: "destructive"
-                    });
-                    setNoOrderSubmitting(false);
-                    return;
-                  }
-                  
-                  if (!userId) {
-                    toast({
-                      title: "Error",
-                      description: "User not authenticated. Please log in again.",
-                      variant: "destructive"
-                    });
-                    setNoOrderSubmitting(false);
-                    return;
-                  }
-                  
-                  try {
-                    // Use LOCAL-FIRST pattern for instant response
-                    const { submitNoOrderLocalFirst } = await import('@/utils/noOrderUtils');
-                    
-                    const today = getLocalDateString();
-                    
-                    await submitNoOrderLocalFirst({
-                      visitId,
-                      retailerId,
-                      userId,
-                      reason: finalReason,
-                      today
-                    });
-                    
-                    // Clear cart storage
-                    try {
-                      const storageKey = validVisitId && validRetailerId 
-                        ? `order_cart:${validVisitId}:${validRetailerId}` 
-                        : validRetailerId 
-                          ? `order_cart:temp:${validRetailerId}` 
-                          : 'order_cart:fallback';
-                      localStorage.removeItem(storageKey);
-                    } catch (storageError) {
-                      console.log('⚠️ Cart clear skipped:', storageError);
-                    }
-                    
-                    // Show success immediately
-                    toast({
-                      title: "✅ Visit Marked as Unproductive",
-                      description: `Reason: ${finalReason.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}`,
-                      duration: 3000
-                    });
-                    
-                    setNoOrderSubmitting(false);
-                    
-                    // Navigate immediately - no waiting for network
-                    setTimeout(() => {
-                      navigate("/visits/retailers");
-                    }, 100);
-                    
-                  } catch (error: any) {
-                    console.error('🔴 NO ORDER: Error:', error);
-                    toast({
-                      title: "Failed to Save",
-                      description: error?.message || "Please try again",
-                      variant: "destructive"
-                    });
-                    setNoOrderSubmitting(false);
-                  }
-                }}
-                className="w-full mt-4"
-                size="lg"
-                disabled={noOrderSubmitting}
-              >
-                {noOrderSubmitting ? (
-                  <>
-                    <span className="animate-spin mr-2">⏳</span>
-                    Saving...
-                  </>
-                ) : (
-                  "Submit No Order Reason"
-                )}
-              </Button>
-            )}
-              </CardContent>
-            </Card>
           </> : orderMode === "competition" ? <>
             {/* Competition Section */}
             <CompetitionDataForm 
@@ -2675,7 +2441,7 @@ export const OrderEntry = () => {
                       <p className="text-xs text-muted-foreground">{product.category}</p>
                       {displayProduct.sku && <p className="text-xs text-blue-600 font-mono">SKU: {displayProduct.sku}</p>}
                       <p className="text-base font-bold text-primary">
-                        Total: ₹{(() => {
+                        Total: {(() => {
                           let total = 0;
 
                           // Calculate base product total
@@ -2701,14 +2467,14 @@ export const OrderEntry = () => {
                               }
                             });
                           }
-                          return total > 0 ? total.toLocaleString() : "0";
+                          return format(total > 0 ? total : 0);
                         })()}
                       </p>
                       
                       {savingsAmount > 0 && (
                         <>
                           <p className="text-xs text-green-600 font-semibold">
-                            You save ₹{savingsAmount.toFixed(2)}
+                            You save {format(savingsAmount)}
                           </p>
                           {getAppliedSchemeName(product.id) && (
                             <div className="flex items-center gap-1 text-[10px] text-orange-600">
@@ -2718,6 +2484,19 @@ export const OrderEntry = () => {
                           )}
                         </>
                       )}
+                      {!(gridOrderCalculation.itemDiscounts[product.id] > 0) && (() => {
+                        const currentLine = gridSchemeItems.find(line => line.id === product.id);
+                        if (!currentLine || currentLine.quantity <= 0) return null;
+                        const near = nearMissScheme(currentLine, eligibleGridSchemes);
+                        if (!near) return null;
+                        const nearScheme = eligibleGridSchemes.find(s => s.id === near.schemeId);
+                        return (
+                          <div className="flex items-center gap-1 text-[10px] text-amber-600">
+                            <Gift size={10} />
+                            <span>Add {near.qtyNeeded}{near.unit ? ` ${near.unit}` : ''} more to unlock {nearScheme?.name || 'a scheme'}</span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     
                   </div>
@@ -2761,11 +2540,11 @@ export const OrderEntry = () => {
                                 }
                                 const pricePerUnit = product.rate * conversionFactor;
                                 return conversionFactor !== 1 ? <div className="flex flex-col">
-                                    <span>₹{pricePerUnit.toFixed(2)}</span>
+                                    <span>{format(pricePerUnit)}</span>
                                     <span className="text-[9px] text-muted-foreground">
-                                      (₹{product.rate.toFixed(2)}/{baseUnit})
+                                      ({format(product.rate)}/{baseUnit})
                                     </span>
-                                  </div> : `₹${product.rate % 1 === 0 ? product.rate.toString() : product.rate.toFixed(2)}`;
+                                  </div> : `${format(product.rate)}`;
                               })()}
                             </div>
                             <div>
@@ -2854,12 +2633,12 @@ export const OrderEntry = () => {
                                       const pricePerUnit = variantPrice * conversionFactor;
                                       return conversionFactor !== 1 ? (
                                         <div className="flex flex-col">
-                                          <span>₹{pricePerUnit.toFixed(2)}</span>
+                                          <span>{format(pricePerUnit)}</span>
                                           <span className="text-[9px] text-muted-foreground">
-                                            (₹{variantPrice.toFixed(2)}/{baseUnit})
+                                            ({format(variantPrice)}/{baseUnit})
                                           </span>
                                         </div>
-                                      ) : `₹${variantPrice % 1 === 0 ? variantPrice.toString() : variantPrice.toFixed(2)}`;
+                                      ) : `${format(variantPrice)}`;
                                     })()}
                                   </div>
                                   <div>
@@ -2927,7 +2706,7 @@ export const OrderEntry = () => {
                          
                          <div className="grid grid-cols-4 gap-1 p-2 text-xs border-t">
                            <div className="text-xs">{product.name}</div>
-                           <div className="font-medium">₹{product.rate % 1 === 0 ? product.rate.toString() : product.rate.toFixed(2)}</div>
+                           <div className="font-medium">{format(product.rate)}</div>
                            <div>
                              <Input type="number" placeholder="0" value={quantities[product.id] || ""} onChange={e => {
                             const qty = parseInt(e.target.value) || 0;
@@ -3004,6 +2783,7 @@ export const OrderEntry = () => {
                               id: `${product.id}_variant_${variant.id}`,
                               name: variant.variant_name,
                               category: product.category,
+                              category_id: product.category_id ?? null,
                               rate: variantPrice,
                               unit: product.unit,
                               quantity: variantQty,
@@ -3149,6 +2929,7 @@ export const OrderEntry = () => {
         loading={offlineLoading}
         onReloadProducts={reloadProductsFromMaster}
         onCartUpdate={handleBulkCartUpdate}
+        onSchemeContext={setTableSchemeContext}
         onStockUpdate={(productId, stockQuantity, productName) => {
           saveStockData(productId, stockQuantity, productName);
         }}
@@ -3156,7 +2937,7 @@ export const OrderEntry = () => {
 
         
         {/* Order Summary Modal */}
-        <OrderSummaryModal isOpen={showOrderSummary} onClose={() => setShowOrderSummary(false)} items={getSelectionDetails().items} totalAmount={getSelectionValue()} totalSavings={getSelectionDetails().totalSavings} onAddToCart={handleAddAllToCart} productName={currentProductName} />
+        <OrderSummaryModal isOpen={showOrderSummary} onClose={() => setShowOrderSummary(false)} items={getSelectionDetails().items} totalAmount={getSelectionValue()} totalSavings={getSelectionDetails().totalSavings} currency={txnCurrency} onAddToCart={handleAddAllToCart} productName={currentProductName} />
         
         {/* Scheme Details Modal */}
         <SchemeDetailsModal isOpen={showSchemeModal} onClose={() => setShowSchemeModal(false)} productName={selectedProductForScheme?.name || "Product"} schemes={filteredSchemes} />

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import { useEnabledUnits } from '@/hooks/useEnabledUnits';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -106,6 +107,14 @@ const SecondaryInvoiceCreate = () => {
     toast.success(`Imported ${newItems.length} items from order`);
   };
 
+  // An invoice line here is free text — it carries a product NAME, not a
+  // product id — so there is no per-product configuration to read. The list is
+  // therefore every unit enabled in Admin Control -> UOM Master rather than
+  // the ones one product allows. It cannot catch a wrong-but-real unit, but it
+  // does stop the free-text field that put "S", "UNIT" and stray spellings
+  // into order_items.
+  const { data: enabledUnits = [] } = useEnabledUnits();
+
   const addItem = () => {
     setItems([...items, {
       product_name: '', hsn_code: '', quantity: 1, unit: 'Piece',
@@ -201,7 +210,7 @@ const SecondaryInvoiceCreate = () => {
 
   return (
     <div className="space-y-4 pb-24">
-      <div className="flex items-center gap-3">
+      <div className="dms-page-header flex items-center gap-3">
         <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/secondary-invoices')}>
           <ArrowLeft className="h-5 w-5" />
         </Button>
@@ -297,7 +306,14 @@ const SecondaryInvoiceCreate = () => {
                   </div>
                   <div>
                     <Label className="text-xs">Unit</Label>
-                    <Input value={item.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} />
+                    <Select value={item.unit} onValueChange={v => updateItem(idx, 'unit', v)}>
+                      <SelectTrigger><SelectValue placeholder="Unit" /></SelectTrigger>
+                      <SelectContent>
+                        {enabledUnits.map(u => (
+                          <SelectItem key={u.uomId} value={u.code}>{u.code}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
                   <div>
                     <Label className="text-xs">HSN Code</Label>

@@ -118,6 +118,10 @@ export function useNetworkChildInventory(childId: string) {
         if (invRes.error) throw invRes.error;
         if (txRes.error) throw txRes.error;
         if (whRes.error) throw whRes.error;
+        // Without this the in-transit figures came back as zero on a failed
+        // request, which reads as "nothing is on its way" rather than "we do
+        // not know" -- the same shape of silence as the other three.
+        if (transitRes.error) throw transitRes.error;
 
         setRawInventory(invRes.data || []);
         setTransactions(txRes.data || []);
@@ -126,10 +130,11 @@ export function useNetworkChildInventory(childId: string) {
         // Fetch in-transit items
         const transitOrderIds = (transitRes.data || []).map((o: any) => o.id);
         if (transitOrderIds.length > 0) {
-          const { data: items } = await supabase
+          const { data: items, error: itemsError } = await supabase
             .from('primary_order_items')
             .select('product_id, product_name, quantity, received_quantity')
             .in('order_id', transitOrderIds);
+          if (itemsError) throw itemsError;
           const map: Record<string, number> = {};
           (items || []).forEach((it: any) => {
             const key = it.product_id || it.product_name;

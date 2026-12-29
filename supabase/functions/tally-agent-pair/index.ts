@@ -8,7 +8,7 @@ import {
   readJson,
   serviceClient,
   sha256,
-} from "../_shared/tally/context.ts";
+} from "../_shared/tally-classic/context.ts";
 import { normalizeTallySyncConfig } from "../_shared/tally/rules.ts";
 
 const PairSchema = z.object({

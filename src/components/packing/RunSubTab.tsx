@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { format } from 'date-fns';
 import {
   Truck, Plus, User, Clock, CheckCircle2, MapPin, Package, Loader2, Play, AlertCircle
@@ -127,7 +128,7 @@ export default function RunSubTab({ orderType, distributorId }: Props) {
     setReadyLists((lists || []).filter(l => !assignedIds.has(l.id)));
 
     // Load agents
-    const { data: profiles } = await supabase.from('profiles').select('id, full_name');
+    const { data: profiles } = await supabase.from('profiles').select('id, full_name').match(ACTIVE_PROFILE);
     setAgents((profiles || []).filter(p => p.full_name).map(p => ({ id: p.id, full_name: p.full_name || '' })));
 
     setSelectedPlIds(new Set());

@@ -9,18 +9,25 @@ interface MoveToRecycleBinParams {
   recordName?: string;
 }
 
+/**
+ * Returns the id of the bin entry it created, or null if it could not create
+ * one. Callers that only check truthiness keep working unchanged; a caller that
+ * then fails to delete the record itself can pass the id to
+ * {@link removeFromRecycleBin} so the bin does not end up claiming something was
+ * deleted when it is still there.
+ */
 export const moveToRecycleBin = async ({
   tableName,
   recordId,
   recordData,
   moduleName,
   recordName
-}: MoveToRecycleBinParams): Promise<boolean> => {
+}: MoveToRecycleBinParams): Promise<string | null> => {
   try {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw new Error("User not authenticated");
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('recycle_bin')
       .insert({
         original_table: tableName,
@@ -29,14 +36,28 @@ export const moveToRecycleBin = async ({
         deleted_by: user.id,
         module_name: moduleName,
         record_name: recordName || recordData.name || recordData.title || 'Unknown'
-      });
+      })
+      .select('id')
+      .single();
 
     if (error) throw error;
-    return true;
+    return data?.id ?? null;
   } catch (error) {
     console.error('Error moving to recycle bin:', error);
-    return false;
+    return null;
   }
+};
+
+/**
+ * Undo a {@link moveToRecycleBin} whose actual delete then failed.
+ *
+ * Nothing was ever removed in that case, so the bin entry is not a deleted
+ * record waiting to be restored — it is a lie about one, and leaving it there
+ * means a later "restore" tries to re-insert a row that never left.
+ */
+export const removeFromRecycleBin = async (recycleBinId: string): Promise<void> => {
+  const { error } = await supabase.from('recycle_bin').delete().eq('id', recycleBinId);
+  if (error) console.error('Could not undo the recycle bin entry:', error);
 };
 
 /**

@@ -1,235 +1,104 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { z } from "npm:zod@3.23.8";
+import { canViewCompetency, GatewayError, generateJson, getCaller } from "../_shared/competencyAccess.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+const Body = z.object({ userId: z.string().uuid(), monthYear: z.string().regex(/^\d{4}-\d{2}-\d{2}/) });
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+
+interface Insights {
+  summary: string;
+  strengths: { competency: string; insight: string; keepDoing: string }[];
+  improvementAreas: { competency: string; currentScore: number; targetScore: number; specificActions: string[]; timeline: string }[];
+  weeklyFocus: { week1: string; week2: string; week3: string; week4: string };
+  motivationalNote: string;
+}
+
+const str = { type: "string" };
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "strengths", "improvementAreas", "weeklyFocus", "motivationalNote"],
+  properties: {
+    summary: str,
+    strengths: { type: "array", items: { type: "object", additionalProperties: false, required: ["competency", "insight", "keepDoing"], properties: { competency: str, insight: str, keepDoing: str } } },
+    improvementAreas: { type: "array", items: { type: "object", additionalProperties: false, required: ["competency", "currentScore", "targetScore", "specificActions", "timeline"], properties: { competency: str, currentScore: { type: "number" }, targetScore: { type: "number" }, specificActions: { type: "array", items: str }, timeline: str } } },
+    weeklyFocus: { type: "object", additionalProperties: false, required: ["week1", "week2", "week3", "week4"], properties: { week1: str, week2: str, week3: str, week4: str } },
+    motivationalNote: str,
+  },
 };
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
-
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const lovableApiKey = Deno.env.get("LOVABLE_API_KEY");
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const parsed = Body.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) return json({ error: parsed.error.flatten().fieldErrors }, 400);
+    const { userId } = parsed.data;
+    const monthYear = `${parsed.data.monthYear.slice(0, 7)}-01`;
 
-    const { userId, monthYear } = await req.json();
-    
-    if (!userId || !monthYear) {
-      throw new Error("userId and monthYear are required");
-    }
+    const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const caller = await getCaller(db, req);
+    if (!caller) return json({ error: "Please sign in again" }, 401);
+    if (!(await canViewCompetency(db, caller, userId))) return json({ error: "You can only view insights for yourself or your team" }, 403);
 
-    console.log(`Generating AI insights for user ${userId}, month ${monthYear}`);
+    const apiKey = Deno.env.get("LOVABLE_API_KEY");
+    if (!apiKey) return json({ error: "AI is not configured for this app" }, 500);
 
-    // Fetch user profile
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('full_name, designation')
-      .eq('id', userId)
-      .single();
-
-    // Fetch competency scores with template details
-    const { data: scores, error: scoresError } = await supabase
-      .from('user_competency_monthly_scores')
-      .select(`
-        *,
-        competency_templates (
-          competency_name,
-          competency_code,
-          description,
-          category,
-          weightage
-        )
-      `)
-      .eq('user_id', userId)
-      .eq('month_year', monthYear);
-
+    const [{ data: profile }, { data: scores, error: scoresError }, { data: scorecard }] = await Promise.all([
+      db.from("profiles").select("full_name").eq("id", userId).maybeSingle(),
+      db.from("user_competency_monthly_scores").select("score, trend, previous_month_score, raw_metrics, competency_templates(competency_name, weightage)").eq("user_id", userId).eq("month_year", monthYear),
+      db.from("user_monthly_scorecards").select("overall_score, performance_band, role_type").eq("user_id", userId).eq("month_year", monthYear).maybeSingle(),
+    ]);
     if (scoresError) throw scoresError;
 
-    // Fetch scorecard
-    const { data: scorecard } = await supabase
-      .from('user_monthly_scorecards')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('month_year', monthYear)
-      .single();
+    const scored = (scores ?? []).filter((s: any) => !s.raw_metrics?.no_data && !s.raw_metrics?.error);
+    if (!scored.length || !scorecard) return json({ error: "No competency scores for this month yet" }, 404);
 
-    if (!scores || scores.length === 0) {
-      throw new Error("No competency scores found for this period");
-    }
-
-    // Sort scores by score value
-    const sortedScores = [...scores].sort((a, b) => b.score - a.score);
-    const strengths = sortedScores.slice(0, 2);
-    const weaknesses = sortedScores.slice(-2).reverse();
-
-    // Prepare context for AI
-    const competencyContext = scores.map(s => ({
-      name: s.competency_templates?.competency_name,
-      code: s.competency_templates?.competency_code,
-      score: s.score,
-      trend: s.trend,
-      previousScore: s.previous_month_score,
-      metrics: s.raw_metrics,
-      category: s.competency_templates?.category
+    const facts = scored.map((s: any) => ({
+      competency: s.competency_templates?.competency_name,
+      score: Math.round(Number(s.score)),
+      previous: s.previous_month_score === null ? null : Math.round(Number(s.previous_month_score)),
+      weight: s.competency_templates?.weightage,
+      parts: (s.raw_metrics?.components ?? []).filter((c: any) => c.applicable).map((c: any) => ({
+        part: c.label, result: c.value, points: `${c.earned}/${c.max}`,
+      })),
     }));
 
-    const aiPrompt = `You are a sales performance coach analyzing a field sales executive's monthly competency scorecard.
+    const system = `You are a practical FMCG field sales coach in India writing a monthly scorecard review.
+Rules:
+- Use ONLY the facts given. Quote numbers exactly as given; never invent figures, stores, products or targets beyond the given score range.
+- Strengths: the 2 competencies with the highest scores. Improvement areas: the 2 with the lowest scores, focusing on the parts that lost the most points.
+- Actions must be concrete things a field rep can do on their beat this month (e.g. "Check out of every visit before leaving the store"), 3 per area, each under 20 words.
+- targetScore = a realistic next-month goal, at most 15 points above currentScore and never above 100.
+- Summary: 2 sentences. Keep the tone warm, direct and simple. No markdown.`;
 
-User: ${profile?.full_name || 'Sales Executive'}
-Designation: ${profile?.designation || 'Field Sales Executive'}
-Month: ${monthYear}
-Overall Score: ${scorecard?.overall_score || 'N/A'}
-Performance Band: ${scorecard?.performance_band || 'N/A'}
+    const insights = await generateJson<Insights>({
+      apiKey,
+      system,
+      user: `Person: ${profile?.full_name ?? "Sales Executive"} (${scorecard.role_type === "field_manager" ? "Field Sales Manager" : "Field Sales Executive"})
+Month: ${monthYear.slice(0, 7)}
+Overall score: ${Math.round(Number(scorecard.overall_score))}% (${String(scorecard.performance_band).replace("_", " ")})
+Competencies (json): ${JSON.stringify(facts)}`,
+      name: "competency_insights",
+      schema: SCHEMA,
+      signal: req.signal,
+    });
 
-Competency Scores:
-${competencyContext.map(c => `- ${c.name}: ${c.score.toFixed(1)}% (${c.trend}, previous: ${c.previousScore?.toFixed(1) || 'N/A'}%)
-  Metrics: ${JSON.stringify(c.metrics)}`).join('\n')}
+    const { error: updateError } = await db.from("user_monthly_scorecards").update({
+      ai_summary: insights.summary,
+      ai_strengths: insights.strengths,
+      ai_improvement_areas: insights.improvementAreas,
+      ai_action_plan: { weeklyFocus: insights.weeklyFocus, motivationalNote: insights.motivationalNote },
+      updated_at: new Date().toISOString(),
+    }).eq("user_id", userId).eq("month_year", monthYear);
+    if (updateError) throw updateError;
 
-Based on this data, provide a JSON response with:
-1. A brief 2-3 sentence summary of overall performance
-2. Top 2 strengths with specific praise and what to keep doing
-3. Top 2 improvement areas with specific, actionable steps
-4. A weekly focus plan for the next month (4 weeks)
-5. A motivational closing note
-
-Respond ONLY with valid JSON in this exact format:
-{
-  "summary": "Brief overall assessment...",
-  "strengths": [
-    {
-      "competency": "Competency Name",
-      "insight": "What they did well...",
-      "keepDoing": "Specific action to continue..."
-    }
-  ],
-  "improvementAreas": [
-    {
-      "competency": "Competency Name",
-      "currentScore": 65,
-      "targetScore": 80,
-      "specificActions": ["Action 1", "Action 2", "Action 3"],
-      "timeline": "2 weeks"
-    }
-  ],
-  "weeklyFocus": {
-    "week1": "Focus area for week 1...",
-    "week2": "Focus area for week 2...",
-    "week3": "Focus area for week 3...",
-    "week4": "Focus area for week 4..."
-  },
-  "motivationalNote": "Encouraging closing message..."
-}`;
-
-    let aiInsights;
-
-    if (lovableApiKey) {
-      // Use Lovable AI Gateway
-      const aiResponse = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${lovableApiKey}`,
-        },
-        body: JSON.stringify({
-          model: "google/gemini-2.5-flash",
-          messages: [
-            { role: "system", content: "You are a sales performance coach. Respond only with valid JSON." },
-            { role: "user", content: aiPrompt }
-          ],
-        }),
-      });
-
-      if (!aiResponse.ok) {
-        console.error("AI API error:", await aiResponse.text());
-        throw new Error("Failed to generate AI insights");
-      }
-
-      const aiResult = await aiResponse.json();
-      const content = aiResult.choices?.[0]?.message?.content;
-      
-      try {
-        // Extract JSON from the response (handle markdown code blocks)
-        let jsonStr = content;
-        const jsonMatch = content.match(/```json\s*([\s\S]*?)\s*```/);
-        if (jsonMatch) {
-          jsonStr = jsonMatch[1];
-        }
-        aiInsights = JSON.parse(jsonStr);
-      } catch (parseError) {
-        console.error("Failed to parse AI response:", content);
-        throw new Error("Failed to parse AI insights");
-      }
-    } else {
-      // Fallback: Generate basic insights without AI
-      console.log("No LOVABLE_API_KEY found, using fallback insights");
-      aiInsights = {
-        summary: `Based on your ${scorecard?.performance_band || 'developing'} performance this month with an overall score of ${scorecard?.overall_score?.toFixed(1) || 0}%, you show strong potential in ${strengths[0]?.competency_templates?.competency_name || 'key areas'}.`,
-        strengths: strengths.map(s => ({
-          competency: s.competency_templates?.competency_name,
-          insight: `You scored ${s.score.toFixed(1)}% in this area, which is ${s.trend === 'improving' ? 'an improvement' : 'consistent'} from last month.`,
-          keepDoing: `Continue focusing on the activities that led to this ${s.score >= 75 ? 'excellent' : 'good'} performance.`
-        })),
-        improvementAreas: weaknesses.map(w => ({
-          competency: w.competency_templates?.competency_name,
-          currentScore: w.score,
-          targetScore: Math.min(100, w.score + 15),
-          specificActions: [
-            `Review your ${w.competency_templates?.competency_name?.toLowerCase()} metrics daily`,
-            `Set specific goals for this competency`,
-            `Ask your manager for targeted coaching`
-          ],
-          timeline: "4 weeks"
-        })),
-        weeklyFocus: {
-          week1: `Focus on understanding your ${weaknesses[0]?.competency_templates?.competency_name || 'weakest'} area metrics`,
-          week2: `Implement 2-3 specific actions to improve ${weaknesses[0]?.competency_templates?.competency_name || 'performance'}`,
-          week3: `Review progress and adjust approach as needed`,
-          week4: `Consolidate gains and prepare for next month's targets`
-        },
-        motivationalNote: "Every month is a new opportunity to grow. Focus on consistent small improvements and you'll see significant results over time!"
-      };
-    }
-
-    // Update the scorecard with AI insights
-    const { error: updateError } = await supabase
-      .from('user_monthly_scorecards')
-      .update({
-        ai_summary: aiInsights.summary,
-        ai_strengths: aiInsights.strengths,
-        ai_improvement_areas: aiInsights.improvementAreas,
-        ai_action_plan: {
-          weeklyFocus: aiInsights.weeklyFocus,
-          motivationalNote: aiInsights.motivationalNote
-        },
-        updated_at: new Date().toISOString()
-      })
-      .eq('user_id', userId)
-      .eq('month_year', monthYear);
-
-    if (updateError) {
-      console.error("Error updating scorecard with insights:", updateError);
-    }
-
-    console.log(`Successfully generated AI insights for user ${userId}`);
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        insights: aiInsights
-      }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-
-  } catch (error) {
-    console.error("Error generating competency insights:", error);
-    return new Response(
-      JSON.stringify({ error: error.message }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return json({ success: true, insights });
+  } catch (e) {
+    if (e instanceof GatewayError) return json({ error: e.message }, e.status === 401 ? 500 : e.status);
+    console.error("[generate-competency-insights]", e);
+    return json({ error: (e as Error)?.message ?? "Failed to generate insights" }, 500);
   }
 });

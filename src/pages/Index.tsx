@@ -182,13 +182,13 @@ const Index = () => {
                       </DropdownMenuItem>
                     )}
                     {canShow('retailer_') && (
-                      <DropdownMenuItem onClick={() => navigate('/retailers/add')} className="cursor-pointer">
+                      <DropdownMenuItem onClick={() => navigate('/add-retailer')} className="cursor-pointer">
                         <Plus className="h-4 w-4 mr-2 text-green-500" />
                         <span>{t('home.addRetailer')}</span>
                       </DropdownMenuItem>
                     )}
                     {canShow('competition_') && (
-                      <DropdownMenuItem onClick={() => navigate('/competition')} className="cursor-pointer">
+                      <DropdownMenuItem onClick={() => navigate('/competition-master')} className="cursor-pointer">
                         <TrendingUp className="h-4 w-4 mr-2 text-orange-500" />
                         <span>{t('home.addCompetition')}</span>
                       </DropdownMenuItem>

@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
 import { OrderForPacking } from '@/hooks/usePackingList';
-import { previewAllocation, previewBatchAvailability, BatchAllocation, PreviewAllocation } from '@/services/inventoryAllocationService';
+import { previewAllocation, previewBatchAvailability, undatedAllocationWarning, BatchAllocation, PreviewAllocation } from '@/services/inventoryAllocationService';
 import { useToast } from '@/hooks/use-toast';
 import { useWarehouses } from '@/hooks/useWarehouses';
 import LineItemUomSelect, { type LineItemUomSelection } from '@/components/uom/LineItemUomSelect';
@@ -114,6 +114,11 @@ export default function OrderReviewApprovalDialog({
   // Manual allocation state per product
   const [manualAllocations, setManualAllocations] = useState<Record<string, ManualBatchEntry[]>>({});
 
+  /** code -> conversion_to_base, per product. Lets a line's stored unit be
+   *  converted to base; without it the dialog assumed every quantity was
+   *  already in base units, which is only true for secondary orders. */
+  const [uomLadder, setUomLadder] = useState<Record<string, Record<string, number>>>({});
+
   // Per-line UOM selection (snapshot). Keyed by orderItemId.
   // Defaults to the product's BASE unit; user can switch via <LineItemUomSelect>.
   const [selectedUoms, setSelectedUoms] = useState<Record<string, LineItemUomSelection>>({});
@@ -132,20 +137,39 @@ export default function OrderReviewApprovalDialog({
     if (!open || orders.length === 0) return;
 
     const items: ReviewItem[] = [];
+    /* Open each line on the UOM it was ordered in.
+       The selector defaults to the product's BASE unit when nothing is set,
+       which is why an order placed in PACKS or KG was being reviewed in
+       GRAM — a different number against a different unit from the one the
+       distributor actually typed. */
+    const seededUoms: Record<string, LineItemUomSelection> = {};
     orders.forEach(order => {
       order.items.forEach((item, idx) => {
+        const orderItemId = item.id || `${order.id}_${item.product_id}_${idx}`;
         items.push({
-          orderItemId: item.id || `${order.id}_${item.product_id}_${idx}`,
+          orderItemId,
           orderId: order.id,
           orderNumber: order.order_number || order.id.slice(0, 8),
           productId: item.product_id,
           productName: item.product_name,
-          unit: item.unit,
+          unit: item.uom_code || item.unit,
           price: item.price,
           orderedQty: item.quantity,
           approvedQty: item.quantity,
           availableStock: 0,
         });
+        /* uom_code is still null on every primary order line -- that write
+           path never captured it -- so the line's `unit` is the only record
+           of what was ordered. Seeded here; the factor is filled in once the
+           ladder loads. */
+        const orderedUnit = item.uom_code || item.unit;
+        if (orderedUnit) {
+          seededUoms[orderItemId] = {
+            uomId: item.uom_id ?? null,
+            uomCode: orderedUnit,
+            conversionToBase: Number(item.conversion_to_base) || 0,
+          } as LineItemUomSelection;
+        }
       });
     });
     setReviewItems(items);
@@ -154,8 +178,45 @@ export default function OrderReviewApprovalDialog({
     setProposedAllocations({});
     setAllocationPreviewed(false);
     setManualAllocations({});
-    setSelectedUoms({});
+    setSelectedUoms(seededUoms);
   }, [open, orders]);
+
+  // The products' unit ladders. Codes are fetched separately and joined by
+  // uom_id: product_uom_mapping has no foreign key to uom_master, so the
+  // embedded form returns nothing.
+  useEffect(() => {
+    if (!open || orders.length === 0) return;
+    const productIds = [...new Set(orders.flatMap(o => o.items.map(i => i.product_id)))];
+    if (productIds.length === 0) return;
+    (async () => {
+      const [mapRes, codeRes] = await Promise.all([
+        supabase.from('product_uom_mapping')
+          .select('product_id, uom_id, conversion_to_base').in('product_id', productIds),
+        supabase.from('uom_master').select('id, code'),
+      ]);
+      const codeById = new Map<string, string>(
+        ((codeRes.data as any[]) || []).map(u => [u.id, String(u.code).toUpperCase()]));
+      const out: Record<string, Record<string, number>> = {};
+      ((mapRes.data as any[]) || []).forEach(m => {
+        const code = codeById.get(m.uom_id);
+        if (!code) return;
+        (out[m.product_id] ??= {})[code] = Number(m.conversion_to_base) || 1;
+      });
+      setUomLadder(out);
+      // Fill in the factor for lines seeded from `unit` alone.
+      setSelectedUoms(prev => {
+        const next = { ...prev };
+        reviewItems.forEach(it => {
+          const sel = next[it.orderItemId];
+          if (!sel || sel.conversionToBase > 0) return;
+          const f = out[it.productId]?.[(sel.uomCode || '').toUpperCase()];
+          next[it.orderItemId] = { ...sel, conversionToBase: f && f > 0 ? f : 1 };
+        });
+        return next;
+      });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, orders, reviewItems.length]);
 
   // Fetch available stock (warehouse-filtered)
   useEffect(() => {
@@ -244,25 +305,54 @@ export default function OrderReviewApprovalDialog({
   // Per-line UOM conversion. The UI shows quantities in the selected UOM,
   // but every value persisted to the DB stays in BASE units.
 
-  /** Conversion factor for a row (defaults to 1 → no-op for single-UOM products). */
+  /** Conversion factor of the UOM the user is viewing the row in. */
   const factorFor = (orderItemId: string): number => {
     const sel = selectedUoms[orderItemId];
     return sel && sel.conversionToBase > 0 ? sel.conversionToBase : 1;
   };
 
-  /** Convert a base-unit qty into the UOM the user picked, for display. */
-  const toDisplay = (orderItemId: string, baseQty: number): number => {
-    const f = factorFor(orderItemId);
-    if (f === 1) return baseQty;
-    const v = baseQty / f;
-    // keep up to 3 decimals when fractional, otherwise integer
-    return Number.isInteger(v) ? v : Math.round(v * 1000) / 1000;
+  /**
+   * Conversion factor of the unit the row's quantity is actually STORED in.
+   *
+   * Secondary orders store base units, so this is 1 and nothing changes.
+   * Primary orders store the unit the distributor ordered in -- 10 KG is
+   * stored as 10 with unit 'KG' -- so without this the dialog read 10 as
+   * 10 GRAM and compared it against stock held in grams.
+   */
+  const nativeFactorFor = (item: ReviewItem): number => {
+    const code = (item.unit || '').toUpperCase();
+    const f = uomLadder[item.productId]?.[code];
+    return f && f > 0 ? f : 1;
   };
 
-  /** Round-trip a user-entered qty (in selected UOM) back into base units. */
-  const fromDisplay = (orderItemId: string, displayQty: number): number => {
+  const round3 = (v: number) => (Number.isInteger(v) ? v : Math.round(v * 1000) / 1000);
+
+  /** A row's ordered quantity expressed in base units, for stock maths. */
+  const orderedBase = (item: ReviewItem) => round3(item.orderedQty * nativeFactorFor(item));
+  const approvedBase = (item: ReviewItem) => round3(item.approvedQty * nativeFactorFor(item));
+
+  /** Convert a base-unit qty into the UOM the row is being viewed in. */
+  const toDisplay = (orderItemId: string, baseQty: number): number => {
     const f = factorFor(orderItemId);
-    return displayQty * f;
+    if (f === 1) return round3(baseQty);
+    return round3(baseQty / f);
+  };
+
+  /**
+   * A stored (native-unit) quantity, shown in the UOM being viewed.
+   * Seeded so the viewed unit IS the stored unit, this returns the number
+   * unchanged -- 10 KG stays 10, now labelled KG rather than GRAM.
+   */
+  const storedToDisplay = (item: ReviewItem, qty: number): number => {
+    const ratio = nativeFactorFor(item) / factorFor(item.orderItemId);
+    return ratio === 1 ? round3(qty) : round3(qty * ratio);
+  };
+
+  /** Round-trip a user-entered qty (in the viewed UOM) back to stored units. */
+  const fromDisplay = (orderItemId: string, displayQty: number): number => {
+    const item = reviewItems.find(i => i.orderItemId === orderItemId);
+    const ratio = factorFor(orderItemId) / (item ? nativeFactorFor(item) : 1);
+    return round3(displayQty * ratio);
   };
 
   const handleUomChange = (orderItemId: string, sel: LineItemUomSelection) => {
@@ -315,7 +405,9 @@ export default function OrderReviewApprovalDialog({
       const productQtyMap = new Map<string, number>();
       reviewItems.forEach(item => {
         if (item.orderedQty <= 0) return;
-        productQtyMap.set(item.productId, (productQtyMap.get(item.productId) || 0) + item.orderedQty);
+        // previewAllocation works against batch stock, which is in base units.
+        productQtyMap.set(item.productId,
+          (productQtyMap.get(item.productId) || 0) + orderedBase(item));
       });
 
       const whId = selectedWarehouseId && selectedWarehouseId !== 'all' ? selectedWarehouseId : null;
@@ -415,7 +507,8 @@ export default function OrderReviewApprovalDialog({
           else outOfStock++;
         } else {
           const avail = item.availableStock;
-          const needed = item.orderedQty;
+          // In base units, or a 60 KG line reads as "stocked" against 50,001 g.
+          const needed = orderedBase(item);
           if (avail <= 0) outOfStock++;
           else if (avail >= needed) fullyAllocated++;
           else partiallyAllocated++;
@@ -426,7 +519,7 @@ export default function OrderReviewApprovalDialog({
     orderApprovalMap.forEach(hasAny => { if (!hasAny) totalRejectedOrders++; });
 
     return { totalOrdered, totalApproved, totalBackorder, totalRejectedOrders, fullyAllocated, partiallyAllocated, outOfStock };
-  }, [reviewItems, distributorId, proposedAllocations]);
+  }, [reviewItems, distributorId, proposedAllocations, uomLadder]);
 
   // Get allocation status dot color for a product
   const getAllocationDot = (productId: string) => {
@@ -722,7 +815,10 @@ export default function OrderReviewApprovalDialog({
               <TableBody>
                 {groupedByOrder.map(group => (
                   group.items.map((item, idx) => {
-                    const isOverStock = distributorId && item.approvedQty > item.availableStock;
+                    // Compared in BASE units: orderedQty is in the line's own unit
+                    // and availableStock is in base, so comparing them directly
+                    // called a 60 KG line "fully stocked" against 50,001 grams.
+                    const isOverStock = distributorId && approvedBase(item) > item.availableStock;
                     const hasBackorder = item.approvedQty < item.orderedQty;
                     const batches = batchPreviewMap[item.productId] || [];
                     const hasBatches = batches.length > 0;
@@ -780,16 +876,16 @@ export default function OrderReviewApprovalDialog({
                             {idx === 0 ? item.orderNumber : ''}
                           </TableCell>
                           <TableCell className="text-sm text-right font-medium">
-                            {toDisplay(item.orderItemId, item.orderedQty)}
+                            {storedToDisplay(item, item.orderedQty)}
                           </TableCell>
                           {distributorId && (
                             <TableCell className="text-sm text-right">
                               <div className="flex flex-col items-end gap-0.5">
                                 <div className="flex items-center justify-end gap-1">
-                                  <span className={item.availableStock < item.orderedQty ? 'text-destructive font-medium' : 'text-green-600 dark:text-green-400'}>
+                                  <span className={item.availableStock < orderedBase(item) ? 'text-destructive font-medium' : 'text-green-600 dark:text-green-400'}>
                                     {toDisplay(item.orderItemId, item.availableStock)}
                                   </span>
-                                  {item.availableStock < item.orderedQty && item.availableStock > 0 && (
+                                  {item.availableStock < orderedBase(item) && item.availableStock > 0 && (
                                     <AlertTriangle className="h-3 w-3 text-amber-500" />
                                   )}
                                   {item.availableStock === 0 && (
@@ -816,8 +912,8 @@ export default function OrderReviewApprovalDialog({
                                 type="number"
                                 min={0}
                                 step="any"
-                                max={toDisplay(item.orderItemId, item.orderedQty)}
-                                value={toDisplay(item.orderItemId, item.approvedQty)}
+                                max={storedToDisplay(item, item.orderedQty)}
+                                value={storedToDisplay(item, item.approvedQty)}
                                 onChange={e => updateApprovedQty(item.orderItemId, parseFloat(e.target.value) || 0)}
                                 className="w-20 h-8 text-sm text-right"
                               />
@@ -829,7 +925,7 @@ export default function OrderReviewApprovalDialog({
                           <TableCell className="text-sm text-right">
                             {hasBackorder ? (
                               <Badge variant="outline" className="text-amber-600 border-amber-300 dark:text-amber-400">
-                                {toDisplay(item.orderItemId, item.orderedQty - item.approvedQty)}
+                                {storedToDisplay(item, item.orderedQty - item.approvedQty)}
                               </Badge>
                             ) : (
                               <span className="text-muted-foreground">0</span>
@@ -853,6 +949,17 @@ export default function OrderReviewApprovalDialog({
                                     {allocationPreviewed ? 'Proposed' : 'Status'}
                                   </span>
                                 </div>
+                                {(() => {
+                                  const warning = undatedAllocationWarning(proposed?.allocations);
+                                  return warning ? (
+                                    <div className="mx-3 my-1.5 flex items-start gap-1.5 rounded-md border border-amber-300
+                                                    bg-amber-50 px-2 py-1.5 text-[11px] leading-snug text-amber-900
+                                                    dark:bg-amber-950/40 dark:text-amber-200">
+                                      <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                                      <span>{warning}</span>
+                                    </div>
+                                  ) : null;
+                                })()}
                                 {batches.map(batch => {
                                   const nearExpiry = isNearExpiry(batch.expiry_date);
                                   const expired = isExpired(batch.expiry_date);
@@ -864,9 +971,13 @@ export default function OrderReviewApprovalDialog({
                                     <div key={batch.id} className={`grid ${allocationMode === 'manual' ? 'grid-cols-5' : 'grid-cols-4'} gap-2 px-3 py-1.5 items-center`}>
                                       <span className="font-mono">{batch.batch_no}</span>
                                       <span className="flex items-center gap-1">
-                                        {batch.expiry_date
-                                          ? format(new Date(batch.expiry_date), 'dd MMM yy')
-                                          : 'N/A'}
+                                        {batch.expiry_date ? (
+                                          format(new Date(batch.expiry_date), 'dd MMM yy')
+                                        ) : (
+                                          <span className="text-amber-600" title="Used after all dated stock">
+                                            No expiry
+                                          </span>
+                                        )}
                                         {nearExpiry && !expired && (
                                           <Badge variant="outline" className="text-[9px] px-1 py-0 text-amber-600 border-amber-300">
                                             ⚠ Expiring

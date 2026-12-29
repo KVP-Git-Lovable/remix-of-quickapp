@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { fullNameProps } from "@/lib/displayName";
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,7 +10,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { 
-  ArrowLeft, 
   Building2, 
   Save, 
   Phone, 
@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import DistributorCompanyProfile from '@/components/distributor/DistributorCompanyProfile';
+import { StateSelect } from '@/components/common/StateSelect';
 
 interface Distributor {
   id: string;
@@ -34,6 +35,18 @@ interface Distributor {
   email: string | null;
   address: string | null;
   gst_number: string | null;
+  logo_url: string | null;
+  billing_address: string | null;
+  billing_city: string | null;
+  billing_state: string | null;
+  billing_pincode: string | null;
+  delivery_same_as_billing: boolean | null;
+  delivery_address: string | null;
+  delivery_city: string | null;
+  delivery_state: string | null;
+  delivery_pincode: string | null;
+  delivery_contact_person: string | null;
+  delivery_contact_phone: string | null;
   status: string;
   distribution_level: string | null;
   partnership_status: string | null;
@@ -76,6 +89,17 @@ const DistributorProfile = () => {
   const [distributor, setDistributor] = useState<Distributor | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  /** The logo prints on every invoice this distributor issues, so changing it
+   *  is an owner/manager decision. The database enforces it; this only keeps
+   *  the button from promising something that would be refused. */
+  const [canManageBranding] = useState(() => {
+    try {
+      const u = JSON.parse(localStorage.getItem('distributor_user') || '{}');
+      return u?.role === 'owner' || u?.role === 'manager';
+    } catch { return false; }
+  });
+  const logoInputRef = useRef<HTMLInputElement>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [formData, setFormData] = useState<Partial<Distributor>>({});
 
@@ -107,6 +131,55 @@ const DistributorProfile = () => {
     }
   };
 
+  /** The logo the portal header and their invoices use. Same bucket and
+   *  column as the admin side writes, so the two cannot drift. */
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !distributor) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error('Logo must be under 2MB');
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const ext = file.name.split('.').pop();
+      // The distributor id has to be a folder, not part of the filename: the
+      // storage policy that admits a portal upload matches on the folder.
+      const path = `distributor-logos/${distributor.id}/logo-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage.from('company-assets').upload(path, file);
+      if (upErr) throw upErr;
+      const { data: { publicUrl } } = supabase.storage.from('company-assets').getPublicUrl(path);
+      const { error: updErr } = await supabase
+        .from('distributors')
+        .update({ logo_url: publicUrl })
+        .eq('id', distributor.id);
+      if (updErr) throw updErr;
+
+      setDistributor({ ...distributor, logo_url: publicUrl });
+      setFormData((prev: any) => ({ ...prev, logo_url: publicUrl }));
+
+      // The portal header reads the logo off the cached session, so refresh it
+      // here or the new logo only appears after the next sign-in.
+      try {
+        const cached = localStorage.getItem('distributor_user');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed?.distributors) {
+            parsed.distributors.logo_url = publicUrl;
+            localStorage.setItem('distributor_user', JSON.stringify(parsed));
+          }
+        }
+      } catch { /* a stale cache is not worth failing the upload over */ }
+
+      toast.success('Logo updated');
+    } catch (err: any) {
+      toast.error('Logo upload failed: ' + err.message);
+    } finally {
+      setUploadingLogo(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
+
   const handleSave = async () => {
     if (!distributor) return;
     setSaving(true);
@@ -120,6 +193,19 @@ const DistributorProfile = () => {
           email: formData.email,
           address: formData.address,
           gst_number: formData.gst_number,
+          // Invoice details the distributor owns: the address their bills are
+          // raised to, and where a lorry should actually go.
+          billing_address: formData.billing_address,
+          billing_city: formData.billing_city,
+          billing_state: formData.billing_state,
+          billing_pincode: formData.billing_pincode,
+          delivery_same_as_billing: formData.delivery_same_as_billing !== false,
+          delivery_address: formData.delivery_same_as_billing !== false ? null : formData.delivery_address,
+          delivery_city: formData.delivery_same_as_billing !== false ? null : formData.delivery_city,
+          delivery_state: formData.delivery_same_as_billing !== false ? null : formData.delivery_state,
+          delivery_pincode: formData.delivery_same_as_billing !== false ? null : formData.delivery_pincode,
+          delivery_contact_person: formData.delivery_same_as_billing !== false ? null : formData.delivery_contact_person,
+          delivery_contact_phone: formData.delivery_same_as_billing !== false ? null : formData.delivery_contact_phone,
           established_year: formData.established_year,
           sales_team_size: formData.sales_team_size,
           assets_vans: formData.assets_vans,
@@ -150,7 +236,7 @@ const DistributorProfile = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
@@ -158,24 +244,21 @@ const DistributorProfile = () => {
 
   if (!distributor) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <p className="text-muted-foreground">Profile not found</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
+    <div>
       {/* Header */}
       <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+        <div className="dms-page-header w-full px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal')}>
-              <ArrowLeft className="h-5 w-5" />
-            </Button>
             <div>
               <h1 className="font-semibold text-foreground">Company Profile</h1>
-              <p className="text-xs text-muted-foreground">{distributor.name}</p>
+              <p className="text-xs text-muted-foreground truncate" {...fullNameProps(distributor.name)} />
             </div>
           </div>
           {!isEditing ? (
@@ -201,7 +284,7 @@ const DistributorProfile = () => {
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
+      <main className="w-full px-4 py-6 space-y-6">
         {/* Company Header Card */}
         <Card>
           <CardContent className="p-6">
@@ -211,7 +294,7 @@ const DistributorProfile = () => {
                   <Building2 className="w-8 h-8 text-primary" />
                 </div>
                 <div>
-                  <h2 className="text-xl font-bold text-foreground">{distributor.name}</h2>
+                  <h2 className="text-xl font-bold text-foreground truncate" {...fullNameProps(distributor.name)} />
                   <div className="flex items-center gap-2 mt-1">
                     {distributor.distribution_level && (
                       <Badge variant="outline">
@@ -244,6 +327,49 @@ const DistributorProfile = () => {
                 <CardTitle className="text-base">Contact Information</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
+                {/* Their own logo: it heads the portal and goes on their
+                    invoices once invoices read the distributor identity. */}
+                <div className="flex items-center gap-4 pb-4 border-b">
+                  {distributor.logo_url ? (
+                    <img
+                      src={distributor.logo_url}
+                      alt="Logo"
+                      className="h-16 w-16 rounded-xl object-contain border bg-background"
+                    />
+                  ) : (
+                    <div className="h-16 w-16 rounded-xl border border-dashed flex items-center justify-center text-[10px] text-muted-foreground text-center px-1">
+                      No logo
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">Company logo</p>
+                    <p className="text-xs text-muted-foreground mb-2">
+                      Shown at the top of this portal. PNG or JPG, under 2MB.
+                    </p>
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleLogoUpload}
+                    />
+                    {canManageBranding ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={uploadingLogo}
+                        onClick={() => logoInputRef.current?.click()}
+                      >
+                        {uploadingLogo ? 'Uploading...' : distributor.logo_url ? 'Replace logo' : 'Upload logo'}
+                      </Button>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Only an owner or manager can change the logo.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <Label>Contact Person</Label>
@@ -316,6 +442,93 @@ const DistributorProfile = () => {
                       <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
                       {distributor.address || '-'}
                     </div>
+                  )}
+                </div>
+
+                {/* Invoice details. These are what your bills are raised to and
+                    where goods are sent -- yours to keep right. */}
+                <div className="rounded-lg border p-3 space-y-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Billing address — printed on your invoices
+                  </p>
+                  {isEditing ? (
+                    <>
+                      <Textarea
+                        rows={2}
+                        placeholder="Leave blank to use the address above"
+                        value={formData.billing_address || ''}
+                        onChange={(e) => setFormData({ ...formData, billing_address: e.target.value })}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <Input placeholder="City" value={formData.billing_city || ''}
+                          onChange={(e) => setFormData({ ...formData, billing_city: e.target.value })} />
+                        <StateSelect value={formData.billing_state || ''} gstin={formData.gst_number}
+                          onChange={(v) => setFormData({ ...formData, billing_state: v })} />
+                        <Input placeholder="Pincode" value={formData.billing_pincode || ''}
+                          onChange={(e) => setFormData({ ...formData, billing_pincode: e.target.value })} />
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-sm">
+                      {distributor.billing_address
+                        || <span className="text-muted-foreground">Using the address above</span>}
+                      {[distributor.billing_city, distributor.billing_state, distributor.billing_pincode]
+                        .filter(Boolean).length > 0 && (
+                        <span className="block text-muted-foreground">
+                          {[distributor.billing_city, distributor.billing_state, distributor.billing_pincode]
+                            .filter(Boolean).join(', ')}
+                        </span>
+                      )}
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-lg border p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Goods delivery address
+                    </p>
+                    {isEditing && (
+                      <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          className="h-3.5 w-3.5 accent-primary"
+                          checked={formData.delivery_same_as_billing !== false}
+                          onChange={(e) => setFormData({ ...formData, delivery_same_as_billing: e.target.checked })}
+                        />
+                        Same as billing
+                      </label>
+                    )}
+                  </div>
+                  {formData.delivery_same_as_billing !== false ? (
+                    <p className="text-sm text-muted-foreground">Goods come to the billing address.</p>
+                  ) : isEditing ? (
+                    <>
+                      <Textarea
+                        rows={2}
+                        placeholder="Godown or warehouse address"
+                        value={formData.delivery_address || ''}
+                        onChange={(e) => setFormData({ ...formData, delivery_address: e.target.value })}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <Input placeholder="City" value={formData.delivery_city || ''}
+                          onChange={(e) => setFormData({ ...formData, delivery_city: e.target.value })} />
+                        <StateSelect value={formData.delivery_state || ''} gstin={formData.gst_number}
+                          onChange={(v) => setFormData({ ...formData, delivery_state: v })} />
+                        <Input placeholder="Pincode" value={formData.delivery_pincode || ''}
+                          onChange={(e) => setFormData({ ...formData, delivery_pincode: e.target.value })} />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <Input placeholder="Person at the godown" value={formData.delivery_contact_person || ''}
+                          onChange={(e) => setFormData({ ...formData, delivery_contact_person: e.target.value })} />
+                        <Input placeholder="Their phone" value={formData.delivery_contact_phone || ''}
+                          onChange={(e) => setFormData({ ...formData, delivery_contact_phone: e.target.value })} />
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-sm">
+                      {distributor.delivery_address || <span className="text-muted-foreground">Not set</span>}
+                    </p>
                   )}
                 </div>
               </CardContent>

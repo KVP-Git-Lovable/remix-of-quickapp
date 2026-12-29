@@ -18,6 +18,9 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { cn } from '@/lib/utils';
+import { useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
+import { OrderPaymentNote, OrderPaymentSection } from '@/components/customer-portal/OrderPayNow';
+import { orderPayNowOffered, orderPaymentView, orderRemaining } from '@/lib/zohoPayments';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -93,6 +96,13 @@ const CustomerOrders = () => {
     staleTime: 30_000,
   });
 
+  // Test payments started from an order, by order (Zoho Payments Sandbox).
+  const { data: onlinePayments } = useOnlinePayments(retailer);
+  const orderPayments = useMemo(
+    () => new Map((onlinePayments?.order_payments ?? []).map((p) => [p.order_id, p])),
+    [onlinePayments],
+  );
+
   const timeFilteredOrders = useMemo(() => {
     const now = new Date();
     let start: Date, end: Date;
@@ -125,12 +135,10 @@ const CustomerOrders = () => {
     return next;
   }, [timeFilteredOrders]);
 
+  // What is still to pay, after what staff collected and the test payments received.
   const totalPending = useMemo(() => {
-    return timeFilteredOrders.reduce((sum, o) => {
-      const pending = Number(o.total_amount || 0) - Number(o.amount_collected || 0);
-      return sum + Math.max(0, pending);
-    }, 0);
-  }, [timeFilteredOrders]);
+    return timeFilteredOrders.reduce((sum, o) => sum + orderRemaining(o, orderPayments.get(o.id)), 0);
+  }, [timeFilteredOrders, orderPayments]);
 
   return (
     <div className="px-4 pt-4 pb-24 max-w-lg mx-auto space-y-3">
@@ -223,7 +231,10 @@ const CustomerOrders = () => {
             const source = getSourceLabel(order.order_source);
             const status = statusConfig[order.status] || { label: order.status, class: 'bg-muted text-muted-foreground' };
             const SourceIcon = source.icon;
-            const pending = Math.max(0, Number(order.total_amount || 0) - Number(order.amount_collected || 0));
+            const testPayment = orderPayments.get(order.id);
+            const payView = orderPaymentView(order, testPayment);
+            const pending = payView.remaining;
+            const canPay = !!onlinePayments?.enabled && orderPayNowOffered(order, testPayment);
             return (
               <Card
                 key={order.id}
@@ -248,14 +259,29 @@ const CustomerOrders = () => {
                           ₹{pending.toLocaleString('en-IN')} pending
                         </span>
                       )}
+                      {payView.state === 'paid' && order.status !== 'cancelled' && (
+                        <Badge className="text-[10px] px-1.5 py-0 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400">
+                          Paid
+                        </Badge>
+                      )}
                     </div>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       {format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
                       {order.order_items?.length ? ` • ${order.order_items.length} items` : ''}
                     </p>
+                    {testPayment && <OrderPaymentNote payment={testPayment} className="mt-1" />}
                   </div>
                   <ChevronRight size={18} className="text-muted-foreground shrink-0" />
                 </div>
+                {canPay && (
+                  <OrderPaymentSection
+                    retailer={retailer}
+                    orderId={order.id}
+                    amount={orderRemaining(order, testPayment)}
+                    orderLabel={format(new Date(order.created_at), 'dd MMM yyyy, hh:mm a')}
+                    className="mt-3"
+                  />
+                )}
               </Card>
             );
           })}

@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { subMonths, addDays } from "date-fns";
+import { toLocalISODate } from "@/utils/dateUtils";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -9,6 +11,8 @@ import { fetchAndGenerateInvoice } from "@/utils/invoiceGenerator";
 import { autoSendInvoiceWhatsApp } from "@/utils/autoSendInvoice";
 import EditInvoiceDialog from "./EditInvoiceDialog";
 import InvoiceStatusBadge from "./InvoiceStatusBadge";
+import InvoiceStorageToolbar from "./InvoiceStorageToolbar";
+
 
 interface Invoice {
   id: string;
@@ -20,6 +24,8 @@ interface Invoice {
 }
 
 export default function AllInvoicesList() {
+  const [fromDate, setFromDate] = useState<Date>(subMonths(new Date(), 3));
+  const [toDate, setToDate] = useState<Date>(new Date());
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -27,48 +33,57 @@ export default function AllInvoicesList() {
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<{ orderId: string; invoiceNumber: string } | null>(null);
 
-  useEffect(() => {
-    fetchInvoices();
-  }, []);
+  const rangeInvalid = fromDate > toDate;
 
-  const fetchInvoices = async () => {
+  const fetchInvoices = useCallback(async () => {
+    if (rangeInvalid) {
+      setInvoices([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      // Fetch all orders from all users
+      // Inclusive local-time bounds: start of From day → start of the day
+      // after To, so both boundary days are fully covered without UTC drift.
+      const startISO = new Date(`${toLocalISODate(fromDate)}T00:00:00`).toISOString();
+      const endISO = new Date(`${toLocalISODate(addDays(toDate, 1))}T00:00:00`).toISOString();
+
+      // Retailer name comes from the same query via the FK embed, instead of
+      // a second .in(retailerIds) lookup. At production scale that list can
+      // run into the hundreds of distinct retailers — the resulting GET URL
+      // got long enough to fail outright, and because that second call's
+      // error was never checked, every row silently fell back to "Unknown
+      // Retailer" instead of surfacing anything.
+      // Capped to the most recent 500 — this table has no pagination, and an
+      // ever-growing unbounded select is its own slow-render risk.
       const { data, error } = await supabase
         .from("orders")
-        .select("*")
-        .order("created_at", { ascending: false });
+        .select("*, retailers(name)")
+        .gte("created_at", startISO)
+        .lt("created_at", endISO)
+        .order("created_at", { ascending: false })
+        .limit(500);
 
       if (error) throw error;
 
-      // Fetch retailer names for each order
       const orders: any[] = data || [];
-      if (orders && orders.length > 0) {
-        const retailerIds = [...new Set(orders.map((o: any) => o.retailer_id).filter(Boolean))];
-        const { data: retailers } = await supabase
-          .from("retailers")
-          .select("id, name")
-          .in("id", retailerIds);
+      const invoicesWithRetailers = orders.map((order: any) => ({
+        ...order,
+        retailer_name: order.retailers?.name || "Unknown Retailer",
+      })) as Invoice[];
 
-        const retailerMap = new Map((retailers as any[])?.map((r: any) => [r.id, r.name]) || []);
-
-        const invoicesWithRetailers = orders.map((order: any) => ({
-          ...order,
-          retailer_name: retailerMap.get(order.retailer_id) || "Unknown Retailer",
-        })) as Invoice[];
-
-        setInvoices(invoicesWithRetailers);
-      } else {
-        setInvoices([]);
-      }
+      setInvoices(invoicesWithRetailers);
     } catch (error: any) {
       console.error("Error fetching invoices:", error);
       toast.error("Failed to load invoices");
     } finally {
       setLoading(false);
     }
-  };
+  }, [fromDate, toDate, rangeInvalid]);
+
+  useEffect(() => {
+    fetchInvoices();
+  }, [fetchInvoices]);
 
   const handleDownloadInvoice = async (orderId: string, invoiceNumber: string) => {
     setDownloadingId(orderId);
@@ -157,28 +172,39 @@ export default function AllInvoicesList() {
     }
   };
 
-  if (loading) {
-    return (
-      <Card>
-        <CardContent className="flex items-center justify-center py-8">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        </CardContent>
-      </Card>
-    );
-  }
-
   return (
+    <>
     <Card>
       <CardHeader>
-        <CardTitle>All Invoices</CardTitle>
-        <p className="text-sm text-muted-foreground">
-          View and download all generated invoices from all users
-        </p>
+        <div className="flex flex-col gap-3">
+          <div>
+            <CardTitle>All Invoices</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              View and download all generated invoices from all users
+            </p>
+          </div>
+          <InvoiceStorageToolbar
+            fromDate={fromDate}
+            toDate={toDate}
+            onFromDateChange={setFromDate}
+            onToDateChange={setToDate}
+            invoiceCountInRange={invoices.length}
+          />
+        </div>
       </CardHeader>
       <CardContent>
-        {invoices.length === 0 ? (
+
+        {rangeInvalid ? (
           <div className="text-center py-8 text-muted-foreground">
-            No invoices found
+            Please adjust the date range (From Date must be before To Date)
+          </div>
+        ) : loading ? (
+          <div className="flex items-center justify-center py-8">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          </div>
+        ) : invoices.length === 0 ? (
+          <div className="text-center py-8 text-muted-foreground">
+            No invoices found in the selected dates
           </div>
         ) : (
           <div className="rounded-md border">
@@ -288,5 +314,7 @@ export default function AllInvoicesList() {
         />
       )}
     </Card>
+    </>
   );
 }
+

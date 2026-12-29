@@ -10,6 +10,13 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+# The built read-only test app (npm run preview:readonly)
+dist-readonly
+# TestSprite keeps the test sign-in and its log in here
+testsprite_tests/tmp/
+testsprite_tests/tmp/config.json
+# TestSprite renders the Markdown report as a web page with its own links: the .md is kept
+testsprite_tests/testsprite-mcp-test-report.html
 *.local
 
 # Editor directories and files
@@ -22,3 +29,13 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Browser tests: passwords of the local test users, made anew on every start
+supabase/tests/e2e/.auth/
+# Browser-test build and results
+dist-e2e/
+test-results/
+playwright-report/
+playwright-report-android/
+# State the Supabase command-line tool keeps (version check)
+supabase/.temp/

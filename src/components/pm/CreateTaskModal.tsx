@@ -28,7 +28,7 @@ function OwnerPickerField({ value, onChange }: { value: UserInfo | null; onChang
   useEffect(() => {
     if (!query.trim()) { setResults([]); return; }
     const timeout = setTimeout(async () => {
-      const { data } = await supabase.from("profiles").select("id, full_name, profile_picture_url").ilike("full_name", `%${query}%`).limit(8);
+      const { data } = await supabase.from("profiles").select("id, full_name, profile_picture_url").eq("is_active", true).ilike("full_name", `%${query}%`).limit(8);
       setResults(data || []);
     }, 250);
     return () => clearTimeout(timeout);

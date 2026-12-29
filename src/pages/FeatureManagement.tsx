@@ -18,6 +18,7 @@ import { ByRoleTab } from '@/components/features/admin/ByRoleTab';
 import { ByUserTab } from '@/components/features/admin/ByUserTab';
 import { DependenciesTab } from '@/components/features/admin/DependenciesTab';
 import { AuditLogTab } from '@/components/features/admin/AuditLogTab';
+import { ProcessGatesTab } from '@/components/features/admin/ProcessGatesTab';
 import { Layout } from '@/components/Layout';
 
 const FeatureManagement = () => {
@@ -146,6 +147,7 @@ const FeatureManagement = () => {
 
         <Tabs defaultValue="global" className="w-full">
           <TabsList>
+            <TabsTrigger value="gates">Process Gates</TabsTrigger>
             <TabsTrigger value="global">Global Features</TabsTrigger>
             <TabsTrigger value="company">By Company</TabsTrigger>
             <TabsTrigger value="role">By Role</TabsTrigger>
@@ -275,6 +277,7 @@ const FeatureManagement = () => {
           <TabsContent value="role"><ByRoleTab /></TabsContent>
           <TabsContent value="user"><ByUserTab /></TabsContent>
           <TabsContent value="deps"><DependenciesTab /></TabsContent>
+          <TabsContent value="gates"><ProcessGatesTab /></TabsContent>
           <TabsContent value="audit"><AuditLogTab /></TabsContent>
         </Tabs>
         </div>

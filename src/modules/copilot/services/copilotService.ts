@@ -126,6 +126,7 @@ export function friendlyError(err: unknown): string {
       case "unauthorized":       return "Your session has expired. Please sign in again.";
       case "invalid_request":    return err.message || "Please rephrase your message.";
       case "rate_limited":       return "Copilot is busy right now. Please retry in a moment.";
+      case "credits_exhausted":  return "AI credits have run out. Contact your admin.";
       case "provider_auth":      return "AI service credentials are invalid. Contact your admin.";
       case "provider_error":     return "AI service returned an error. Please try again.";
       case "provider_upstream":  return "AI service is temporarily unavailable. Please try again.";

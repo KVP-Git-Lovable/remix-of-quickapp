@@ -78,7 +78,11 @@ export default function DistributorNetwork() {
 
   return (
     <div className="p-4 md:p-6 space-y-4">
-      <h1 className="text-xl font-bold text-foreground">My Network</h1>
+      {/* h1 had no wrapper of its own, so the band gets one rather than
+          swallowing the whole page. */}
+      <div className="dms-page-header">
+        <h1 className="text-xl font-bold text-foreground">My Network</h1>
+      </div>
 
       {children.length === 0 ? (
         <Card>

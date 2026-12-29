@@ -14,6 +14,8 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command';
 import { cn } from '@/lib/utils';
 import { useOfflineOrderEntry } from '@/hooks/useOfflineOrderEntry';
+import { useCurrency } from "@/contexts/CurrencyContext";
+import { syncOrdersToVanStockDetailed, getTodayDateString } from '@/utils/vanStockSync';
 
 interface ProductVariant {
   id: string;
@@ -43,6 +45,8 @@ interface ReturnableLine {
   cgst_amount: number;
   sgst_amount: number;
   returnable: number;
+  /** The unit the goods were sold in. `rate` is per one of these. */
+  unit: string;
 }
 
 interface ReturnItem {
@@ -100,6 +104,7 @@ function deriveLine(line: ReturnableLine, returnQty: number) {
 }
 
 export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete }: ReturnStockFormProps) {
+  const { format: fmtMoney } = useCurrency();
   const { products: cachedProducts, loading: cacheLoading, fetchProducts } = useOfflineOrderEntry();
   const [products, setProducts] = useState<Product[]>([]);
   const [returnItems, setReturnItems] = useState<ReturnItem[]>([]);
@@ -238,6 +243,7 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
           cgst_amount: Number(l.cgst_amount) || 0,
           sgst_amount: Number(l.sgst_amount) || 0,
           returnable: Number(l.returnable) || 0,
+          unit: l.unit || '',
         })) as ReturnableLine[];
         setReturnableLines(lines);
         if (lines.length > 0) setSelectedLineId(lines[0].order_id);
@@ -290,7 +296,13 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
       productName: product.name,
       variantName: variant?.variant_name,
       hsnCode: product.hsn_code || '',
-      unit: product.unit || 'Piece',
+      // The unit the goods were sold in, not products.unit. That legacy column
+      // still reads 'piece' for a dozen products whose configured base is GRAM,
+      // and the rate on this line is per unit sold — so taking it from anywhere
+      // else both misprices the credit note and leaves van stock unable to
+      // convert the return. Falls back to the old behaviour only if an older
+      // order line carries no unit at all.
+      unit: selectedLine.unit || product.unit || 'Piece',
       barcode: product.sku || undefined,
       orderId: selectedLine.order_id,
       invoiceNumber: selectedLine.invoice_number,
@@ -357,6 +369,14 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
         sgst_amount: i.sgstAmount,
         cgst_amount: i.cgstAmount,
         barcode: i.barcode || '',
+        // The line's own reason, not the note's. One visit can hand back good
+        // stock and damaged stock together, and the dominant-reason collapse
+        // below throws that away: when the lines disagree it sends 'Mixed',
+        // which is not in reasonMap and so arrives as plain 'other'. The
+        // closing GRN pre-fills its good/damaged/expired split from these, so
+        // a line that loses its reason costs the rep a figure they already
+        // entered once.
+        reason: reasonMap[i.returnReason.split(':')[0].trim()] || 'other',
       }));
 
       const { data: rpcResult, error: rpcError } = await supabase.rpc('finalize_credit_note', {
@@ -380,6 +400,28 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
       const posted: boolean = !!result.posted_to_ledger;
       setCreditNoteNumber(cnNumber);
       setPendingApproval(!posted);
+
+      // The goods are physically back on the van, so the van sheet and DMS
+      // inventory have to hear about it. The sync recomputes the day's returns
+      // from the credit notes, so calling it here cannot double anything, and
+      // it posts the result through to inventory.
+      //
+      // Deliberately not awaited into the credit note's success: the money side
+      // has already been recorded, and a stock sync that fails must not make it
+      // look as though the return did not happen. It reports separately.
+      void syncOrdersToVanStockDetailed(getTodayDateString(), user.id)
+        .then(res => {
+          if (!res.ok) {
+            toast.warning('Return recorded, but van stock was not updated. It will catch up on the next sync.');
+          } else if (res.problems.length > 0) {
+            toast.warning(
+              `Return recorded. Van stock could not be updated for:\n` +
+              res.problems.map(p => p.message).join('\n'),
+              { duration: 12000 },
+            );
+          }
+        })
+        .catch(err => console.error('Van stock sync after return failed:', err));
 
       if (posted) {
         // Build PDF only on the issued path.
@@ -703,7 +745,7 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
                                     sold <span className="font-medium text-foreground">{l.sold_qty}</span>
                                   </span>
                                   <span>
-                                    ₹<span className="font-medium text-foreground">{l.rate.toFixed(2)}</span>/unit
+                                    <span className="font-medium text-foreground">{fmtMoney(l.rate)}</span>/unit
                                   </span>
                                   <span>
                                     returnable <span className="font-medium text-primary">{l.returnable}</span>
@@ -740,7 +782,7 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
                     <div>
                       <Label className="text-xs text-muted-foreground">Credit (est.)</Label>
                       <p className="h-9 mt-1 flex items-center text-sm font-semibold">
-                        ₹{returnQuantity > 0 && !qtyOverMax ? deriveLine(selectedLine, returnQuantity).total.toFixed(2) : '0.00'}
+                        {fmtMoney(returnQuantity > 0 && !qtyOverMax ? deriveLine(selectedLine, returnQuantity).total : 0)}
                       </p>
                     </div>
                   </div>
@@ -794,7 +836,7 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
               <div className="flex items-center justify-between px-1">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Added Items</p>
                 <Badge variant="secondary" className="text-xs">
-                  {returnItems.length} items · ₹{Math.round(grandTotal)}
+                  {returnItems.length} items · {fmtMoney(Math.round(grandTotal))}
                 </Badge>
               </div>
               {returnItems.map((item, index) => (
@@ -807,14 +849,14 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
                           {item.variantName && <span className="text-muted-foreground"> · {item.variantName}</span>}
                         </p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          INV {item.invoiceNumber || 'N/A'} · {item.returnQuantity} {item.unit} × ₹{item.rate.toFixed(2)}
+                          INV {item.invoiceNumber || 'N/A'} · {item.returnQuantity} {item.unit} × {fmtMoney(item.rate)}
                         </p>
                         <Badge variant="outline" className="text-[10px] px-1.5 py-0 mt-1">
                           {item.returnReason}
                         </Badge>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-sm font-semibold">₹{Math.round(item.total)}</span>
+                        <span className="text-sm font-semibold">{fmtMoney(Math.round(item.total))}</span>
                         <Button
                           size="icon"
                           variant="ghost"
@@ -848,13 +890,13 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
                         {item.variantName && <span className="text-muted-foreground text-xs"> · {item.variantName}</span>}
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        INV {item.invoiceNumber || 'N/A'} · {item.returnQuantity} {item.unit} × ₹{item.rate.toFixed(2)}
+                        INV {item.invoiceNumber || 'N/A'} · {item.returnQuantity} {item.unit} × {fmtMoney(item.rate)}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        CGST ₹{item.cgstAmount.toFixed(2)} · SGST ₹{item.sgstAmount.toFixed(2)}
+                        CGST {fmtMoney(item.cgstAmount)} · SGST {fmtMoney(item.sgstAmount)}
                       </p>
                     </div>
-                    <span className="font-semibold shrink-0">₹{item.total.toFixed(2)}</span>
+                    <span className="font-semibold shrink-0">{fmtMoney(item.total)}</span>
                   </div>
                 </div>
               ))}
@@ -865,19 +907,19 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
             <CardContent className="p-3 space-y-2">
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Sub Total</span>
-                <span>₹{subTotal.toFixed(2)}</span>
+                <span>{fmtMoney(subTotal)}</span>
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">SGST</span>
-                <span>₹{sgstAmount.toFixed(2)}</span>
+                <span>{fmtMoney(sgstAmount)}</span>
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">CGST</span>
-                <span>₹{cgstAmount.toFixed(2)}</span>
+                <span>{fmtMoney(cgstAmount)}</span>
               </div>
               <div className="flex justify-between text-sm font-bold border-t pt-2">
                 <span>Total Credit</span>
-                <span className="text-destructive">₹{Math.round(grandTotal)}</span>
+                <span className="text-destructive">{fmtMoney(Math.round(grandTotal))}</span>
               </div>
             </CardContent>
           </Card>
@@ -899,7 +941,7 @@ export function ReturnStockForm({ visitId, retailerId, retailerName, onComplete 
             <div>
               <h3 className="text-lg font-bold">{pendingApproval ? 'Submitted for Approval' : 'Credit Note Issued'}</h3>
               <p className="text-sm text-muted-foreground mt-1">{creditNoteNumber}</p>
-              <p className="text-2xl font-bold text-destructive mt-2">₹{Math.round(grandTotal)}</p>
+              <p className="text-2xl font-bold text-destructive mt-2">{fmtMoney(Math.round(grandTotal))}</p>
               {pendingApproval && (
                 <p className="text-xs text-muted-foreground mt-2 px-4">
                   PDF will be available after this credit note is approved. No ledger change yet.

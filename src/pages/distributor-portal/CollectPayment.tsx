@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { fullNameProps } from "@/lib/displayName";
 import { useOutletContext, useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -167,7 +168,7 @@ const CollectPayment = () => {
 
   return (
     <div className="space-y-4 max-w-lg mx-auto">
-      <div className="flex items-center gap-3">
+      <div className="dms-page-header flex items-center gap-3">
         <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>
           <ArrowLeft className="h-5 w-5" />
         </Button>
@@ -198,7 +199,7 @@ const CollectPayment = () => {
                 {filteredRetailers.map(r => (
                   <SelectItem key={r.id} value={r.id}>
                     <div className="flex items-center justify-between w-full gap-4">
-                      <span>{r.name}</span>
+                      <span {...fullNameProps(r.name)} />
                       {r.outstanding > 0 && (
                         <span className="text-xs text-red-500">₹{r.outstanding.toLocaleString('en-IN')}</span>
                       )}

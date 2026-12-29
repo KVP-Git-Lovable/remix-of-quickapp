@@ -6,6 +6,7 @@ import { ChevronRight, ChevronDown, Loader2, Users, Circle, Building2, MapPin } 
 import { cn } from '@/lib/utils';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { StrategyBadge, type TargetStrategy } from './TargetStrategySelector';
+import { filterActiveSubordinateRows } from '@/lib/activeUserFilter';
 
 interface TreeNode {
   userId: string;
@@ -51,8 +52,11 @@ export function OrganizationTree({ selectedNodeId, onNodeSelect }: OrganizationT
 
       if (error) throw error;
 
+      // Hide inactive users from this "assign new work" org tree.
+      const activeData = await filterActiveSubordinateRows((data || []) as any[]);
+
       // Fetch strategies for all users in the tree
-      const userIds = (data || []).map((d: any) => d.subordinate_user_id);
+      const userIds = activeData.map((d: any) => d.subordinate_user_id);
       const { data: plans } = await supabase
         .from('user_business_plans')
         .select('user_id, target_strategy')
@@ -64,7 +68,7 @@ export function OrganizationTree({ selectedNodeId, onNodeSelect }: OrganizationT
       });
 
       // Build tree structure
-      const tree = buildTree(data || [], strategyMap);
+      const tree = buildTree(activeData, strategyMap);
       return tree;
     },
     enabled: !!user?.id,

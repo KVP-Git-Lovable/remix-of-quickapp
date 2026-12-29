@@ -8,6 +8,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { useWarehouses } from '@/hooks/useWarehouses';
+import LineItemUomSelect from '@/components/uom/LineItemUomSelect';
+import { prefetchAllProductUnits, getCachedProductUnits, type ProductUnit } from '@/lib/uomEngine';
+import { resolveEntryUnit } from '@/lib/entryUnits';
 import { Warehouse } from 'lucide-react';
 
 interface StockActionDialogProps {
@@ -26,36 +29,8 @@ const actionLabels: Record<string, string> = {
   MARK_EXPIRED: 'Mark as Expired',
 };
 
-const UNIT_OPTIONS = [
-  { value: 'KG', label: 'KG' },
-  { value: 'grams', label: 'Grams' },
-  { value: 'pieces', label: 'Pieces' },
-  { value: 'liters', label: 'Liters' },
-  { value: 'ml', label: 'ML' },
-  { value: 'boxes', label: 'Boxes' },
-  { value: 'packets', label: 'Packets' },
-];
-
-function convertToBaseUnit(quantity: number, enteredUnit: string, productUnit: string): number {
-  const entered = (enteredUnit || '').toLowerCase().trim();
-  const base = (productUnit || '').toLowerCase().trim();
-  if (entered === base) return quantity;
-  if ((entered === 'kg') && (base === 'grams' || base === 'g' || base === 'gram')) return quantity * 1000;
-  if ((entered === 'grams' || entered === 'g' || entered === 'gram') && base === 'kg') return quantity / 1000;
-  if ((entered === 'liters' || entered === 'l' || entered === 'liter') && (base === 'ml' || base === 'milliliter')) return quantity * 1000;
-  if ((entered === 'ml' || entered === 'milliliter') && (base === 'liters' || base === 'l' || base === 'liter')) return quantity / 1000;
-  return quantity;
-}
-
-function getDefaultEntryUnit(productUnit: string): string {
-  const u = (productUnit || '').toLowerCase().trim();
-  if (u === 'grams' || u === 'g' || u === 'gram') return 'KG';
-  if (u === 'ml' || u === 'milliliter' || u === 'milliliters') return 'liters';
-  if (u === 'kg' || u === 'kilogram' || u === 'kilograms') return 'KG';
-  if (u === 'liters' || u === 'l' || u === 'liter' || u === 'litres') return 'liters';
-  if (u === 'pieces' || u === 'piece' || u === 'pcs') return 'pieces';
-  return u || 'KG';
-}
+// Units come from each product's own configuration (Admin Control -> UOM
+// Master) via LineItemUomSelect, and the conversion from resolveEntryUnit.
 
 const StockActionDialog = ({ open, onOpenChange, action, distributorId, products, onSuccess }: StockActionDialogProps) => {
   const [productId, setProductId] = useState('');
@@ -63,7 +38,24 @@ const StockActionDialog = ({ open, onOpenChange, action, distributorId, products
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
-  const [entryUnit, setEntryUnit] = useState('KG');
+  const [entryUnit, setEntryUnit] = useState('');
+  const [productUnits, setProductUnits] = useState<Record<string, ProductUnit[]>>({});
+
+  useEffect(() => {
+    if (!open || products.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      await prefetchAllProductUnits();
+      if (cancelled) return;
+      const map: Record<string, ProductUnit[]> = {};
+      for (const pr of products) {
+        const units = getCachedProductUnits(pr.id);
+        if (units && units.length > 0) map[pr.id] = units;
+      }
+      setProductUnits(map);
+    })();
+    return () => { cancelled = true; };
+  }, [open, products]);
   const { warehouses, defaultWarehouse, loading: whLoading } = useWarehouses(distributorId);
 
   useEffect(() => {
@@ -77,10 +69,19 @@ const StockActionDialog = ({ open, onOpenChange, action, distributorId, products
       toast.error('Please select a product and enter a valid quantity');
       return;
     }
+    const prod = products.find(p => p.id === productId);
+    const resolved = resolveEntryUnit(
+      { product_id: productId, product_name: prod?.name ?? 'This product', entryUnit },
+      productUnits,
+    );
+    if (!resolved.ok) {
+      toast.error(resolved.message, { duration: 10000 });
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const prod = products.find(p => p.id === productId);
-      const baseQty = convertToBaseUnit(Number(quantity), entryUnit, prod?.unit || '');
+      const baseQty = Number(quantity) * resolved.factor;
       const { data, error } = await supabase.rpc('execute_stock_action', {
         p_distributor_id: distributorId,
         p_product_id: productId,
@@ -143,8 +144,9 @@ const StockActionDialog = ({ open, onOpenChange, action, distributorId, products
                 <Label>Product</Label>
                 <Select value={productId} onValueChange={(v) => {
                   setProductId(v);
-                  const prod = products.find(p => p.id === v);
-                  setEntryUnit(getDefaultEntryUnit(prod?.unit || ''));
+                  // LineItemUomSelect emits this products own default once
+                  // its units load.
+                  setEntryUnit('');
                 }}>
                   <SelectTrigger><SelectValue placeholder="Select product" /></SelectTrigger>
                   <SelectContent>
@@ -159,16 +161,23 @@ const StockActionDialog = ({ open, onOpenChange, action, distributorId, products
                   <Label>Quantity ({entryUnit})</Label>
                   <Input type="number" min={1} value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="Enter quantity" />
                 </div>
-                <div className="w-[120px]">
+                <div className="w-[140px]">
                   <Label className="text-xs">Unit</Label>
-                  <Select value={entryUnit} onValueChange={setEntryUnit}>
-                    <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {UNIT_OPTIONS.map(u => (
-                        <SelectItem key={u.value} value={u.value}>{u.label}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  {productId ? (
+                    <LineItemUomSelect
+                      productId={productId}
+                      value={entryUnit}
+                      context="packing"
+                      hideWhenSingle={false}
+                      hideHelperLine
+                      className="h-9 w-full text-xs"
+                      onChange={(sel) => setEntryUnit(sel.uomCode)}
+                    />
+                  ) : (
+                    <p className="h-9 flex items-center text-xs text-muted-foreground">
+                      Pick a product
+                    </p>
+                  )}
                 </div>
               </div>
               <div>

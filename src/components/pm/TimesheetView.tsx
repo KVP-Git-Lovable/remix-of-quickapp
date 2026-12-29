@@ -1,4 +1,5 @@
 import { useState, useMemo, useCallback, useRef } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Task, useTimeLogs } from "@/hooks/useProjects";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,7 +70,7 @@ export function TimesheetView({ tasks, projectId, onTaskClick }: Props) {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("id, full_name")
+        .select("id, full_name").match(ACTIVE_PROFILE)
         .order("full_name");
       if (error) throw error;
       return data as { id: string; full_name: string }[];

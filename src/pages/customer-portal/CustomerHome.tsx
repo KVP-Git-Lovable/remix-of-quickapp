@@ -7,6 +7,8 @@ import { useCustomerPortalAuth, CustomerPortalUser } from '@/hooks/useCustomerPo
 import { useVoiceOrderAssistant, SUPPORTED_LANGUAGES, VoiceProduct } from '@/hooks/useVoiceOrderAssistant';
 import { VoiceAssistantBar } from '@/components/customer-portal/VoiceAssistantBar';
 import { VoiceOrderSummary } from '@/components/customer-portal/VoiceOrderSummary';
+import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
+import { fetchPortalPrices, withPortalPrices } from '@/lib/portalPrices';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mic, Camera, ShoppingCart, ChevronRight, Gift } from 'lucide-react';
@@ -48,7 +50,11 @@ const CustomerHome = () => {
           if (data.length < pageSize) break;
           from += pageSize;
         }
-        setProducts(all.map(p => ({
+        const [book, prices] = await Promise.all([
+          loadOrderCatalogue({ retailerId: retailer.id }),
+          fetchPortalPrices(retailer, supabase).catch(() => null),
+        ]);
+        setProducts(withPortalPrices(applyCatalogue(all, book), prices).map(p => ({
           id: p.id,
           name: p.name,
           rate: p.rate || 0,
@@ -228,7 +234,7 @@ const CustomerHome = () => {
 
 
       {/* Floating Chat Widget */}
-      <CustomerChatWidget retailerId={retailer.id} retailerName={retailer.name || 'Customer'} />
+      <CustomerChatWidget retailerId={retailer.id} retailerPhone={retailer.phone} retailerName={retailer.name || 'Customer'} />
 
       {showPhotoOrder && (
         <CustomerPhotoOrder

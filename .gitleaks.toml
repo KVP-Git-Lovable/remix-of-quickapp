@@ -1,0 +1,69 @@
+# Settings for the secret scan in .github/workflows/qa.yml (gitleaks).
+# The scanner's built-in rules stay on. This file adds one rule and a few
+# exceptions, each with its reason. An exception must never hold a secret
+# itself, and must never be added to make a real finding go away.
+
+title = "QuickApp secret scan"
+
+[extend]
+useDefault = true
+
+# A password typed as plain text in a browser test. A real sign-in got into
+# tests/ that way once. The tests read QA_TEST_PASSWORD from the environment
+# (tests/env.ts).
+[[rules]]
+id = "browser-test-typed-password"
+description = "Password typed as plain text in a browser test"
+regex = '''(?i)passw(?:or)?d[^\n]{0,120}\.(?:fill|type|pressSequentially)\(\s*["'`]([^"'`\n]{4,})["'`]\s*\)'''
+secretGroup = 1
+path = '''(?i)(?:^|/)(?:tests|e2e|testsprite_tests)/'''
+keywords = ["password", "passwd"]
+
+# Supabase publishable ("anon") keys are public by design: the app sends them
+# to every browser. The pattern is the start of such a key up to the role
+# inside it. A service-role key has another role there and is still reported.
+[[allowlists]]
+description = "Supabase publishable keys"
+regexes = [
+  '''eyJ[A-Za-z0-9_-]+\.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6[A-Za-z0-9_-]{28}Iiwicm9sZSI6ImFub24i''',
+]
+
+# The Firebase settings file of the Android app. Its key is inside every
+# installed copy of the app, so it is not a secret; what protects it is its
+# restriction to this app in the Google Cloud console. Only a value shaped
+# like such a key, and only in that file: anything else in it is reported.
+[[allowlists]]
+description = "Firebase key of the Android app"
+condition = "AND"
+paths = [
+  '''(?:^|/)android/app/google-services\.json$''',
+]
+regexes = [
+  '''^AIza[\w-]{35}$''',
+]
+
+# An idempotency key names one request so that it is not carried out twice.
+# It opens nothing.
+[[allowlists]]
+description = "Idempotency keys"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = [
+  '''(?i)idempotency[_.-]?key''',
+]
+
+# Names that the scanner takes for a key. Exact names only, never a pattern.
+[[allowlists]]
+description = "Column names that are not secrets"
+targetRules = ["generic-api-key"]
+regexes = [
+  '''^avg_monthly_orders_3m$''',
+]
+
+# Lock files hold checksums, never secrets. The built-in list already covers
+# package-lock.json and deno.lock.
+[[allowlists]]
+description = "Lock files"
+paths = [
+  '''(?:^|/)bun\.lockb?$''',
+]

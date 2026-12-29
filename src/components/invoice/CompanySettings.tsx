@@ -1,7 +1,10 @@
 import { useState, useEffect } from "react";
+import { StateSelect } from "@/components/common/StateSelect";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import * as z from "zod/v3";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { toast } from "sonner";
@@ -41,7 +44,7 @@ export default function CompanySettings() {
   const signedQrUrl = useSignedUrl(qrCodeUrl);
 
   const form = useForm<z.infer<typeof companySchema>>({
-    resolver: zodResolver(companySchema),
+    resolver: zodResolver(companySchema as any),
     defaultValues: {
       name: "BHARATH BEVERAGES",
       address: "S 15-7-366/2 -Bharath Beedi Golden Jubilee Building, 1st floor, Bharath Bagh, Kadri Rd, Mangaluru -575003",
@@ -262,7 +265,7 @@ export default function CompanySettings() {
       </CardHeader>
       <CardContent>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+          <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
             {/* Logo Upload Section */}
             <div className="border rounded-lg p-4 bg-muted/50">
               <h3 className="text-sm font-semibold mb-3">Company Logo</h3>
@@ -358,7 +361,11 @@ export default function CompanySettings() {
                   <FormItem>
                     <FormLabel>State</FormLabel>
                     <FormControl>
-                      <Input placeholder="Gujarat" {...field} />
+                      <StateSelect
+                        value={field.value}
+                        onChange={field.onChange}
+                        gstin={form.watch("gstin")}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

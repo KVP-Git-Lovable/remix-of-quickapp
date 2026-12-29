@@ -7,10 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Check, ChevronsUpDown, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { CreateUserFormData, Manager, SecurityProfile } from './types';
+import { UserDistributorsPicker } from '@/components/admin/UserDistributorsPicker';
 
 interface StepEmploymentProps {
   formData: CreateUserFormData;
-  onUpdate: (field: keyof CreateUserFormData, value: string) => void;
+  onUpdate: (field: keyof CreateUserFormData, value: any) => void;
   managers: Manager[];
   securityProfiles: SecurityProfile[];
 }
@@ -210,7 +211,19 @@ const StepEmployment: React.FC<StepEmploymentProps> = ({
           </Select>
         </div>
       </div>
-    </div>
+    
+      {/* Which distributors this user serves. Without this the Add Retailer
+          screen offers every distributor in the company to every rep. */}
+      <div className="pt-2 border-t">
+        <UserDistributorsPicker
+          value={{ ids: formData.distributor_ids, primaryId: formData.primary_distributor_id }}
+          onChange={(v) => {
+            onUpdate('distributor_ids', v.ids);
+            onUpdate('primary_distributor_id', v.primaryId);
+          }}
+        />
+      </div>
+</div>
   );
 };
 

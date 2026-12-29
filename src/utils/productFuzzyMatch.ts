@@ -116,13 +116,23 @@ export const findBestMatch = (searchName: string, products: FuzzyProduct[]) => {
   return { product: bestScore >= 0.3 ? bestProduct : null, variant: bestVariant, confidence };
 };
 
-/** Build a shortlist of product names from transcript words for AI matching */
+/** Build a shortlist of product names from transcript words for AI matching.
+ * A word counts as a candidate hit either by literal substring (fast path)
+ * or by fuzzy word similarity ≥0.75 (same threshold the transcript-evidence
+ * guard uses elsewhere) — the naive syllable transliterator doesn't
+ * guarantee an exact-spelling match to the catalog ("adukkoo" vs "ADUKKU"),
+ * and a near-miss there previously meant the correct product was silently
+ * absent from the AI's candidate list entirely, falling through to an
+ * arbitrary first-N slice of the catalog instead. */
 export const buildProductShortlist = (text: string, products: FuzzyProduct[], maxShortlist = 80, fallbackCount = 50): string[] => {
-  const words = text.toLowerCase().split(/\s+/);
+  const words = text.toLowerCase().split(/\s+/).filter(w => w.length >= 3);
   const shortlisted: string[] = [];
   for (const product of products) {
     const pName = product.name.toLowerCase();
-    const isCandidate = words.some(w => w.length >= 3 && pName.includes(w));
+    const pWords = pName.split(/\s+/).filter(w => w.length >= 3);
+    const isCandidate = words.some(w =>
+      pName.includes(w) || pWords.some(pw => levenshteinSimilarity(w, pw) >= 0.75)
+    );
     if (isCandidate) {
       shortlisted.push(product.name);
       if (product.variants) {

@@ -1,102 +1,64 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { z } from "npm:zod@3.23.8";
+import { canViewCompetency, getCaller } from "../_shared/competencyAccess.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+/**
+ * Explains how a stored competency score was calculated, from the saved breakdown.
+ * No AI is used so the explanation always matches the real calculation.
+ */
+const Body = z.object({
+  userId: z.string().uuid(),
+  competencyId: z.string().uuid(),
+  monthYear: z.string().regex(/^\d{4}-\d{2}-\d{2}/),
+}).passthrough();
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
-    const { userId, competencyId, monthYear, competencyCode, rawMetrics, score } = await req.json();
-    
-    if (!userId || !competencyId || !competencyCode) {
-      throw new Error("Missing required parameters");
-    }
+    const parsed = Body.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) return json({ error: parsed.error.flatten().fieldErrors }, 400);
+    const { userId, competencyId } = parsed.data;
+    const monthYear = `${parsed.data.monthYear.slice(0, 7)}-01`;
 
-    const lovableApiKey = Deno.env.get("LOVABLE_API_KEY");
+    const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const caller = await getCaller(db, req);
+    if (!caller) return json({ error: "Please sign in again" }, 401);
+    if (!(await canViewCompetency(db, caller, userId))) return json({ error: "You can only view your own or your team's scores" }, 403);
 
-    // Prepare the context for AI
-    const prompt = `You are a performance analyst. Explain how the score of ${score.toFixed(1)}% was calculated for the competency "${competencyCode}".
+    const { data: row } = await db.from("user_competency_monthly_scores")
+      .select("score, raw_metrics, competency_templates(competency_name, weightage)")
+      .eq("user_id", userId).eq("competency_template_id", competencyId).eq("month_year", monthYear).maybeSingle();
+    if (!row) return json({ error: "No score for this competency in this month" }, 404);
 
-Raw metrics data:
-${JSON.stringify(rawMetrics, null, 2)}
+    const raw = (row as any).raw_metrics ?? {};
+    const tpl = (row as any).competency_templates ?? {};
+    const comps: any[] = Array.isArray(raw.components) ? raw.components : [];
+    const lines: string[] = [];
 
-Provide a clear, easy-to-understand breakdown:
-1. What data points were used
-2. How each metric contributed to the score
-3. What the score means in practical terms
-
-Be specific with numbers from the data. Keep it concise but informative.
-Format as plain text, not markdown.`;
-
-    let breakdown: string;
-
-    if (lovableApiKey) {
-      const aiResponse = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${lovableApiKey}`,
-        },
-        body: JSON.stringify({
-          model: "google/gemini-2.5-flash",
-          messages: [
-            { role: "system", content: "You are a helpful performance analyst. Explain scores clearly and concisely." },
-            { role: "user", content: prompt }
-          ],
-        }),
-      });
-
-      if (!aiResponse.ok) {
-        const errorText = await aiResponse.text();
-        console.error("AI API error:", errorText);
-        throw new Error("Failed to generate breakdown");
-      }
-
-      const aiResult = await aiResponse.json();
-      breakdown = aiResult.choices?.[0]?.message?.content || "Unable to generate breakdown";
+    if (!comps.length) {
+      lines.push(`${tpl.competency_name}: ${Math.round(Number(row.score))}%.`);
+      lines.push("This score comes from an older calculation without a detailed breakdown. The full breakdown appears after the next monthly calculation on the 1st.");
+    } else if (raw.no_data) {
+      lines.push(`${tpl.competency_name}: no score this month — ${raw.note ?? "no activity recorded"}. It is left out of your overall score.`);
     } else {
-      // Fallback without AI
-      breakdown = generateFallbackBreakdown(competencyCode, rawMetrics, score);
+      const counted = comps.filter((c) => c.applicable);
+      const earned = Math.round(counted.reduce((s, c) => s + c.earned, 0) * 100) / 100;
+      const max = counted.reduce((s, c) => s + c.max, 0);
+      lines.push(`${tpl.competency_name}: ${earned} of ${max} points = ${Math.round(Number(row.score))}%.`);
+      lines.push("");
+      for (const c of counted) lines.push(`• ${c.label}: ${c.earned}/${c.max} points — ${c.value}. ${c.how}`);
+      for (const c of comps.filter((x) => !x.applicable)) lines.push(`• ${c.label}: not counted (no data this month).`);
+      lines.push("");
+      lines.push(`This competency carries ${tpl.weightage}% weight in your overall score.`);
     }
 
-    return new Response(
-      JSON.stringify({ success: true, breakdown }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-
-  } catch (error) {
-    console.error("Error generating score breakdown:", error);
-    return new Response(
-      JSON.stringify({ error: error.message }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return json({ success: true, breakdown: lines.join("\n") });
+  } catch (e) {
+    console.error("[competency-score-breakdown]", e);
+    return json({ error: (e as Error)?.message ?? "Failed to load breakdown" }, 500);
   }
 });
-
-function generateFallbackBreakdown(code: string, metrics: Record<string, any>, score: number): string {
-  const lines = [`Score: ${score.toFixed(1)}%\n`, `Competency: ${code}\n\n`, `Metrics used:\n`];
-  
-  for (const [key, value] of Object.entries(metrics)) {
-    if (key !== 'note' && key !== 'error') {
-      lines.push(`• ${key.replace(/_/g, ' ')}: ${value}\n`);
-    }
-  }
-  
-  lines.push(`\nThis score reflects your performance based on the above metrics.`);
-  
-  if (score >= 80) {
-    lines.push(` You're performing excellently in this area!`);
-  } else if (score >= 60) {
-    lines.push(` There's room for improvement to reach excellence.`);
-  } else {
-    lines.push(` Focus on improving this competency for better overall performance.`);
-  }
-  
-  return lines.join('');
-}

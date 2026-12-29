@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,11 +15,24 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { useWarehouses } from '@/hooks/useWarehouses';
+import LineItemUomSelect from '@/components/uom/LineItemUomSelect';
+import {
+  prefetchAllProductUnits,
+  getCachedProductUnits,
+  type ProductUnit,
+} from '@/lib/uomEngine';
+import { resolveEntryUnit, firstUnresolvable, partitionByUnit } from '@/lib/entryUnits';
 
 interface Product {
+  /** Always the PRODUCT id. For a variant this is its parent product, because
+   *  UOM configuration and the stock RPC are both keyed on the product. */
   id: string;
+  /** Display name; for a variant this already reads "Parent - Variant". */
   name: string;
   unit?: string;
+  /** Null/absent for a base product, set for a variant. */
+  variantId?: string | null;
+  variantName?: string | null;
 }
 
 interface OpeningStockDialogProps {
@@ -28,6 +41,9 @@ interface OpeningStockDialogProps {
   distributorId: string;
   products: Product[];
   onSuccess: () => void;
+  /** Opened from a product's batch panel: start on that product, selected and
+   *  expanded, rather than in a list of everything. */
+  initialProductId?: string | null;
 }
 
 interface BatchEntry {
@@ -37,39 +53,16 @@ interface BatchEntry {
   quantity: number;
 }
 
-const UNIT_OPTIONS = [
-  { value: 'KG', label: 'KG' },
-  { value: 'grams', label: 'Grams' },
-  { value: 'pieces', label: 'Pieces' },
-  { value: 'liters', label: 'Liters' },
-  { value: 'ml', label: 'ML' },
-  { value: 'boxes', label: 'Boxes' },
-  { value: 'packets', label: 'Packets' },
-];
-
-function convertToBaseUnit(quantity: number, enteredUnit: string, productUnit: string): number {
-  const entered = (enteredUnit || '').toLowerCase().trim();
-  const base = (productUnit || '').toLowerCase().trim();
-  if (entered === base) return quantity;
-  if ((entered === 'kg') && (base === 'grams' || base === 'g' || base === 'gram')) return quantity * 1000;
-  if ((entered === 'grams' || entered === 'g' || entered === 'gram') && base === 'kg') return quantity / 1000;
-  if ((entered === 'liters' || entered === 'l' || entered === 'liter') && (base === 'ml' || base === 'milliliter')) return quantity * 1000;
-  if ((entered === 'ml' || entered === 'milliliter') && (base === 'liters' || base === 'l' || base === 'liter')) return quantity / 1000;
-  return quantity;
-}
-
-function getDefaultEntryUnit(productUnit: string): string {
-  const u = (productUnit || '').toLowerCase().trim();
-  if (u === 'grams' || u === 'g' || u === 'gram') return 'KG';
-  if (u === 'ml' || u === 'milliliter' || u === 'milliliters') return 'liters';
-  if (u === 'kg' || u === 'kilogram' || u === 'kilograms') return 'KG';
-  if (u === 'liters' || u === 'l' || u === 'liter' || u === 'litres') return 'liters';
-  if (u === 'pieces' || u === 'piece' || u === 'pcs') return 'pieces';
-  return u || 'KG';
-}
+// The units offered now come from each product's own configuration
+// (Admin Control -> UOM Master), via LineItemUomSelect.
 
 interface ProductEntry {
+  /** Identity of the row: product and variant together, because a product and
+   *  each of its variants are separate stock and must not share a row. */
+  key: string;
   product_id: string;
+  variant_id: string | null;
+  variant_name: string | null;
   product_name: string;
   batches: BatchEntry[];
   expanded: boolean;
@@ -78,9 +71,16 @@ interface ProductEntry {
   selected: boolean;
 }
 
+/** A product with no variant and the same product with one are different
+ *  stock lines, so identity has to carry both. */
+const entryKey = (productId: string, variantId?: string | null) => `${productId}:${variantId ?? ''}`;
+
 const newBatch = (): BatchEntry => ({ supplier_batch_code: '', mfg_date: '', expiry_date: '', quantity: 0 });
 
-const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuccess }: OpeningStockDialogProps) => {
+/** Sentinel for "no bulk unit": Select will not take an empty string value. */
+const OWN_UNIT = '__own__';
+
+const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuccess, initialProductId }: OpeningStockDialogProps) => {
   const [date, setDate] = useState<Date>(new Date());
   const [entries, setEntries] = useState<ProductEntry[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -89,6 +89,8 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
   const [bulkMfg, setBulkMfg] = useState('');
   const [bulkExpiry, setBulkExpiry] = useState('');
   const [bulkQty, setBulkQty] = useState<string>('');
+  /** Empty means leave every product on its own entry unit. */
+  const [bulkUnit, setBulkUnit] = useState<string>('');
   const [bulkExpanded, setBulkExpanded] = useState(true);
   const { warehouses, defaultWarehouse, loading: whLoading, reload: reloadWarehouses } = useWarehouses(distributorId);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -111,18 +113,21 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
   useEffect(() => {
     if (open && products.length > 0) {
       const initial: ProductEntry[] = products.map(p => ({
+        key: entryKey(p.id, p.variantId),
         product_id: p.id,
+        variant_id: p.variantId ?? null,
+        variant_name: p.variantName ?? null,
         product_name: p.name,
         batches: [newBatch()],
-        expanded: false,
+        expanded: p.id === initialProductId && !p.variantId,
         existingBatchCount: 0,
-        entryUnit: getDefaultEntryUnit(p.unit || ''),
-        selected: false,
+        entryUnit: '',
+        selected: p.id === initialProductId && !p.variantId,
       }));
       setEntries(initial);
       loadExistingBatchCounts(initial, selectedWarehouseId);
     }
-  }, [products, open]);
+  }, [products, open, initialProductId]);
 
   useEffect(() => {
     if (open && selectedWarehouseId && entries.length > 0) {
@@ -133,45 +138,48 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
   const loadExistingBatchCounts = async (productEntries: ProductEntry[], warehouseId?: string) => {
     if (!warehouseId) return;
     try {
-      const productIds = productEntries.map(e => e.product_id);
+      const productIds = [...new Set(productEntries.map(e => e.product_id))];
       const { data, error } = await supabase
         .from('inventory_batches')
-        .select('product_id')
+        .select('product_id, variant_id')
         .eq('distributor_id', distributorId)
         .eq('warehouse_id', warehouseId)
         .in('product_id', productIds);
       if (error) return;
+      // Counted per product AND variant: a batch of "Dakshin 500G" is not an
+      // existing batch of plain "Dakshin".
       const counts = new Map<string, number>();
       (data || []).forEach((row: any) => {
-        counts.set(row.product_id, (counts.get(row.product_id) || 0) + 1);
+        const k = entryKey(row.product_id, row.variant_id);
+        counts.set(k, (counts.get(k) || 0) + 1);
       });
-      setEntries(prev => prev.map(e => ({ ...e, existingBatchCount: counts.get(e.product_id) || 0 })));
+      setEntries(prev => prev.map(e => ({ ...e, existingBatchCount: counts.get(e.key) || 0 })));
     } catch {
       // non-blocking
     }
   };
 
-  const toggleExpand = (productId: string) => {
-    setEntries(prev => prev.map(e => e.product_id === productId ? { ...e, expanded: !e.expanded } : e));
+  const toggleExpand = (key: string) => {
+    setEntries(prev => prev.map(e => e.key === key ? { ...e, expanded: !e.expanded } : e));
   };
 
-  const addBatch = (productId: string) => {
+  const addBatch = (key: string) => {
     setEntries(prev => prev.map(e =>
-      e.product_id === productId ? { ...e, batches: [...e.batches, newBatch()] } : e
+      e.key === key ? { ...e, batches: [...e.batches, newBatch()] } : e
     ));
   };
 
-  const removeBatch = (productId: string, batchIndex: number) => {
+  const removeBatch = (key: string, batchIndex: number) => {
     setEntries(prev => prev.map(e =>
-      e.product_id === productId
+      e.key === key
         ? { ...e, batches: e.batches.filter((_, i) => i !== batchIndex) }
         : e
     ));
   };
 
-  const updateBatch = (productId: string, batchIndex: number, field: keyof BatchEntry, value: string | number) => {
+  const updateBatch = (key: string, batchIndex: number, field: keyof BatchEntry, value: string | number) => {
     setEntries(prev => prev.map(e =>
-      e.product_id === productId
+      e.key === key
         ? { ...e, batches: e.batches.map((b, i) => i === batchIndex ? { ...b, [field]: value } : b) }
         : e
     ));
@@ -183,7 +191,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
     const match = products.find(p => p.name.toLowerCase().includes(search));
     if (match) {
       setEntries(prev => prev.map(e =>
-        e.product_id === match.id
+        e.key === entryKey(match.id, match.variantId)
           ? {
             ...e,
             expanded: true,
@@ -232,9 +240,11 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
   };
 
   const getTotalQty = (entry: ProductEntry) => entry.batches.reduce((sum, b) => sum + (b.quantity || 0), 0);
+  const batchesWithoutExpiry = entries.reduce(
+    (n, e) => n + e.batches.filter(b => b.quantity > 0 && !b.expiry_date).length, 0);
 
-  const toggleSelect = (productId: string) => {
-    setEntries(prev => prev.map(e => e.product_id === productId ? { ...e, selected: !e.selected } : e));
+  const toggleSelect = (key: string) => {
+    setEntries(prev => prev.map(e => e.key === key ? { ...e, selected: !e.selected } : e));
   };
 
   const selectedCount = entries.filter(e => e.selected).length;
@@ -249,6 +259,17 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
       toast.error('Select at least one product');
       return;
     }
+
+    const targets = entries.filter(e => (scope === 'all' ? true : e.selected));
+
+    // Worked out from `entries` rather than inside the updater: React may
+    // invoke a state updater twice, and a tally kept in there would double.
+    const { takes, keepsOwn } = bulkUnit
+      ? partitionByUnit(targets, bulkUnit, productUnits)
+      : { takes: [], keepsOwn: [] };
+    const takesBulkUnit = new Set(takes.map(e => e.key));
+    const skipped = keepsOwn;
+
     setEntries(prev => prev.map(e => {
       const target = scope === 'all' ? true : e.selected;
       if (!target) return e;
@@ -259,22 +280,76 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
         expiry_date: bulkExpiry || first.expiry_date,
         quantity: qtyNum !== null && !isNaN(qtyNum) ? qtyNum : first.quantity,
       };
+      // A product only takes the bulk unit when it is configured for it. KG
+      // means nothing to a product counted in pieces, and forcing it would
+      // either refuse on save or convert by a factor that does not exist.
+      const entryUnit = takesBulkUnit.has(e.key) ? bulkUnit : e.entryUnit;
       return {
         ...e,
         expanded: true,
+        entryUnit,
         batches: [updatedFirst, ...e.batches.slice(1)],
       };
     }));
-    const affected = scope === 'all' ? entries.length : selectedCount;
+
+    const affected = targets.length;
     toast.success(`Applied to ${affected} product${affected === 1 ? '' : 's'}`);
+
+    if (skipped.length > 0) {
+      const names = skipped.slice(0, 3).map(e => e.product_name).join(', ');
+      const rest = skipped.length > 3 ? ` and ${skipped.length - 3} more` : '';
+      toast.warning(
+        `${skipped.length} product${skipped.length === 1 ? ' is' : 's are'} not set up for ${bulkUnit}: ` +
+        `${names}${rest}. ${skipped.length === 1 ? 'It keeps its' : 'They keep their'} own entry unit.`,
+        { duration: 8000 },
+      );
+    }
   };
 
   const clearBulk = () => {
     setBulkMfg('');
     setBulkExpiry('');
     setBulkQty('');
+    setBulkUnit('');
     setEntries(prev => prev.map(e => ({ ...e, selected: false })));
   };
+
+
+  /** Each product's configured units, from the engine's own cache. */
+  const [productUnits, setProductUnits] = useState<Record<string, ProductUnit[]>>({});
+
+  useEffect(() => {
+    if (!open || products.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      await prefetchAllProductUnits();
+      if (cancelled) return;
+      const map: Record<string, ProductUnit[]> = {};
+      for (const pr of products) {
+        const units = getCachedProductUnits(pr.id);
+        if (units && units.length > 0) map[pr.id] = units;
+      }
+      setProductUnits(map);
+    })();
+    return () => { cancelled = true; };
+  }, [open, products]);
+
+  /**
+   * Every unit any listed product is configured for.
+   *
+   * A union rather than an intersection: the list is usually mixed -- weight
+   * products alongside ones counted in pieces -- and an intersection would
+   * usually be empty, leaving the picker useless exactly when it is most
+   * needed. Picking a unit a given product does not have leaves that product
+   * on its own, and applying says which ones those were.
+   */
+  const bulkUnitOptions = useMemo(() => {
+    const codes = new Set<string>();
+    for (const e of entries) {
+      for (const u of productUnits[e.product_id] || []) codes.add(u.code);
+    }
+    return [...codes].sort();
+  }, [entries, productUnits]);
 
 
   const handleConfirm = async () => {
@@ -287,6 +362,15 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
       toast.error('Please enter at least one product quantity');
       return;
     }
+
+    // Checked up front, because the loop below writes one batch at a time:
+    // refusing partway would leave some stock posted and the rest not.
+    const blocked = firstUnresolvable(toSubmit, productUnits);
+    if (blocked) {
+      toast.error(blocked.message, { duration: 10000 });
+      return;
+    }
+
     setSubmitting(true);
     try {
       let errors = 0;
@@ -295,8 +379,17 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
       for (const entry of toSubmit) {
         for (const batch of entry.batches) {
           if (batch.quantity <= 0) continue;
-          const prod = products.find(p => p.id === entry.product_id);
-          const baseQty = convertToBaseUnit(batch.quantity, entry.entryUnit, prod?.unit || '');
+          const resolved = resolveEntryUnit(entry, productUnits);
+          if (!resolved.ok) {
+            // The pre-check above should have caught this; if the configuration
+            // changed underneath us, stop rather than store the entered number
+            // as though it were already the base unit.
+            errors++;
+            errorMessages.push(resolved.message);
+            toast.error(resolved.message);
+            continue;
+          }
+          const baseQty = batch.quantity * resolved.factor;
           const { data, error } = await supabase.rpc('execute_stock_action', {
             p_distributor_id: distributorId,
             p_product_id: entry.product_id,
@@ -311,6 +404,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
             p_warehouse_id: selectedWarehouseId || null,
             p_supplier_batch_code: batch.supplier_batch_code?.trim() || null,
             p_mfg_date: batch.mfg_date || null,
+            p_variant_id: entry.variant_id,
           } as any);
           if (error) {
             console.error('Opening stock RPC error:', entry.product_name, error);
@@ -352,8 +446,16 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
+      {/* Near-full-screen, but still a dialog: this holds the whole product
+          catalogue with a batch editor per product, so the old 768px box left
+          almost everything behind a scrollbar. It stays centred with rounded
+          corners and a margin so the dimmed page shows around it -- edge to edge
+          read as a page rather than a popup. The header and footer are pinned and
+          only the list scrolls, so the warehouse, date and Confirm button stay
+          reachable. dvh rather than vh so the phone browser's own chrome cannot
+          push the footer out of reach. */}
+      <DialogContent className="w-[96vw] max-w-[1400px] h-[92dvh] max-h-[92dvh] rounded-xl sm:rounded-xl p-0 gap-0 flex flex-col overflow-hidden shadow-2xl">
+        <DialogHeader className="shrink-0 border-b px-4 sm:px-6 pt-5 pb-4 pr-14 text-left">
           <DialogTitle>Opening Stock Management</DialogTitle>
           <DialogDescription>
             <div className="flex items-start gap-2 mt-2 p-3 bg-blue-50 rounded-lg border border-blue-200">
@@ -366,7 +468,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
           {/* Scan Input */}
           <div>
             <div className="flex items-center gap-2">
@@ -450,7 +552,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <div className="p-3 pt-0 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                     <div>
                       <Label className="text-xs">Mfg Date</Label>
                       <Input type="date" value={bulkMfg} onChange={(e) => setBulkMfg(e.target.value)} className="h-9 text-sm" />
@@ -463,7 +565,33 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                       <Label className="text-xs">Quantity</Label>
                       <Input type="number" min={0} placeholder="e.g. 50" value={bulkQty} onChange={(e) => setBulkQty(e.target.value)} className="h-9 text-sm" />
                     </div>
+                    <div>
+                      <Label className="text-xs">Unit</Label>
+                      <Select
+                        value={bulkUnit || OWN_UNIT}
+                        onValueChange={(v) => setBulkUnit(v === OWN_UNIT ? '' : v)}
+                        disabled={bulkUnitOptions.length === 0}
+                      >
+                        <SelectTrigger className="h-9 text-sm">
+                          <SelectValue placeholder="Each product's own" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={OWN_UNIT}>Each product&apos;s own</SelectItem>
+                          {bulkUnitOptions.map(code => (
+                            <SelectItem key={code} value={code}>{code}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
+                  {/* One number across products counted differently means
+                      different amounts of stock. Saying which, here, is cheaper
+                      than finding out after it is written. */}
+                  <p className="text-[11px] text-muted-foreground">
+                    {bulkUnit
+                      ? `Quantity is read as ${bulkUnit} for every product set up for it. Any that are not keep their own unit, and applying will say which.`
+                      : 'Each product takes this quantity in its own entry unit, shown beside its name. Pick a unit above to use one for all of them.'}
+                  </p>
                   <div className="flex items-center justify-end gap-2">
                     <Button variant="outline" size="sm" onClick={clearBulk}>Clear</Button>
                     <Button size="sm" onClick={() => applyBulk('selected')} disabled={selectedCount === 0}>
@@ -485,28 +613,59 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
 
               return (
                 <Collapsible
-                  key={entry.product_id}
+                  key={entry.key}
                   open={entry.expanded}
-                  onOpenChange={() => toggleExpand(entry.product_id)}
+                  onOpenChange={() => toggleExpand(entry.key)}
                 >
                   <CollapsibleTrigger asChild>
-                    <div className="flex items-center justify-between p-3 cursor-pointer hover:bg-muted/50 border-b">
+                    <div
+                      className={`flex items-center justify-between p-3 cursor-pointer hover:bg-muted/50 border-b${
+                        entry.variant_id ? ' pl-9 bg-muted/20' : ''
+                      }`}
+                    >
                       <div className="flex items-center gap-2">
                         <div onClick={(e) => e.stopPropagation()} className="flex items-center">
-                          <Checkbox checked={entry.selected} onCheckedChange={() => toggleSelect(entry.product_id)} />
+                          <Checkbox checked={entry.selected} onCheckedChange={() => toggleSelect(entry.key)} />
                         </div>
                         {entry.expanded ? (
                           <ChevronDown className="w-4 h-4 text-muted-foreground" />
                         ) : (
                           <ChevronRight className="w-4 h-4 text-muted-foreground" />
                         )}
-                        <span className="text-sm font-medium">{entry.product_name}</span>
+                        <span className={entry.variant_id ? 'text-sm' : 'text-sm font-medium'}>
+                          {entry.variant_name || entry.product_name}
+                        </span>
+                        {entry.variant_id && (
+                          <Badge
+                            variant="secondary"
+                            className="text-[10px] px-1.5 py-0 font-normal"
+                            title={`A variant of ${entry.product_name.replace(/ - .*$/, '')}. Its stock is counted separately from the base product.`}
+                          >
+                            VARIANT
+                          </Badge>
+                        )}
                         {(() => {
-                          const prod = products.find(p => p.id === entry.product_id);
-                          const unitLabel = prod?.unit || '';
-                          return unitLabel ? (
-                            <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal text-muted-foreground">{unitLabel}</Badge>
-                          ) : null;
+                          // The unit this row's quantity will actually be read
+                          // in -- the one the Entry Unit selector sets, falling
+                          // back to the configured base before it has emitted.
+                          //
+                          // Explicitly NOT products.unit, the pre-UOM text column
+                          // that still reads "piece" for 21 products configured in
+                          // GRAM. A collapsed row labelled "piece" above a gram
+                          // product is how 50 kg of opening stock was entered and
+                          // stored as 50 g.
+                          const units = productUnits[entry.product_id];
+                          const unitLabel = entry.entryUnit || units?.find(u => u.isBase)?.code || '';
+                          if (!unitLabel) return null;
+                          return (
+                            <Badge
+                              variant="outline"
+                              className="text-[10px] px-1.5 py-0 font-normal text-muted-foreground"
+                              title={`Quantities for ${entry.product_name} are entered in ${unitLabel}. Expand the row to change it.`}
+                            >
+                              {unitLabel}
+                            </Badge>
+                          );
                         })()}
                         {entry.existingBatchCount > 0 && (
                           <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-normal">
@@ -531,21 +690,22 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                     <div className="p-3 bg-muted/20 space-y-2">
                       <div className="flex items-center gap-2 mb-2">
                         <Label className="text-xs text-muted-foreground">Entry Unit:</Label>
-                        <Select
+                        {/* Offers only what this product is configured for, and
+                            emits its default once the units load. Opening stock
+                            is stock arriving, so the purchase default applies.
+                            hideWhenSingle is off: a product with one unit still
+                            shows it, and one with none says so plainly. */}
+                        <LineItemUomSelect
+                          productId={entry.product_id}
                           value={entry.entryUnit}
-                          onValueChange={(v) => setEntries(prev => prev.map(e =>
-                            e.product_id === entry.product_id ? { ...e, entryUnit: v } : e
+                          context="purchase"
+                          hideWhenSingle={false}
+                          hideHelperLine
+                          className="w-[140px] h-7 text-xs"
+                          onChange={(sel) => setEntries(prev => prev.map(e =>
+                            e.key === entry.key ? { ...e, entryUnit: sel.uomCode } : e
                           ))}
-                        >
-                          <SelectTrigger className="w-[120px] h-7 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {UNIT_OPTIONS.map(u => (
-                              <SelectItem key={u.value} value={u.value}>{u.label}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        />
                       </div>
 
                       {entry.batches.map((batch, bIdx) => (
@@ -560,7 +720,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                               <Input
                                 placeholder="e.g. SUP-A123"
                                 value={batch.supplier_batch_code}
-                                onChange={(e) => updateBatch(entry.product_id, bIdx, 'supplier_batch_code', e.target.value)}
+                                onChange={(e) => updateBatch(entry.key, bIdx, 'supplier_batch_code', e.target.value)}
                                 className="h-8 text-sm"
                               />
                             </div>
@@ -569,7 +729,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                               <Input
                                 type="date"
                                 value={batch.mfg_date}
-                                onChange={(e) => updateBatch(entry.product_id, bIdx, 'mfg_date', e.target.value)}
+                                onChange={(e) => updateBatch(entry.key, bIdx, 'mfg_date', e.target.value)}
                                 className="h-8 text-sm"
                               />
                             </div>
@@ -578,11 +738,17 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                               <Input
                                 type="date"
                                 value={batch.expiry_date}
-                                onChange={(e) => updateBatch(entry.product_id, bIdx, 'expiry_date', e.target.value)}
+                                onChange={(e) => updateBatch(entry.key, bIdx, 'expiry_date', e.target.value)}
                                 className="h-8 text-sm"
                               />
                               {(() => {
-                                if (!batch.expiry_date) return null;
+                                if (!batch.expiry_date) {
+                                  // Blank is allowed — some products never expire —
+                                  // but say so while it can still be corrected.
+                                  return batch.quantity > 0
+                                    ? <p className="text-[10px] text-amber-600 mt-0.5">⚠ No expiry date — saved as non-expiring</p>
+                                    : null;
+                                }
                                 const today = new Date(); today.setHours(0,0,0,0);
                                 const exp = new Date(batch.expiry_date + 'T00:00:00');
                                 const days = Math.floor((exp.getTime() - today.getTime()) / 86400000);
@@ -601,7 +767,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                                 type="number"
                                 min={0}
                                 value={batch.quantity || ''}
-                                onChange={(e) => updateBatch(entry.product_id, bIdx, 'quantity', parseFloat(e.target.value) || 0)}
+                                onChange={(e) => updateBatch(entry.key, bIdx, 'quantity', parseFloat(e.target.value) || 0)}
                                 className="h-8 text-sm"
                               />
                             </div>
@@ -610,7 +776,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                                 variant="ghost"
                                 size="icon"
                                 className="h-8 w-8"
-                                onClick={() => removeBatch(entry.product_id, bIdx)}
+                                onClick={() => removeBatch(entry.key, bIdx)}
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-destructive" />
                               </Button>
@@ -622,7 +788,7 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
                         variant="outline"
                         size="sm"
                         className="h-7 text-xs"
-                        onClick={() => addBatch(entry.product_id)}
+                        onClick={() => addBatch(entry.key)}
                       >
                         <Plus className="w-3 h-3 mr-1" /> Add Batch
                       </Button>
@@ -634,7 +800,13 @@ const OpeningStockDialog = ({ open, onOpenChange, distributorId, products, onSuc
           </div>
         </div>
 
-        <DialogFooter>
+        {batchesWithoutExpiry > 0 && (
+          <p className="shrink-0 px-4 sm:px-6 pt-2 text-xs text-amber-600">
+            ⚠ {batchesWithoutExpiry} {batchesWithoutExpiry === 1 ? 'batch has' : 'batches have'} no expiry date and
+            will be saved as non-expiring. Add a date above if the product does expire.
+          </p>
+        )}
+        <DialogFooter className="shrink-0 border-t bg-background px-4 sm:px-6 py-3">
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleConfirm} disabled={submitting || !selectedWarehouseId}>
             {submitting ? 'Processing...' : `Confirm Opening Stock (${productsWithQty} product${productsWithQty === 1 ? '' : 's'})`}

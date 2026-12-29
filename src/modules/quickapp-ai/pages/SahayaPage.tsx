@@ -30,9 +30,9 @@ export default function SahayaPage() {
             <div className="flex items-center gap-4 rounded-lg border border-border bg-muted/40 p-4">
               <MadadHelpButton />
               <div className="min-w-0">
-                <p className="text-sm font-medium">Start a help call</p>
+                <p className="text-sm font-medium">Help calls disabled</p>
                 <p className="text-xs text-muted-foreground">
-                  Tap the headset. Madad will call your registered number within a few seconds.
+                  The headset will not start a call. You can still browse the help centre.
                 </p>
               </div>
             </div>

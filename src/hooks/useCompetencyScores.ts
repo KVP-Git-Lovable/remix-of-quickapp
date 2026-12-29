@@ -1,7 +1,34 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
-import { format, subMonths, startOfMonth } from "date-fns";
+import { format, subMonths, startOfMonth, parseISO } from "date-fns";
+import { canCalculateMonth, completedMonthKeys, previousMonthKey } from "@/lib/competencyPeriod";
+
+/** Completed months only (newest first); the month that just ended appears on the 1st. */
+export function getCompetencyMonthOptions(now: Date = new Date()) {
+  return completedMonthKeys(now, 6).map((value) => ({ value, label: format(parseISO(value), "MMMM yyyy") }));
+}
+
+export const defaultCompetencyMonth = () => previousMonthKey();
+
+/** "Calculate" is offered only on the 1st, for the month that just ended. */
+export const canCalculateCompetencyMonth = (month: string) => canCalculateMonth(month);
+
+async function invokeOrThrow(name: string, body: Record<string, unknown>) {
+  const { data, error } = await supabase.functions.invoke(name, { body });
+  if (error) {
+    let message = error.message;
+    try {
+      const ctx = (error as any).context;
+      if (ctx && typeof ctx.json === "function") {
+        const j = await ctx.json();
+        message = j?.error || j?.message || message;
+      }
+    } catch { /* keep default message */ }
+    throw new Error(typeof message === "string" ? message : "Request failed");
+  }
+  return data;
+}
 
 export interface CompetencyTemplate {
   id: string;
@@ -86,7 +113,7 @@ export function useCompetencyTemplates(roleType: 'field_executive' | 'field_mana
 export function useCompetencyScores(monthYear?: string, userId?: string) {
   const { user } = useAuth();
   const targetUserId = userId || user?.id;
-  const targetMonth = monthYear || format(startOfMonth(new Date()), 'yyyy-MM-dd');
+  const targetMonth = monthYear || previousMonthKey();
 
   return useQuery({
     queryKey: ['competency-scores', targetUserId, targetMonth],
@@ -122,7 +149,7 @@ export function useCompetencyScores(monthYear?: string, userId?: string) {
 export function useMonthlyScorecard(monthYear?: string, userId?: string) {
   const { user } = useAuth();
   const targetUserId = userId || user?.id;
-  const targetMonth = monthYear || format(startOfMonth(new Date()), 'yyyy-MM-dd');
+  const targetMonth = monthYear || previousMonthKey();
 
   return useQuery({
     queryKey: ['monthly-scorecard', targetUserId, targetMonth],
@@ -172,17 +199,8 @@ export function useCalculateCompetencyScores() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ userId, monthYear, roleType = 'field_executive' }: {
-      userId: string;
-      monthYear: string;
-      roleType?: 'field_executive' | 'field_manager';
-    }) => {
-      const { data, error } = await supabase.functions.invoke('calculate-competency-scores', {
-        body: { userId, monthYear, roleType },
-      });
-
-      if (error) throw error;
-      return data;
+    mutationFn: async ({ userId, monthYear }: { userId: string; monthYear: string }) => {
+      return invokeOrThrow('calculate-competency-scores', { mode: 'user', userId, monthYear });
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['competency-scores', variables.userId] });
@@ -197,15 +215,50 @@ export function useGenerateCompetencyInsights() {
 
   return useMutation({
     mutationFn: async ({ userId, monthYear }: { userId: string; monthYear: string }) => {
-      const { data, error } = await supabase.functions.invoke('generate-competency-insights', {
-        body: { userId, monthYear },
-      });
-
-      if (error) throw error;
-      return data;
+      return invokeOrThrow('generate-competency-insights', { userId, monthYear });
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['monthly-scorecard', variables.userId] });
+    },
+  });
+}
+
+export interface CompetencyRun {
+  month_year: string;
+  status: 'running' | 'completed' | 'failed';
+  trigger_source: string;
+  total_users: number;
+  processed_user_ids: string[];
+  failed_users: Array<{ user_id?: string; error: string }>;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export function useCompetencyRun(monthYear: string) {
+  return useQuery({
+    queryKey: ['competency-run', monthYear],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any)
+        .from('competency_calculation_runs')
+        .select('*')
+        .eq('month_year', monthYear)
+        .maybeSingle();
+      if (error) throw error;
+      return data as CompetencyRun | null;
+    },
+  });
+}
+
+/** Admin: recalculate everyone for the month that just ended (only on the 1st). */
+export function useRunMonthlyCompetency() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => invokeOrThrow('calculate-competency-scores', { mode: 'monthly', force: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['competency-run'] });
+      queryClient.invalidateQueries({ queryKey: ['recent-calculations'] });
+      queryClient.invalidateQueries({ queryKey: ['competency-scores'] });
+      queryClient.invalidateQueries({ queryKey: ['monthly-scorecard'] });
     },
   });
 }

@@ -37,7 +37,11 @@ export interface BeatHistory {
   ownership: any[];
   retailerTransfers: any[];
   coverage: any[];
+  activity: any[];
+  retailerAssignments: any[];
 }
+
+
 
 function throwIfError(error: any, context: string) {
   if (error) {
@@ -429,10 +433,21 @@ export async function endCoverage(coverageId: string) {
 
 // 10. getBeatHistory
 export async function getBeatHistory(beatId: string): Promise<BeatHistory> {
-  const beat = await resolveBeatTextId(beatId);
-  const textId = beat.beat_id;
+  let textId = beatId;
+  try {
+    const beat = await resolveBeatTextId(beatId);
+    textId = beat.beat_id;
+  } catch {
+    // beatId may be the row uuid — resolve via primary key
+    const { data } = await supabase
+      .from('beats')
+      .select('beat_id')
+      .eq('id', beatId)
+      .maybeSingle();
+    if ((data as any)?.beat_id) textId = (data as any).beat_id;
+  }
 
-  const [ownRes, retRes, covRes] = await Promise.all([
+  const [ownRes, retRes, covRes, actRes, assignRes] = await Promise.all([
     supabase
       .from('beat_ownership_history')
       .select('*')
@@ -448,17 +463,47 @@ export async function getBeatHistory(beatId: string): Promise<BeatHistory> {
       .select('*')
       .eq('beat_id', textId)
       .order('created_at', { ascending: false }),
+    supabase
+      .from('beat_audit_log')
+      .select('*')
+      .eq('beat_id', textId)
+      .order('created_at', { ascending: false })
+      .limit(200),
+    supabase
+      .from('retailer_beat_assignments' as any)
+      .select('*')
+      .eq('beat_id', textId)
+      .order('assigned_from', { ascending: false })
+      .limit(300),
   ]);
   throwIfError(ownRes.error, 'getBeatHistory.ownership');
   throwIfError(retRes.error, 'getBeatHistory.retailers');
   throwIfError(covRes.error, 'getBeatHistory.coverage');
 
+  // Resolve retailer names for assignment rows (add / remove events)
+  const assignments = ((assignRes.data as any[]) ?? []).slice();
+  const retailerIds = Array.from(new Set(assignments.map((r) => r.retailer_id).filter(Boolean)));
+  if (retailerIds.length) {
+    const { data: retailers } = await supabase
+      .from('retailers')
+      .select('id, name')
+      .in('id', retailerIds);
+    const nameMap = new Map<string, string>((retailers ?? []).map((r: any) => [r.id, r.name]));
+    assignments.forEach((a) => {
+      a.retailer_name = nameMap.get(a.retailer_id) ?? null;
+    });
+  }
+
   return {
     ownership: ownRes.data ?? [],
     retailerTransfers: retRes.data ?? [],
     coverage: covRes.data ?? [],
+    activity: (actRes.data as any[]) ?? [],
+    retailerAssignments: assignments,
   };
 }
+
+
 
 // 11. getBeatStats
 export async function getBeatStats(userId: string): Promise<BeatStats> {

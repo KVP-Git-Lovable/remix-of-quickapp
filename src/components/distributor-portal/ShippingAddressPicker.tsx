@@ -4,15 +4,16 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { MapPin, Warehouse as WarehouseIcon, BookMarked, Edit3, AlertCircle } from 'lucide-react';
+import { MapPin, Warehouse as WarehouseIcon, BookMarked, Edit3, AlertCircle, Building2 } from 'lucide-react';
 import AddressFormFields, { type AddressValue } from '@/components/common/AddressFormFields';
 import LocationCaptureButton from '@/components/common/LocationCaptureButton';
 import { useWarehouses, type Warehouse } from '@/hooks/useWarehouses';
-import { useSavedAddresses, type SavedAddress } from '@/hooks/useSavedAddresses';
+import { useSavedAddresses, addressMatchesType, type SavedAddress } from '@/hooks/useSavedAddresses';
 import SavedAddressesManager from './SavedAddressesManager';
 import { formatAddress } from '@/lib/addressFormat';
+import { distributorDeliveryAddress } from './BillingAddressPicker';
 
-export type ShippingSource = 'warehouse' | 'saved' | 'custom';
+export type ShippingSource = 'onfile' | 'warehouse' | 'saved' | 'custom';
 
 export interface ShippingSelection {
   source: ShippingSource;
@@ -29,6 +30,8 @@ interface Props {
   distributorId: string;
   value: ShippingSelection;
   onChange: (next: ShippingSelection) => void;
+  /** The distributor record, for the "On file" delivery address. */
+  distributor?: any;
 }
 
 const emptyAddress: AddressValue = {
@@ -36,9 +39,12 @@ const emptyAddress: AddressValue = {
   landmark: '', contact_person: '', contact_phone: '',
 };
 
-export const ShippingAddressPicker = ({ distributorId, value, onChange }: Props) => {
+export const ShippingAddressPicker = ({ distributorId, value, onChange, distributor }: Props) => {
+  const onFileAddress = useMemo(() => distributorDeliveryAddress(distributor), [distributor]);
   const { warehouses, defaultWarehouse, loading: whLoading } = useWarehouses(distributorId);
-  const { addresses, loading: addrLoading } = useSavedAddresses(distributorId);
+  const { addresses: allAddresses, loading: addrLoading } = useSavedAddresses(distributorId);
+  // Billing-only entries must not be offered as a delivery destination.
+  const addresses = allAddresses.filter(a => addressMatchesType(a, 'shipping'));
 
   // Auto-select defaults
   useEffect(() => {
@@ -88,9 +94,13 @@ export const ShippingAddressPicker = ({ distributorId, value, onChange }: Props)
       <RadioGroup
         value={value.source}
         onValueChange={(v) => setSource(v as ShippingSource)}
-        className="grid grid-cols-3 gap-2"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-2"
       >
         {[
+          // "On file" first: it is the address captured at onboarding, so a
+          // distributor with no warehouse set up still has a real default
+          // rather than an empty "No warehouses available" dead end.
+          { v: 'onfile', label: 'On file', icon: Building2 },
           { v: 'warehouse', label: 'Warehouse', icon: WarehouseIcon },
           { v: 'saved', label: 'Saved', icon: BookMarked },
           { v: 'custom', label: 'New custom', icon: Edit3 },
@@ -107,6 +117,19 @@ export const ShippingAddressPicker = ({ distributorId, value, onChange }: Props)
           </label>
         ))}
       </RadioGroup>
+
+      {value.source === 'onfile' && (
+        <div>
+          {onFileAddress ? (
+            renderPreview(onFileAddress, distributor?.delivery_contact_person, distributor?.delivery_contact_phone, false)
+          ) : (
+            <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 flex items-start gap-2">
+              <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>No delivery address on this distributor yet. Add one in <strong>Company Profile</strong>, or enter one with <strong>New custom</strong>.</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {value.source === 'warehouse' && (
         <div>
@@ -149,7 +172,9 @@ export const ShippingAddressPicker = ({ distributorId, value, onChange }: Props)
           <Select
             value={value.savedAddressId || ''}
             onValueChange={(v) => onChange({ ...value, savedAddressId: v })}
-            disabled={addrLoading}
+            // With no addresses the trigger still opened, showing an empty
+            // white panel that covered the "Manage saved addresses" link.
+            disabled={addrLoading || addresses.length === 0}
           >
             <SelectTrigger>
               <SelectValue placeholder={addrLoading ? 'Loading…' : addresses.length ? 'Select saved address' : 'No saved addresses yet'} />
@@ -162,11 +187,15 @@ export const ShippingAddressPicker = ({ distributorId, value, onChange }: Props)
               ))}
             </SelectContent>
           </Select>
-          <div className="flex items-center justify-between mt-1.5">
-            {selectedSaved && (
+          <div className="flex items-center justify-between gap-3 mt-2">
+            {selectedSaved ? (
               <span className="text-[10px] text-muted-foreground">{selectedSaved.city}, {selectedSaved.pincode}</span>
+            ) : (
+              <span className="text-[10px] text-muted-foreground">
+                {addrLoading ? '' : 'Nothing saved yet — add one, or use “On file”.'}
+              </span>
             )}
-            <SavedAddressesManager distributorId={distributorId} />
+            <SavedAddressesManager distributorId={distributorId} addressType="shipping" />
           </div>
           {selectedSaved && renderPreview(
             selectedSaved.formatted_address || formatAddress(selectedSaved),

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useUnitMaster } from "@/hooks/useUnitMaster";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -13,7 +14,7 @@ import {
   BarChart, Bar, PieChart, Pie, Cell, LineChart, Line,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, AreaChart, Area
 } from "recharts";
-import { ArrowLeft, TrendingUp, TrendingDown, Users, ShoppingCart, Target, Heart, RefreshCw, Activity, Info, Calendar as CalendarIcon, Sparkles, AlertTriangle, MessageSquare, X, MapPin, Store, Package, IndianRupee, CreditCard, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, TrendingUp, TrendingDown, Users, ShoppingCart, Target, Heart, RefreshCw, Activity, Info, Calendar as CalendarIcon, Sparkles, AlertTriangle, MessageSquare, X, MapPin, Store, Package, IndianRupee, CreditCard, UserPlus, Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { supabase } from "@/integrations/supabase/client";
@@ -33,6 +34,7 @@ import {
   BusinessSummaryCard,
   BeatDetailsDialog,
   RetailerDetailsDialog,
+  NewRetailersDialog,
   OrderDetailsDialog,
   ProductBreakdownDialog,
   AnalyticsTargetDashboard,
@@ -40,9 +42,11 @@ import {
   useBusinessMetrics
 } from "@/components/analytics";
 import { RetailerMonthlyProductivitySection } from "@/components/analytics/RetailerMonthlyProductivitySection";
+import { SalesComparisonSection } from "@/components/analytics/SalesComparisonSection";
 import { SupervisorReport } from "@/components/analytics/SupervisorReport";
 import { FieldActivitySection } from "@/components/analytics/FieldActivitySection";
 import { CoverageMapSection } from "@/components/analytics/CoverageMapSection";
+import { ReportConfiguratorPanel } from "@/components/reports/ReportConfiguratorPanel";
 import { useSubordinates } from "@/hooks/useSubordinates";
 import { useAuth } from "@/hooks/useAuth";
 import { useProfilePermissions } from "@/hooks/useProfilePermissions";
@@ -51,6 +55,7 @@ interface UserProfile {
   id: string;
   full_name: string | null;
   profile_picture_url?: string | null;
+  is_active?: boolean | null;
 }
 
 const Analytics = () => {
@@ -64,6 +69,8 @@ const Analytics = () => {
   const showTargetTab = canShowTab('analytics_order_details');
   const showProductsTab = canShowTab('analytics_product_breakdown');
   const showFieldActivityTab = hasSecurityProfile && hasFeaturePermission('analytics_field_activity', 'can_read');
+  const showSalesComparisonTab = canShowTab('analytics_business_summary');
+  const showReportBuilderTab = canShowTab('analytics_business_summary');
   
   const { subordinateIds, isLoading: subordinatesLoading } = useSubordinates();
   const [hasLiked, setHasLiked] = useState(false);
@@ -79,6 +86,10 @@ const Analytics = () => {
   });
   const [dashboardDateOpen, setDashboardDateOpen] = useState(false);
   const [users, setUsers] = useState<UserProfile[]>([]);
+  // Default-hide inactive (deactivated) users from the picker's "add more" list.
+  // A user already selected keeps showing even if toggled out of view — see the
+  // "Or select specific users" list below, which is the only thing this gates.
+  const [showInactiveUsers, setShowInactiveUsers] = useState(false);
 
   const normalizeName = (name: string | null | undefined) => (name ?? '').trim().toUpperCase();
 
@@ -133,6 +144,7 @@ const Analytics = () => {
   const [showOrderDetails, setShowOrderDetails] = useState(false);
   const [showProductBreakdown, setShowProductBreakdown] = useState(false);
   const [showPendingPayments, setShowPendingPayments] = useState(false);
+  const [showNewRetailers, setShowNewRetailers] = useState(false);
   
   // Business metrics hook
   const {
@@ -149,8 +161,57 @@ const Analytics = () => {
     fetchRetailerDetails,
     fetchOrderDetails,
     fetchProductDetails,
-    fetchPendingPaymentDetails
+    fetchPendingPaymentDetails,
+    newRetailerDetails,
+    fetchNewRetailerDetails
   } = useBusinessMetrics();
+
+  // Quantity is shown in ONE unit at a time, chosen from the units enabled in
+  // Unit Master. Weight and Quantity are different UOM categories and cannot be
+  // added together, so picking KG sums only weight lines and reports the rest
+  // separately rather than silently folding pieces into kilograms.
+  const { units: enabledUnits } = useUnitMaster();
+  const [quantityUnit, setQuantityUnit] = useState<string>("KG");
+
+  const unitByCode = useMemo(
+    () => new Map(enabledUnits.map((u) => [u.code.toUpperCase(), u])),
+    [enabledUnits],
+  );
+
+  useEffect(() => {
+    if (!enabledUnits.length) return;
+    if (unitByCode.has(quantityUnit.toUpperCase())) return;
+    const kg = enabledUnits.find((u) => u.code.toUpperCase() === "KG");
+    setQuantityUnit((kg ?? enabledUnits[0]).code);
+  }, [enabledUnits, unitByCode, quantityUnit]);
+
+  const quantityView = useMemo(() => {
+    const byUnit = businessSummary.quantityByUnit || {};
+    const selected = unitByCode.get(quantityUnit.toUpperCase());
+    if (!selected) return { value: 0, excluded: [] as string[] };
+    const target = Number(selected.conversion_to_base) || 1;
+    let base = 0;
+    const excluded: string[] = [];
+    Object.entries(byUnit).forEach(([code, raw]) => {
+      const qty = Number(raw) || 0;
+      if (qty <= 0) return;
+      const u = unitByCode.get(code.toUpperCase());
+      if (u && u.category === selected.category) {
+        base += qty * (Number(u.conversion_to_base) || 1);
+      } else {
+        excluded.push(`${Math.round(qty * 100) / 100} ${code}`);
+      }
+    });
+    return { value: base / target, excluded };
+  }, [businessSummary.quantityByUnit, quantityUnit, unitByCode]);
+
+  /** Rupees, without rounding a real balance away to "₹0K". */
+  const fmtMoney = (n: number) => {
+    const v = Number(n) || 0;
+    if (Math.abs(v) >= 100000) return `₹${(v / 100000).toFixed(2)} Lac`;
+    if (Math.abs(v) >= 1000) return `₹${(v / 1000).toFixed(1)}K`;
+    return `₹${Math.round(v).toLocaleString("en-IN")}`;
+  };
 
   // Auto-refresh business metrics when filters change
   useEffect(() => {
@@ -236,9 +297,9 @@ const Analytics = () => {
     const fetchUsers = async () => {
       const { data: profiles } = await supabase
         .from('profiles')
-        .select('id, full_name, profile_picture_url')
+        .select('id, full_name, profile_picture_url, is_active')
         .order('full_name');
-      
+
       if (profiles) {
         setUsers(profiles);
       }
@@ -1288,13 +1349,28 @@ const Analytics = () => {
                           className="w-full h-9 px-3 text-sm border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-ring"
                         />
                       </div>
+                      <div
+                        className="flex items-center gap-2 px-1 cursor-pointer"
+                        onClick={() => setShowInactiveUsers(prev => !prev)}
+                      >
+                        <Checkbox
+                          checked={showInactiveUsers}
+                          className="pointer-events-none"
+                        />
+                        <span className="text-xs text-muted-foreground">Show inactive users</span>
+                      </div>
                     </div>
                     <ScrollArea className="h-[250px]">
                       <div className="p-2 space-y-1">
                         {users
-                          .filter(user => 
-                            !userSearchQuery || 
+                          .filter(user =>
+                            !userSearchQuery ||
                             (user.full_name?.toLowerCase() || '').includes(userSearchQuery.toLowerCase())
+                          )
+                          .filter(user =>
+                            showInactiveUsers ||
+                            user.is_active !== false ||
+                            selectedUserIds.includes(user.id)
                           )
                           .map((user) => (
                           <div
@@ -1610,6 +1686,8 @@ const Analytics = () => {
                   {/* Calendar tab hidden per user request */}
                   {showProductsTab && <TabsTrigger value="products" className="text-xs sm:text-sm px-2 sm:px-3 whitespace-nowrap">Products</TabsTrigger>}
                   {showFieldActivityTab && <TabsTrigger value="field-activity" className="text-xs sm:text-sm px-2 sm:px-3 whitespace-nowrap">Field Activity</TabsTrigger>}
+                  {showSalesComparisonTab && <TabsTrigger value="sales-comparison" className="text-xs sm:text-sm px-2 sm:px-3 whitespace-nowrap">Sales Comparison</TabsTrigger>}
+                  {showReportBuilderTab && <TabsTrigger value="report-builder" className="text-xs sm:text-sm px-2 sm:px-3 whitespace-nowrap">Report Builder</TabsTrigger>}
                   {/* Coverage tab hidden per user request */}
                 </TabsList>
               </div>
@@ -1656,15 +1734,36 @@ const Analytics = () => {
                       </p>
                     </div>
                     <div className="text-right space-y-1">
-                      <p className="text-sm opacity-90">{businessSummary.totalOrders} Orders</p>
-                      <p className="text-sm opacity-90">{Math.round(businessSummary.totalKg).toLocaleString()} Units</p>
+                      <p className="text-sm opacity-90">Total Quantity</p>
+                      <div className="flex items-center justify-end gap-2">
+                        <p className="text-2xl md:text-3xl font-bold tabular-nums">
+                          {quantityView.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                        </p>
+                        <select
+                          aria-label="Quantity unit"
+                          value={quantityUnit}
+                          onChange={(e) => setQuantityUnit(e.target.value)}
+                          className="bg-white/15 border border-white/25 rounded-md text-xs font-semibold px-2 py-1 focus:outline-none focus:ring-2 focus:ring-white/60"
+                        >
+                          {enabledUnits.map((u) => (
+                            <option key={u.id} value={u.code} className="text-foreground">
+                              {u.code}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {quantityView.excluded.length > 0 && (
+                        <p className="text-[11px] opacity-75">
+                          Not in this unit: {quantityView.excluded.join(", ")}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </CardContent>
               </Card>
 
               {/* Business Summary Cards */}
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3">
                 <BusinessSummaryCard
                   title="Total Beats"
                   value={businessSummary.totalBeats}
@@ -1681,6 +1780,14 @@ const Analytics = () => {
                   isLoading={businessLoading}
                 />
                 <BusinessSummaryCard
+                  title="New Retailers"
+                  value={businessSummary.newRetailers}
+                  icon={<UserPlus size={16} className="text-teal-600" />}
+                  iconBgClass="bg-teal-500/10"
+                  onClick={() => { fetchNewRetailerDetails(effectiveUserIds, stableDashboardDateRange); setShowNewRetailers(true); }}
+                  isLoading={businessLoading}
+                />
+                <BusinessSummaryCard
                   title="Total Orders"
                   value={businessSummary.totalOrders}
                   icon={<ShoppingCart size={16} className="text-green-600" />}
@@ -1689,8 +1796,8 @@ const Analytics = () => {
                   isLoading={businessLoading}
                 />
                 <BusinessSummaryCard
-                  title="Total Qty"
-                  value={`${businessSummary.totalKg.toFixed(1)} KG${businessSummary.totalPieces > 0 ? ` + ${businessSummary.totalPieces} pcs` : ''}`}
+                  title={`Total Qty (${quantityUnit})`}
+                  value={quantityView.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}
                   icon={<Package size={16} className="text-orange-600" />}
                   iconBgClass="bg-orange-500/10"
                   onClick={() => { fetchProductDetails(effectiveUserIds, stableDashboardDateRange); setShowProductBreakdown(true); }}
@@ -1698,7 +1805,7 @@ const Analytics = () => {
                 />
                 <BusinessSummaryCard
                   title="Total Revenue"
-                  value={`₹${(businessSummary.totalRevenue / 1000).toFixed(0)}K`}
+                  value={fmtMoney(businessSummary.totalRevenue)}
                   icon={<IndianRupee size={16} className="text-purple-600" />}
                   iconBgClass="bg-purple-500/10"
                   onClick={() => { fetchOrderDetails(effectiveUserIds, stableDashboardDateRange); setShowOrderDetails(true); }}
@@ -1706,7 +1813,7 @@ const Analytics = () => {
                 />
                 <BusinessSummaryCard
                   title="Pending Payments"
-                  value={`₹${(businessSummary.pendingPayments / 1000).toFixed(0)}K`}
+                  value={fmtMoney(businessSummary.pendingPayments)}
                   icon={<CreditCard size={16} className="text-red-600" />}
                   iconBgClass="bg-red-500/10"
                   onClick={() => { fetchPendingPaymentDetails(effectiveUserIds, stableDashboardDateRange); setShowPendingPayments(true); }}
@@ -1830,6 +1937,12 @@ const Analytics = () => {
             </TabsContent>
 
             {/* Field Activity Tab */}
+            {showSalesComparisonTab && (
+              <TabsContent value="sales-comparison" className="space-y-4">
+                <SalesComparisonSection userIds={effectiveUserIds} />
+              </TabsContent>
+            )}
+
             {showFieldActivityTab && (
               <TabsContent value="field-activity" className="space-y-4">
                 <FieldActivitySection
@@ -1837,6 +1950,12 @@ const Analytics = () => {
                   dateRange={stableDashboardDateRange}
                   isScopeReady={isScopeReady}
                 />
+              </TabsContent>
+            )}
+
+            {showReportBuilderTab && (
+              <TabsContent value="report-builder" className="space-y-4">
+                <ReportConfiguratorPanel dateRange={stableDashboardDateRange} />
               </TabsContent>
             )}
           </Tabs>
@@ -1857,6 +1976,14 @@ const Analytics = () => {
             selectedUsers={effectiveUserIds.length > 0 ? effectiveUserIds.map(id => users.find(u => u.id === id)?.full_name || 'Unknown') : ['All Users']}
             dateRange={stableDashboardDateRange}
             data={retailerDetails}
+            isLoading={detailsLoading}
+          />
+          <NewRetailersDialog
+            open={showNewRetailers}
+            onOpenChange={setShowNewRetailers}
+            selectedUsers={effectiveUserIds.length > 0 ? effectiveUserIds.map(id => users.find(u => u.id === id)?.full_name || 'Unknown') : ['All Users']}
+            dateRange={stableDashboardDateRange}
+            data={newRetailerDetails}
             isLoading={detailsLoading}
           />
           <OrderDetailsDialog

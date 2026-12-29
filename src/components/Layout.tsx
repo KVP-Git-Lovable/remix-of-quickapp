@@ -9,6 +9,8 @@ import { periodicMemoryCleanup, initMemoryPressureHandler } from "@/utils/memory
 import { useBatteryMonitor } from "@/hooks/useBatteryMonitor";
 import { useNotifications } from "@/hooks/useNotifications";
 import { LeaderboardBanner } from "@/components/notifications/LeaderboardBanner";
+import { AnnouncementBanners } from "@/components/notifications/AnnouncementBanners";
+import { PerformanceBanners } from "@/components/notifications/PerformanceBanners";
 import { QAModeBanner } from "@/components/qa/QAModeBanner";
 import { useQAMode } from "@/contexts/QAModeContext";
 
@@ -99,6 +101,11 @@ export const Layout = memo(({ children }: LayoutProps) => {
       />
       
       <Navbar />
+      <AnnouncementBanners />
+      {/* Spotlights render alongside announcements. Without this the whole
+          feature was invisible: the feed, the popup and the placement rules
+          all existed and nothing ever drew them. */}
+      <PerformanceBanners />
       <main className="flex-1 safe-area-main">
         {children}
       </main>

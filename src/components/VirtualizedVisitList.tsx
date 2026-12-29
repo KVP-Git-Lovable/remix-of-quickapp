@@ -32,7 +32,7 @@ interface Visit {
   };
   /** One AI insight line for this retailer, from the stored agent runs. */
   aiInsight?: {
-    kind: "new" | "churn" | "route" | "coach";
+    kind: "new" | "retailer" | "route" | "coach";
     line: string;
   };
 }
@@ -61,6 +61,7 @@ const MemoizedVisitCard = memo(VisitCard, (prevProps, nextProps) => {
     // AI insight lines arrive AFTER first paint (the stored agent run loads
     // asynchronously) — without this the memo swallows the banner update.
     prevProps.visit.aiInsight?.line === nextProps.visit.aiInsight?.line &&
+    prevProps.visit.aiInsight?.kind === nextProps.visit.aiInsight?.kind &&
     (prevProps.visit as any).teammateActivity?.userId === (nextProps.visit as any).teammateActivity?.userId &&
     (prevProps.visit as any).teammateActivity?.orderValue === (nextProps.visit as any).teammateActivity?.orderValue
   );

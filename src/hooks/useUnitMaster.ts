@@ -9,6 +9,8 @@ export interface Unit {
   category: string;
   is_base: boolean;
   is_system: boolean;
+  /** Factor to the category's base unit (GRAM=1, KG=1000, PIECE=1). */
+  conversion_to_base: number;
 }
 
 async function loadUnitsFromCache(): Promise<Unit[]> {
@@ -21,6 +23,7 @@ async function loadUnitsFromCache(): Promise<Unit[]> {
       category: r.category,
       is_base: !!r.is_base,
       is_system: !!r.is_system,
+      conversion_to_base: Number(r.conversion_to_base ?? 1),
     }));
   } catch (err) {
     console.warn('[useUnitMaster] Failed to load units from offline cache:', err);
@@ -62,6 +65,7 @@ export function useUnitMaster() {
             category,
             is_base,
             is_system,
+            conversion_to_base,
             enabled_units!inner(enabled)
           `)
           .eq('enabled_units.enabled', true)
@@ -77,6 +81,7 @@ export function useUnitMaster() {
             category: item.category,
             is_base: item.is_base,
             is_system: item.is_system,
+            conversion_to_base: Number((item as any).conversion_to_base ?? 1),
           })) as Unit[];
 
           setUnits(mappedUnits);

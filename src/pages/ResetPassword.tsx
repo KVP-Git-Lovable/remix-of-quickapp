@@ -2,7 +2,9 @@ import { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import { z } from 'zod/v3';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -32,7 +34,7 @@ const ResetPassword = () => {
   const [smsToken, setSmsToken] = useState<string | null>(null);
 
   const form = useForm<ResetPasswordFormData>({
-    resolver: zodResolver(resetPasswordSchema),
+    resolver: zodResolver(resetPasswordSchema as any),
     defaultValues: {
       password: '',
       confirmPassword: '',

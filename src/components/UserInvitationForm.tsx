@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,7 +34,7 @@ const UserInvitationForm = () => {
   const fetchManagers = async () => {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, username, full_name')
+      .select('id, username, full_name').match(ACTIVE_PROFILE)
       .order('full_name');
 
     if (!error && data) {

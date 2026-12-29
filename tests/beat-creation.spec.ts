@@ -1,15 +1,16 @@
 import { test, expect } from '@playwright/test';
+import { qaBaseUrl, qaEmail, qaPassword } from './env';
 
 test('test', async ({ page }) => {
-  await page.goto('https://bharat-sales-spark.lovable.app/');
+  await page.goto(qaBaseUrl());
   await page.getByRole('button', { name: 'Login' }).click();
   await page.getByRole('textbox', { name: 'Email Address' }).click();
   await page.getByRole('textbox', { name: 'Email Address' }).press('CapsLock');
-  await page.getByRole('textbox', { name: 'Email Address' }).fill('A');
+  await page.getByRole('textbox', { name: 'Email Address' }).fill(qaEmail().slice(0, 1));
   await page.getByRole('textbox', { name: 'Email Address' }).press('CapsLock');
-  await page.getByRole('textbox', { name: 'Email Address' }).fill('Abhishek.kvp2979@gmail.com');
+  await page.getByRole('textbox', { name: 'Email Address' }).fill(qaEmail());
   await page.getByRole('textbox', { name: 'Enter your password' }).click();
-  await page.getByRole('textbox', { name: 'Enter your password' }).fill('87654321');
+  await page.getByRole('textbox', { name: 'Enter your password' }).fill(qaPassword());
   await page.getByRole('button', { name: 'Sign In as User' }).click();
   await page.getByRole('button').filter({ hasText: /^$/ }).nth(4).click();
   await page.getByRole('link', { name: 'Beats' }).click();

@@ -719,6 +719,7 @@ export function useOfflineSync() {
           ...it,
           product_id: isUUID(it.product_id) ? it.product_id : null,
           variant_id: isUUID(it.variant_id) ? it.variant_id : null,
+          other_free_product_id: isUUID(it.other_free_product_id) ? it.other_free_product_id : null,
         }));
 
         // 🩹 Recover missing retailer_id from retailer_name (unique match, scoped to user)
@@ -1116,8 +1117,23 @@ export function useOfflineSync() {
           }
         }
         
+        // Clear the offline "pending sync" flag in the cache and notify the UI
+        // so the "Pending sync" badge disappears immediately after sync succeeds.
+        try {
+          const cached: any = await offlineStorage.getById(STORES.RETAILERS, String(retailerData.id));
+          if (cached && cached._pendingSync) {
+            const { _pendingSync, ...cleaned } = cached;
+            await offlineStorage.save(STORES.RETAILERS, cleaned);
+          }
+        } catch (e) {
+          console.warn('Failed to clear _pendingSync flag on retailer cache:', e);
+        }
+
         // Dispatch event to refresh retailer list
         window.dispatchEvent(new Event('retailerDataChanged'));
+        window.dispatchEvent(new CustomEvent('retailerAdded', {
+          detail: { retailer: { ...retailerData, _pendingSync: false } }
+        }));
         console.log('✅ Retailer created successfully');
         break;
         

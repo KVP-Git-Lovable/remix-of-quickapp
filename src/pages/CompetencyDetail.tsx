@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -20,7 +20,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { format, startOfMonth } from "date-fns";
+import { format, parseISO } from "date-fns";
+import { CompetencyMetricsOverview } from "@/components/competency/CompetencyMetricsOverview";
+import { previousMonthKey } from "@/lib/competencyPeriod";
 import { motion, AnimatePresence } from "framer-motion";
 
 // Icon and color mappings
@@ -50,6 +52,30 @@ const languageOptions = [
 
 // Competency trait definitions
 const competencyTraits: Record<string, { traits: string[]; keyBehaviors: string[] }> = {
+  visit_discipline: {
+    traits: ['Route Discipline', 'Consistency', 'Record Keeping', 'Time Management'],
+    keyBehaviors: ['Completes every planned visit', 'Checks in with a store photo and checks out properly', 'Spends meaningful time in each store']
+  },
+  order_conversion: {
+    traits: ['Selling Skills', 'Negotiation', 'Product Knowledge', 'Persistence'],
+    keyBehaviors: ['Turns visits into orders', 'Grows order value over time', 'Pitches suggested products and schemes']
+  },
+  productivity: {
+    traits: ['Pace', 'Planning', 'Energy', 'Focus'],
+    keyBehaviors: ['Makes enough store calls every day', 'Takes orders on most working days', 'Keeps travel time between stores low']
+  },
+  coverage: {
+    traits: ['Territory Knowledge', 'Planning Skills', 'Market Reach', 'Route Discipline'],
+    keyBehaviors: ['Visits every assigned retailer during the month', 'Covers all planned beats', 'Avoids skipping low-volume stores']
+  },
+  attendance: {
+    traits: ['Punctuality', 'Reliability', 'Professionalism', 'Discipline'],
+    keyBehaviors: ['Starts the day on time', 'Works all scheduled days', 'Ends the day with a proper check-out']
+  },
+  collection_efficiency: {
+    traits: ['Financial Discipline', 'Follow-up Skills', 'Communication', 'Problem Solving'],
+    keyBehaviors: ['Collects credit dues on time', 'Encourages upfront payment', 'Resolves payment issues quickly']
+  },
   FSE_TERRITORY_COVERAGE: {
     traits: ['Route Discipline', 'Planning Skills', 'Market Knowledge', 'Time Management'],
     keyBehaviors: ['Visits all assigned beats regularly', 'Follows planned route efficiently', 'Maximizes retailer interactions per day']
@@ -112,6 +138,8 @@ export default function CompetencyDetail() {
   const { competencyId } = useParams();
   const { user, userProfile } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const viewingUserId = searchParams.get('userId') || user?.id;
   
   const [competencyScore, setCompetencyScore] = useState<CompetencyScore | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
@@ -130,14 +158,15 @@ export default function CompetencyDetail() {
   
   const [feedbackGiven, setFeedbackGiven] = useState<'up' | 'down' | null>(null);
   
-  const monthYear = format(startOfMonth(new Date()), 'yyyy-MM-dd');
+  const monthParam = searchParams.get('month');
+  const monthYear = monthParam && /^\d{4}-\d{2}-01$/.test(monthParam) ? monthParam : previousMonthKey();
 
   useEffect(() => {
-    if (competencyId && user?.id) {
+    if (competencyId && viewingUserId) {
       loadCompetencyData();
       loadLeaderboard();
     }
-  }, [competencyId, user?.id]);
+  }, [competencyId, viewingUserId, monthYear]);
 
   const loadCompetencyData = async () => {
     try {
@@ -157,9 +186,9 @@ export default function CompetencyDetail() {
           )
         `)
         .eq('competency_template_id', competencyId)
-        .eq('user_id', user!.id)
+        .eq('user_id', viewingUserId!)
         .eq('month_year', monthYear)
-        .single();
+        .maybeSingle();
 
       if (error) throw error;
       setCompetencyScore(data as unknown as CompetencyScore);
@@ -179,16 +208,20 @@ export default function CompetencyDetail() {
         .select(`
           user_id,
           score,
+          raw_metrics,
           profiles!inner(full_name)
         `)
         .eq('competency_template_id', competencyId)
         .eq('month_year', monthYear)
         .order('score', { ascending: false })
-        .limit(5);
+        .limit(15);
 
       if (error) throw error;
 
-      const leaderboardData: LeaderboardEntry[] = (data || []).map((entry: any, idx: number) => ({
+      const leaderboardData: LeaderboardEntry[] = (data || [])
+        .filter((entry: any) => !entry.raw_metrics?.no_data && !entry.raw_metrics?.error)
+        .slice(0, 5)
+        .map((entry: any, idx: number) => ({
         user_id: entry.user_id,
         user_name: entry.profiles?.full_name || 'Anonymous',
         score: entry.score,
@@ -210,7 +243,7 @@ export default function CompetencyDetail() {
       setIsLoadingBreakdown(true);
       const { data, error } = await supabase.functions.invoke('competency-score-breakdown', {
         body: { 
-          userId: user!.id,
+          userId: viewingUserId,
           competencyId,
           monthYear,
           competencyCode: competencyScore.competency_templates.competency_code,
@@ -236,7 +269,7 @@ export default function CompetencyDetail() {
       setIsLoadingRecommendations(true);
       const { data, error } = await supabase.functions.invoke('competency-improvement-tips', {
         body: { 
-          userId: user!.id,
+          userId: viewingUserId,
           competencyId,
           monthYear,
           competencyCode: competencyScore.competency_templates.competency_code,
@@ -333,7 +366,7 @@ export default function CompetencyDetail() {
     return (
       <Layout>
         <div className="p-4 text-center">
-          <p className="text-muted-foreground">Competency not found</p>
+          <p className="text-muted-foreground">No score for this competency in {format(parseISO(monthYear), 'MMMM yyyy')}.</p>
           <Button onClick={() => navigate(-1)} variant="outline" className="mt-4">
             <ArrowLeft className="h-4 w-4 mr-2" /> Go Back
           </Button>
@@ -382,15 +415,20 @@ export default function CompetencyDetail() {
               </div>
               <div className="flex-1">
                 <h1 className="text-2xl font-bold">{template.competency_name}</h1>
-                <Badge variant="secondary" className="mt-2 bg-white/20 text-white border-none">
-                  {template.category}
-                </Badge>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Badge variant="secondary" className="bg-white/20 text-white border-none">
+                    {template.category}
+                  </Badge>
+                  <Badge variant="secondary" className="bg-white/20 text-white border-none">
+                    {format(parseISO(monthYear), 'MMMM yyyy')}
+                  </Badge>
+                </div>
               </div>
             </div>
 
             {/* Score Display */}
             <div className="mt-6 flex items-end gap-4">
-              <div className="text-5xl font-bold">{Math.round(competencyScore.score)}%</div>
+              <div className="text-5xl font-bold">{competencyScore.raw_metrics?.no_data ? '—' : `${Math.round(competencyScore.score)}%`}</div>
               <div className="flex items-center gap-1 pb-2">
                 {competencyScore.trend === 'improving' && <TrendingUp className="h-5 w-5 text-green-300" />}
                 {competencyScore.trend === 'declining' && <TrendingDown className="h-5 w-5 text-red-300" />}
@@ -457,24 +495,12 @@ export default function CompetencyDetail() {
                 </div>
               )}
 
-              {/* Raw Metrics */}
-              {competencyScore.raw_metrics && Object.keys(competencyScore.raw_metrics).length > 0 && (
-                <div>
-                  <h4 className="font-semibold mb-2">Your Metrics</h4>
-                  <div className="grid grid-cols-2 gap-3">
-                    {Object.entries(competencyScore.raw_metrics)
-                      .filter(([key]) => !['note', 'error'].includes(key))
-                      .map(([key, value]) => (
-                        <div key={key} className={cn("p-3 rounded-lg", categoryStyle.bg)}>
-                          <p className="text-xs text-muted-foreground capitalize">{key.replace(/_/g, ' ')}</p>
-                          <p className="text-lg font-semibold">
-                            {typeof value === 'number' ? value.toLocaleString() : String(value)}
-                          </p>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
+              <Separator />
+              <CompetencyMetricsOverview
+                rawMetrics={competencyScore.raw_metrics}
+                score={competencyScore.score}
+                weightage={template.weightage}
+              />
             </CardContent>
           </Card>
 

@@ -14,6 +14,10 @@ interface LeaderboardTimeFiltersProps {
   customEndDate?: Date;
   onCustomStartDateChange?: (date: Date | undefined) => void;
   onCustomEndDateChange?: (date: Date | undefined) => void;
+  /** Lets a caller place the control; the trigger fills whatever width it gets. */
+  className?: string;
+  /** Lets a caller restyle the trigger — it sits on a dark hero here, not a page. */
+  triggerClassName?: string;
 }
 
 export function LeaderboardTimeFilters({ 
@@ -22,12 +26,14 @@ export function LeaderboardTimeFilters({
   customStartDate,
   customEndDate,
   onCustomStartDateChange,
-  onCustomEndDateChange
+  onCustomEndDateChange,
+  className,
+  triggerClassName
 }: LeaderboardTimeFiltersProps) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={cn("flex flex-wrap items-center gap-2", className)}>
       <Select value={timeFilter} onValueChange={onFilterChange}>
-        <SelectTrigger className="w-[180px]">
+        <SelectTrigger className={cn("h-10 w-full sm:w-[180px] bg-background text-foreground", triggerClassName)}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -49,7 +55,7 @@ export function LeaderboardTimeFilters({
                 variant="outline"
                 size="sm"
                 className={cn(
-                  "justify-start text-left font-normal",
+                  "justify-start text-left font-normal bg-background text-foreground",
                   !customStartDate && "text-muted-foreground"
                 )}
               >
@@ -73,7 +79,7 @@ export function LeaderboardTimeFilters({
                 variant="outline"
                 size="sm"
                 className={cn(
-                  "justify-start text-left font-normal",
+                  "justify-start text-left font-normal bg-background text-foreground",
                   !customEndDate && "text-muted-foreground"
                 )}
               >

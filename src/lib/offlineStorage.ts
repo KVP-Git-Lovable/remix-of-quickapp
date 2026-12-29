@@ -1,4 +1,5 @@
 import { Preferences } from '@capacitor/preferences';
+import { isReadOnlySession } from './readOnlySession/flag';
 
 // Capacitor Preferences for offline storage (works in both PWA and APK)
 // STORAGE STRATEGY: Only cache essential data needed for offline operations
@@ -40,7 +41,9 @@ export const STORES = {
   PRODUCT_UOM_MAPPING: 'productUomMapping',
   PROFILES: 'profiles',
   DISTRIBUTORS: 'distributors',
-  DISTRIBUTOR_BEAT_MAPPINGS: 'distributorBeatMappings'
+  DISTRIBUTOR_BEAT_MAPPINGS: 'distributorBeatMappings',
+  // Phase 3: resolved price-book prices per retailer (offline order pricing)
+  PRICE_BOOK_PRICES: 'priceBookPrices'
 } as const;
 
 // Sync metadata interface
@@ -52,8 +55,14 @@ export interface SyncMetadata {
   date?: string;
 }
 
-// Minimum sync interval (5 minutes)
-export const MIN_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+// Minimum sync interval. Was 5 minutes — during active order-taking a rep
+// can place several orders within that window, so a screen that's been open
+// (or backgrounded and refocused) stays frozen at a stale total for up to 5
+// minutes while a screen opened fresh elsewhere (e.g. Today's Summary, which
+// always live-fetches on mount) shows a different, more current number for
+// the same day. Shortened to keep foreground refreshes near-live without
+// polling excessively.
+export const MIN_SYNC_INTERVAL_MS = 60 * 1000;
 
 // Chunk size for large datasets (retailers, products)
 const CHUNK_SIZE = 1000;
@@ -95,8 +104,11 @@ class OfflineStorage {
   }
 
   // Helper to get store key
+  // A read-only test session keeps its own copy of every offline store. A save
+  // that was held back there stays in that copy, so a later normal session on
+  // the same browser never finds it in its sync queue and never sends it.
   private getStoreKey(storeName: string): string {
-    return `offline_${storeName}`;
+    return `${isReadOnlySession() ? 'readonly_' : ''}offline_${storeName}`;
   }
 
   // Helper to get data from Preferences with memory caching

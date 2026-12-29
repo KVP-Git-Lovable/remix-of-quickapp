@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Home, Gift, Sparkles, ClipboardList, BarChart3 } from 'lucide-react';
+import { Home, Gift, Sparkles, ClipboardList, BarChart3, Tag } from 'lucide-react';
+import { AnnouncementBanners } from '@/components/notifications/AnnouncementBanners';
+import { PerformanceBanners } from '@/components/notifications/PerformanceBanners';
 import { useCustomerPortalAuth } from '@/hooks/useCustomerPortalAuth';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,6 +14,7 @@ const navItems = [
   { path: '/customer-portal/home', icon: Home, label: 'Home' },
   { path: '/customer-portal/schemes', icon: Gift, label: 'Schemes' },
   { path: '/customer-portal/catalog', icon: Sparkles, label: 'AI Shop', isCenter: true },
+  { path: '/customer-portal/prices', icon: Tag, label: 'My Prices' },
   { path: '/customer-portal/orders', icon: ClipboardList, label: 'Orders' },
   { path: '/customer-portal/reports', icon: BarChart3, label: 'Reports' },
 ];
@@ -117,6 +120,26 @@ const CustomerLayout = () => {
         onLogout={logout}
         language={language}
         onLanguageChange={setLanguage}
+      />
+      {/* The customer portal has no auth user, so the renderer is told who
+          the reader is from the session the portal already holds. */}
+      <AnnouncementBanners
+        portal="customer_portal"
+        reader={{
+          retailerId: retailer.id,
+          beatCode: retailer.beat_id,
+          territoryId: retailer.territory_id,
+          distributorId: retailer.distributor_id,
+        }}
+      />
+      <PerformanceBanners
+        portal="customer_portal"
+        reader={{
+          retailerId: retailer.id,
+          beatCode: retailer.beat_id,
+          territoryId: retailer.territory_id,
+          distributorId: retailer.distributor_id,
+        }}
       />
       <Outlet context={{ retailer, cartCount }} />
 

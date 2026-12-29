@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
-import { Truck, Package, ShoppingCart, TrendingDown, Plus, Eye, Trash2, Check, ChevronsUpDown, Download, Edit, FileText, FileSpreadsheet, Printer, ChevronDown, History, RefreshCw, ClipboardCheck } from 'lucide-react';
+import { Truck, Package, ShoppingCart, TrendingDown, Plus, Eye, Trash2, Check, ChevronsUpDown, Download, Edit, FileText, FileSpreadsheet, Printer, ChevronDown, History, RefreshCw, ClipboardCheck, ArrowUpDown, AlertTriangle } from 'lucide-react';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Badge } from '@/components/ui/badge';
@@ -18,11 +18,18 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from "@/lib/utils";
 import { offlineStorage, STORES } from '@/lib/offlineStorage';
 // xlsx, jspdf, jspdf-autotable loaded dynamically in handlers
-import { syncOrdersToVanStock, recalculateVanStock } from '@/utils/vanStockSync';
+import {
+  syncOrdersToVanStock,
+  recalculateVanStock,
+  returnBreakdownForVanDay,
+  type ReturnSplit,
+} from '@/utils/vanStockSync';
+import { settleVanDay, describeRefusal } from '@/lib/vanSettlement';
 import { downloadExcel, downloadPDF } from '@/utils/fileDownloader';
 import { computeLineTax } from '@/utils/taxCalc';
 import { cacheVanStockForOffline } from '@/utils/localVanStockSync';
 import { getOrdersForDate, calculateOrderedQuantitiesByProduct } from '@/utils/ordersForDate';
+import { useCurrency } from "@/contexts/CurrencyContext";
 
 // Convert number to Indian words
 const numberToWords = (num: number): string => {
@@ -133,12 +140,27 @@ interface Van {
   assigned_user_id?: string;
 }
 
+import {
+  prefetchAllProductUnits,
+  getCachedProductUnits,
+  defaultSalesUnitIn,
+  toBaseIn,
+  fromBaseIn,
+  type ProductUnit,
+} from "@/lib/uomEngine";
+
 interface Product {
   id: string;
   name: string;
   unit: string;
+  /** The product whose UOM configuration applies. A variant is listed under
+   *  its own id but inherits its parent's units, and product_uom_mapping is
+   *  keyed by the parent. */
+  uom_product_id?: string;
   rate: number;
   gst_percentage?: number | null;
+  /** From the product master; printed on the delivery challan. */
+  hsn_code?: string | null;
 }
 
 interface StockItem {
@@ -150,6 +172,22 @@ interface StockItem {
   ordered_qty: number;
   returned_qty: number;
   left_qty: number;
+}
+
+/** What the rep records when closing the day, per product.
+ *
+ *  Expected is derived (start - ordered + returned) and has always been;
+ *  counted is what they physically find. The gap between them is the variance,
+ *  and it is the only number here that can reveal shrinkage. */
+interface ClosingRow {
+  product_id: string;
+  product_name: string;
+  unit: string;
+  expected: number;
+  returned_good: number;
+  returned_damaged: number;
+  returned_expired: number;
+  counted: number;
 }
 
 interface Beat {
@@ -164,12 +202,16 @@ interface VanStockManagementProps {
 }
 
 export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStockManagementProps) {
+  const { format: fmtMoney } = useCurrency();
   const [vans, setVans] = useState<Van[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [openProductPopovers, setOpenProductPopovers] = useState<{ [key: number]: boolean }>({});
   const [beats, setBeats] = useState<Beat[]>([]);
   const [selectedVan, setSelectedVan] = useState<string>('');
   const [selectedBeat, setSelectedBeat] = useState<string>('');
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string; is_default: boolean }[]>([]);
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>('');
+  const [vanDistributor, setVanDistributor] = useState<{ id: string; name: string } | null>(null);
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [todayStock, setTodayStock] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -179,6 +221,19 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
   const [startKm, setStartKm] = useState(0);
   const [endKm, setEndKm] = useState(0);
   const [showLoadPreviousConfirm, setShowLoadPreviousConfirm] = useState(false);
+
+  // Tracks whether the Morning GRN entry form (products / Start-End KM) has
+  // unsaved user edits, so a background reload never silently overwrites them.
+  // Mirrored into a ref because loadTodayStock/subscription closures can be
+  // captured before a later dirty flag change, which would otherwise be stale.
+  const [isEntryDirty, setIsEntryDirtyState] = useState(false);
+  const isEntryDirtyRef = useRef(false);
+  const setIsEntryDirty = (value: boolean) => {
+    isEntryDirtyRef.current = value;
+    setIsEntryDirtyState(value);
+  };
+  const [kmTouched, setKmTouched] = useState<{ start: boolean }>({ start: false });
+  const [sortMode, setSortMode] = useState<'entry' | 'name_asc' | 'name_desc'>('entry');
   
   // Track original loaded values from previous stock to detect edits
   // edit_source: 'load_previous' = from Load Previous Van Stock, 'manual_edit' = from Edit button
@@ -189,6 +244,17 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
   const [showClosingGRNModal, setShowClosingGRNModal] = useState(false);
   const [closingEndKm, setClosingEndKm] = useState(0);
   const [closingStockVerified, setClosingStockVerified] = useState(false);
+  const [closingRows, setClosingRows] = useState<ClosingRow[]>([]);
+  /**
+   * The unit the closing count is READ and TYPED in.
+   *
+   * The figures are held in each product's own unit, which for a weight
+   * product is grams -- so a van holding two kilos read "2000" and a counter
+   * had to do the arithmetic in their head. Changing this converts the whole
+   * table; nothing stored changes.
+   */
+  const [closingDisplayUnit, setClosingDisplayUnit] = useState<string>('');
+  const [varianceReason, setVarianceReason] = useState('');
   const [savingClosingGRN, setSavingClosingGRN] = useState(false);
   
   // Check if Morning GRN is saved (status contains 'morning_saved' or items exist)
@@ -238,6 +304,11 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       loadTodayStock(false);
     }
   }, [selectedVan, selectedDate, selectedBeat]);
+
+  useEffect(() => {
+    loadWarehousesForVan(selectedVan);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedVan]);
 
   // Real-time subscription for order updates
   useEffect(() => {
@@ -298,16 +369,94 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     } else {
       setVans(data || []);
       if (data && data.length > 0) {
-        // Auto-select the van assigned to the current user, or first van if none assigned
-        const assignedVan = data.find(v => v.assigned_user_id === currentUserId);
-        if (assignedVan) {
-          console.log('🚚 Auto-selecting assigned van for user:', assignedVan.registration_number);
-          setSelectedVan(assignedVan.id);
-        } else {
-          setSelectedVan(data[0].id);
+        // Which van to open on, best evidence first:
+        //
+        //   1. the van this person already has a sheet on for this date
+        //   2. the van assigned to them
+        //   3. the first van in the list
+        //
+        // (1) comes first because vans.assigned_user_id goes stale — a rep can
+        // be driving a van still recorded against someone who has left. When it
+        // is wrong AND the rep has no van of their own, step 3 picks an
+        // arbitrary van, loadTodayStock finds no sheet for it, and the dialog
+        // shows a full set of zeros while the real sheet sits on another van.
+        let chosen: string | null = null;
+        try {
+          const { data: used } = await supabase
+            .from('van_stock')
+            .select('van_id')
+            .eq('user_id', currentUserId)
+            .eq('stock_date', selectedDate)
+            .maybeSingle();
+          if (used?.van_id && data.some(v => v.id === used.van_id)) chosen = used.van_id;
+        } catch (e) {
+          // Offline, or no row: fall through to the assignment.
+          console.log('Could not look up today\'s van stock, falling back to assignment', e);
         }
+
+        const assignedVan = data.find(v => v.assigned_user_id === currentUserId);
+        const pick = chosen ?? assignedVan?.id ?? data[0].id;
+        console.log('🚚 Opening van:', data.find(v => v.id === pick)?.registration_number,
+                    chosen ? '(already has a sheet today)' : assignedVan ? '(assigned)' : '(first available)');
+        setSelectedVan(pick);
       }
     }
+  };
+
+  /** Warehouses belonging to the distributor that owns the selected van. */
+  const loadWarehousesForVan = async (vanId: string) => {
+    if (!vanId) { setWarehouses([]); setSelectedWarehouse(''); return; }
+
+    const { data: van, error: vanError } = await supabase
+      .from('vans')
+      .select('distributor_id')
+      .eq('id', vanId)
+      .maybeSingle();
+
+    if (vanError) {
+      console.error('Error loading the van:', vanError);
+      setVanDistributor(null);
+      setWarehouses([]);
+      setSelectedWarehouse('');
+      return;
+    }
+
+    const distributorId = (van as any)?.distributor_id;
+    if (!distributorId) {
+      setVanDistributor(null);
+      setWarehouses([]);
+      setSelectedWarehouse('');
+      return;
+    }
+
+    const { data: dist } = await supabase
+      .from('distributors')
+      .select('id, name')
+      .eq('id', distributorId)
+      .maybeSingle();
+
+    setVanDistributor({ id: distributorId, name: (dist as any)?.name || 'this distributor' });
+
+    const { data, error } = await supabase
+      .from('warehouses')
+      .select('id, name, is_default')
+      .eq('distributor_id', distributorId)
+      .order('name');
+
+    if (error) {
+      console.error('Error loading warehouses:', error);
+      toast.error('Could not load warehouses for this van');
+      setWarehouses([]);
+      return;
+    }
+
+    const list = (data || []) as { id: string; name: string; is_default: boolean }[];
+    setWarehouses(list);
+    // Default to the distributor's default warehouse -- the right answer for
+    // the common case of a distributor with exactly one.
+    setSelectedWarehouse(
+      (prev) => prev || list.find((w) => w.is_default)?.id || (list.length === 1 ? list[0].id : ''),
+    );
   };
 
   const loadProducts = async () => {
@@ -324,8 +473,10 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
           id: p.id,
           name: p.name,
           unit: p.unit,
+          uom_product_id: p.id,
           rate: p.rate || 0,
           gst_percentage: p.gst_percentage ?? null,
+          hsn_code: p.hsn_code ?? null,
           variants: (cachedVariants || []).filter((v: any) => v.product_id === p.id && v.is_active !== false)
         }));
         
@@ -341,14 +492,17 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                 id: v.id,
                 name: v.variant_name,
                 unit: p.unit,
+                uom_product_id: p.id,
                 rate: v.price || p.rate,
                 gst_percentage: p.gst_percentage ?? null,
+                hsn_code: v.hsn_code || p.hsn_code || null,
               });
             });
           }
         });
         
         setProducts(allProducts);
+        void loadUomsFor(allProducts);
       }
       
       // Try online fetch to update cache
@@ -356,7 +510,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
         // Fetch all products where is_active is true OR null (treat null as active)
         const { data: productsData, error: productsError } = await supabase
           .from('products')
-          .select('id, name, unit, rate, gst_percentage')
+          .select('id, name, unit, rate, gst_percentage, hsn_code')
           .or('is_active.eq.true,is_active.is.null')
           .order('name');
         
@@ -386,8 +540,10 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
               id: p.id,
               name: p.name,
               unit: p.unit,
+              uom_product_id: p.id,
               rate: p.rate,
               gst_percentage: p.gst_percentage ?? null,
+              hsn_code: p.hsn_code ?? null,
             });
             // Add active variants as separate entries
             if (p.variants && p.variants.length > 0) {
@@ -396,14 +552,20 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                   id: v.id,
                   name: v.variant_name,
                   unit: p.unit,
+                  uom_product_id: p.id,
                   rate: v.price || p.rate,
                   gst_percentage: p.gst_percentage ?? null,
+                  // A variant carries its own HSN where one is set, and
+                  // otherwise inherits the parent's - variants of one product
+                  // are nearly always classified together.
+                  hsn_code: v.hsn_code || p.hsn_code || null,
                 });
               });
             }
           });
           
           setProducts(allProducts);
+        void loadUomsFor(allProducts);
           
           // Update cache
           for (const product of productsData) {
@@ -473,18 +635,36 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     } else {
       // Always set todayStock with database data - this is used by modals
       setTodayStock(data);
-      
-      // Set KM values from database
-      setStartKm(data?.start_km || 0);
-      setEndKm(data?.end_km || 0);
-      
-      // Only clear entry form items if requested (after save)
-      if (clearEntryForm) {
-        setStockItems([]);
-      } else if (!data?.van_stock_items || data.van_stock_items.length === 0) {
-        setStockItems([]);
+
+      // Set KM values from database - but never clobber KM the user has typed
+      // and not saved yet (clearEntryForm=true after a successful save is the
+      // one case where the DB value should always win).
+      if (clearEntryForm || !isEntryDirtyRef.current) {
+        setStartKm(data?.start_km || 0);
+        setEndKm(data?.end_km || 0);
+        if ((data as any)?.warehouse_id) {
+          setSelectedWarehouse((data as any).warehouse_id);
+        }
       }
-      // If not clearEntryForm and there are saved items, don't touch stockItems (keeps entry form as-is)
+
+      if (clearEntryForm) {
+        // Post-save reset: entry form items are now reflected in the saved
+        // summary cards, so the entry list and dirty/validation state clear -
+        // leaving one fresh empty row ready for the next entry.
+        setStockItems([blankStockItem()]);
+        setIsEntryDirty(false);
+        setKmTouched({ start: false });
+      } else if (!isEntryDirtyRef.current) {
+        // Always seed one fresh empty row when there are no unsaved edits to
+        // protect — regardless of whether Morning GRN was already saved
+        // earlier (e.g. reopening this dialog later the same day to add more
+        // stock). Previously this only ran when van_stock_items was empty, so
+        // reopening an already-saved day showed no entry row at all and gave
+        // the rep no way to add anything further.
+        setStockItems([blankStockItem()]);
+      }
+      // If the entry form has unsaved edits, leave stockItems untouched
+      // (keeps the entry form exactly as the user left it).
       
       // CRITICAL: Cache van stock data for offline use
       // This ensures offline orders can calculate local van stock updates
@@ -604,7 +784,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
 
             console.log('✅ Loaded from van_stock_items:', newStockItems.length, 'items from:', stock.stock_date);
             setStockItems(newStockItems);
-            
+            setIsEntryDirty(true);
+
             // Store original loaded values to track edits later (source: load_previous)
             const originalValues = newStockItems.map(item => ({
               product_id: item.product_id,
@@ -680,7 +861,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
         if (newStockItems.length > 0) {
           console.log('✅ Loaded from live inventory:', newStockItems.length, 'items from:', mostRecentDate);
           setStockItems(newStockItems);
-          
+          setIsEntryDirty(true);
+
           // Store original loaded values to track edits later (source: load_previous)
           const originalValues = newStockItems.map(item => ({
             product_id: item.product_id,
@@ -714,20 +896,60 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     setShowLoadPreviousConfirm(true);
   };
 
-  const handleAddProduct = () => {
-    setStockItems([...stockItems, {
-      product_id: '',
-      product_name: '',
-      unit: 'kg', // Default to KG
-      start_qty: 0,
-      ordered_qty: 0,
-      returned_qty: 0,
-      left_qty: 0,
-    }]);
+  /** The units each product may be recorded in, from the admin configuration.
+   *  Keyed by the parent product id, which is what product_uom_mapping uses. */
+  const [productUoms, setProductUoms] = useState<Record<string, ProductUnit[]>>({});
+
+  const loadUomsFor = async (list: Product[]) => {
+    // The engine keeps one in-memory cache for the whole app; fill it, then
+    // take a snapshot for these products so the row handlers can read the
+    // units without awaiting.
+    await prefetchAllProductUnits();
+    const map: Record<string, ProductUnit[]> = {};
+    for (const pr of list) {
+      const id = pr.uom_product_id || pr.id;
+      if (map[id]) continue;
+      const units = getCachedProductUnits(id);
+      if (units && units.length > 0) map[id] = units;
+    }
+    setProductUoms(map);
+  };
+
+  /** What this row may be recorded in. Empty when the product has no
+   *  configuration, which leaves the callers on their own fallback. */
+  const uomsFor = (productId: string): ProductUnit[] | undefined => {
+    const pr = products.find(x => x.id === productId);
+    return productUoms[pr?.uom_product_id || productId];
+  };
+
+  const blankStockItem = (): StockItem => ({
+    product_id: '',
+    product_name: '',
+    unit: 'kg', // until a product is chosen there is nothing to read it from
+    start_qty: 0,
+    ordered_qty: 0,
+    returned_qty: 0,
+    left_qty: 0,
+  });
+
+  // Inserts a new blank row directly after the given row, so each row's own
+  // "+" grows the list from underneath itself rather than always at the end.
+  const handleInsertProductAfter = (index: number) => {
+    setStockItems(prev => {
+      const next = [...prev];
+      next.splice(index + 1, 0, blankStockItem());
+      return next;
+    });
+    setIsEntryDirty(true);
   };
 
   const handleRemoveProduct = (index: number) => {
-    setStockItems(stockItems.filter((_, i) => i !== index));
+    setStockItems(prev => {
+      const next = prev.filter((_, i) => i !== index);
+      // Keep one entry row visible by default - never leave the list empty.
+      return next.length === 0 ? [blankStockItem()] : next;
+    });
+    setIsEntryDirty(true);
   };
 
   // Helper to convert quantity between units
@@ -771,8 +993,12 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       const product = products.find(p => p.id === value);
       if (product) {
         updated[index].product_name = product.name;
-        // Always default to KG when selecting a product
-        updated[index].unit = 'kg';
+        // The unit the admin configured for this product, not KG for
+        // everything: 8,630 of 8,656 products are counted in pieces, and
+        // forcing KG on them is why 42 of 45 van stock rows were recorded in a
+        // unit their product is not mapped to.
+        updated[index].unit =
+          defaultSalesUnitIn(uomsFor(value))?.code ?? product.unit ?? 'kg';
       }
     }
 
@@ -790,8 +1016,42 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     if (field === 'start_qty' || field === 'returned_qty' || field === 'unit') {
       updated[index].left_qty = updated[index].start_qty - updated[index].ordered_qty + updated[index].returned_qty;
     }
-    
+
     setStockItems(updated);
+    setIsEntryDirty(true);
+  };
+
+  /**
+   * Push a van day into DMS inventory and say what happened.
+   *
+   * Called after every van-stock save. The posting is what moves stock between
+   * the warehouse figure and the On Vans figure; without it the van sheet and
+   * the inventory screen simply disagree. Refusals are surfaced rather than
+   * swallowed — a line the warehouse cannot cover is the person's to resolve,
+   * and silence is what made the earlier version of this so hard to trust.
+   */
+  const postVanDayToInventory = async (vanStockId: string, savedMessage: string) => {
+    const result = await settleVanDay(vanStockId);
+
+    if (!result.ok) {
+      toast.warning(`${savedMessage}, but inventory was not updated: ${result.message}`,
+        { duration: 10000 });
+      return;
+    }
+
+    if (result.refused.length > 0) {
+      toast.warning(
+        `${savedMessage}. ${result.refused.length} product(s) did not reach inventory:\n` +
+        result.refused.map(describeRefusal).join('\n'),
+        { duration: 12000 },
+      );
+      return;
+    }
+
+    const moved = result.applied.length;
+    toast.success(moved > 0
+      ? `${savedMessage} — inventory updated for ${moved} product(s)`
+      : savedMessage);
   };
 
   const handleSaveStock = async () => {
@@ -801,6 +1061,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     }
 
     if (!startKm || startKm === 0) {
+      setKmTouched(prev => ({ ...prev, start: true }));
       toast.error('Please enter the Start KM.');
       return;
     }
@@ -823,9 +1084,9 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
           van_id: selectedVan,
           user_id: session.session.user.id,
           stock_date: selectedDate,
+          warehouse_id: selectedWarehouse || null,
           status: 'morning_saved',
           start_km: startKm,
-          end_km: endKm,
         }, {
           onConflict: 'van_id,stock_date,user_id',
         })
@@ -834,33 +1095,104 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
 
       if (stockError) throw stockError;
 
-      // IMPORTANT: Fetch fresh existing items from DB to avoid duplicate insertions
+      // IMPORTANT: Fetch fresh existing items from DB to avoid duplicate insertions.
+      // Also fetch their stored quantities: "Add Stock Items" always starts from
+      // one blank row (see loadTodayStock), so re-entering a product already
+      // saved earlier today means "add more stock", not "replace it" -- the
+      // update below needs the existing amount to add to, not just the id.
       const { data: freshExistingItems } = await supabase
         .from('van_stock_items')
-        .select('id, product_id')
+        .select('id, product_id, start_qty, returned_qty, unit')
         .eq('van_stock_id', vanStock.id);
-      
-      const existingItemsMap = new Map<string, string>();
+
+      const existingItemsMap = new Map<string, { id: string; start_qty: number; returned_qty: number; unit: string }>();
       (freshExistingItems || []).forEach((e: any) => {
-        existingItemsMap.set(e.product_id, e.id);
+        existingItemsMap.set(e.product_id, { id: e.id, start_qty: e.start_qty || 0, returned_qty: e.returned_qty || 0, unit: e.unit });
       });
       
-      // Process each stock item - upsert by product_id to prevent duplicates
+      // Merge rows sharing the same product (e.g. the rep added a second row for
+      // a product already entered above) into one summed row before saving.
+      // Without this, existingItemsMap only reflects what's already in the DB —
+      // it's never updated as this batch is processed — so two new rows for the
+      // same product both miss it and both take the "insert" branch below,
+      // creating two separate DB rows instead of one row with the combined qty.
+      const dedupedStockItems: StockItem[] = [];
+      const dedupedIndexByProductId = new Map<string, number>();
       for (const item of stockItems) {
-        const existingItemId = existingItemsMap.get(item.product_id);
-        
-        // Convert kg to grams for storage (database stores integers)
-        // 2.75 KG = 2750 grams
-        const isKgUnit = item.unit?.toLowerCase() === 'kg';
-        const conversionFactor = isKgUnit ? 1000 : 1;
-        const storageUnit = isKgUnit ? 'Grams' : item.unit;
-        
-        const convertedStartQty = Math.round(Number(item.start_qty || 0) * conversionFactor);
+        if (!item.product_id) continue;
+        const existingIndex = dedupedIndexByProductId.get(item.product_id);
+        if (existingIndex === undefined) {
+          dedupedIndexByProductId.set(item.product_id, dedupedStockItems.length);
+          dedupedStockItems.push({ ...item });
+        } else {
+          const merged = dedupedStockItems[existingIndex];
+          const addedStartQty = convertBetweenUnits(item.start_qty || 0, item.unit, merged.unit);
+          const addedReturnedQty = convertBetweenUnits(item.returned_qty || 0, item.unit, merged.unit);
+          merged.start_qty = (merged.start_qty || 0) + addedStartQty;
+          merged.returned_qty = (merged.returned_qty || 0) + addedReturnedQty;
+          merged.ordered_qty = Math.max(merged.ordered_qty || 0, item.ordered_qty || 0);
+          merged.left_qty = merged.start_qty - merged.ordered_qty + merged.returned_qty;
+        }
+      }
+
+      // Every row's unit is checked before anything is written. The loop below
+      // writes one item at a time, so refusing part-way through would leave the
+      // earlier ones saved and the rest not — a half-loaded van is worse than a
+      // refused one.
+      const badUnit = dedupedStockItems.find(
+        item => toBaseIn(uomsFor(item.product_id), Number(item.start_qty || 0), item.unit) === null,
+      );
+      if (badUnit) {
+        toast.error(
+          `${badUnit.product_name}: "${badUnit.unit}" is not a unit this product is set up for. Pick one from the list.`,
+        );
+        return;
+      }
+
+      // Process each stock item - upsert by product_id to prevent duplicates
+      for (const item of dedupedStockItems) {
+        const existing = existingItemsMap.get(item.product_id);
+
+        // Stored in whatever the admin set as this product's base unit, using
+        // the configured factor — grams for a weight product, pieces for one
+        // counted by the piece. The screen used to convert KG to grams for
+        // everything, which is how pieces ended up recorded as "Grams".
+        const uoms = uomsFor(item.product_id);
+        const convertedStart = toBaseIn(uoms, Number(item.start_qty || 0), item.unit);
+
+        if (convertedStart === null) {
+          toast.error(
+            `${item.product_name}: "${item.unit}" is not a unit this product is set up for. Pick one from the list.`
+          );
+          return;
+        }
+
+        // The unit everything on this product is stored in.
+        const storageUnit = uoms?.find(u => u.isBase)?.code ?? item.unit;
+        // Taken from the factor itself rather than divided out of the entered
+        // quantity, which is zero often enough to matter.
+        const conversionFactor = toBaseIn(uoms, 1, item.unit) ?? 1;
+
+        const newStartQty = Math.round(convertedStart);
         const convertedOrderedQty = Math.round(Number(item.ordered_qty || 0) * conversionFactor);
-        const convertedReturnedQty = Math.round(Number(item.returned_qty || 0) * conversionFactor);
-        const convertedLeftQty = Math.round(Number(item.left_qty || 0) * conversionFactor);
-        
-        if (existingItemId) {
+        const newReturnedQty = Math.round(Number(item.returned_qty || 0) * conversionFactor);
+
+        // "Add Stock Items" always starts from one blank row with no `id`
+        // (loadTodayStock never pre-fills it with what's already saved), so
+        // re-entering a product that already has a row today means "add this
+        // much more stock" -- add to the existing DB amount instead of
+        // overwriting it. The one other way a row reaches this function is
+        // "Product Stock in Van" -> Edit All, which pre-loads the row WITH its
+        // real id and true current value for direct correction -- that case
+        // must keep setting the value as typed, or every edit would double it.
+        const isDirectEditOfExistingRow = !!item.id;
+        const existingStartQty = existing && !isDirectEditOfExistingRow ? convertBetweenUnits(existing.start_qty, existing.unit, storageUnit) : 0;
+        const existingReturnedQty = existing && !isDirectEditOfExistingRow ? convertBetweenUnits(existing.returned_qty, existing.unit, storageUnit) : 0;
+        const convertedStartQty = Math.round(existingStartQty + newStartQty);
+        const convertedReturnedQty = Math.round(existingReturnedQty + newReturnedQty);
+        const convertedLeftQty = convertedStartQty - convertedOrderedQty + convertedReturnedQty;
+
+        if (existing) {
           // Update existing item
           const { error: updateError } = await supabase
             .from('van_stock_items')
@@ -872,7 +1204,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
               left_qty: convertedLeftQty,
               unit: storageUnit,
             })
-            .eq('id', existingItemId);
+            .eq('id', existing.id);
           
           if (updateError) throw updateError;
         } else {
@@ -908,7 +1240,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
           edit_source: string;
         }[] = [];
 
-        for (const item of stockItems) {
+        for (const item of dedupedStockItems) {
           // Find the original loaded value for this product
           const original = originalLoadedStock.find(o => o.product_id === item.product_id);
           
@@ -999,7 +1331,11 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       // Clear original loaded stock after saving
       setOriginalLoadedStock([]);
 
-      toast.success('Morning GRN saved successfully');
+      // Post the day to DMS inventory. Until this ran, loading a van wrote
+      // van_stock_items and stopped there, so the On Vans figure never moved
+      // however many times the sheet was saved. Settlement is delta-based, so
+      // calling it on every save is safe and self-correcting.
+      await postVanDayToInventory(vanStock.id, 'Morning GRN saved');
       // Clear the entry form after save - items are now in Product Stock in Van
       await loadTodayStock(true);
     } catch (error) {
@@ -1023,7 +1359,25 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     }
 
     if (!closingStockVerified) {
-      toast.error('Please verify the Left in Van stock by checking the checkbox');
+      toast.error('Please confirm you have counted the stock');
+      return;
+    }
+
+    if (totalVariance !== 0 && !varianceReason.trim()) {
+      toast.error('Please say what caused the variance before closing the day');
+      return;
+    }
+
+    // A day with no rows to write cannot be closed. The loop below would walk
+    // nothing, write no counts, and the status update after it would still
+    // seal the day -- which is how a van day ended up marked closed with its
+    // whole split left null, and inventory posting neither damaged nor
+    // expired because as far as the data showed, nothing came back.
+    //
+    // Refusing is recoverable: the rep reopens the dialog and the lines load.
+    // Sealing a day whose counts were silently dropped is not.
+    if (closingRows.length === 0) {
+      toast.error('No stock lines to count. Reopen the Closing GRN and try again.');
       return;
     }
 
@@ -1032,6 +1386,23 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     if (!session.session?.user) return;
 
     try {
+      // Counts first. A day sealed without them cannot be reconciled, whereas
+      // a day left open after a failed write can simply be retried.
+      for (const r of closingRows) {
+        const { error: rowError } = await supabase
+          .from('van_stock_items')
+          .update({
+            returned_good_qty: Number(r.returned_good) || 0,
+            returned_damaged_qty: Number(r.returned_damaged) || 0,
+            returned_expired_qty: Number(r.returned_expired) || 0,
+            counted_qty: Number(r.counted) || 0,
+          } as any)
+          .eq('van_stock_id', todayStock.id)
+          .eq('product_id', r.product_id);
+
+        if (rowError) throw rowError;
+      }
+
       // Update van_stock with end_km and status = 'closing_verified'
       // Note: total_km is a generated column, so we only update end_km
       const { error: updateError } = await supabase
@@ -1039,14 +1410,20 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
         .update({
           end_km: closingEndKm,
           status: 'closing_verified',
-        })
+          variance_reason: totalVariance !== 0 ? varianceReason.trim() : null,
+        } as any)
         .eq('id', todayStock.id);
 
       if (updateError) throw updateError;
 
-      toast.success('Closing GRN saved successfully');
+      // The day is now closed, so this posting is what returns good stock to
+      // the warehouse, records what came back damaged, and leaves the counted
+      // remainder on the van.
+      await postVanDayToInventory(todayStock.id, 'Closing GRN saved');
       setShowClosingGRNModal(false);
       setClosingStockVerified(false);
+      setClosingRows([]);
+      setVarianceReason('');
       await loadTodayStock(false);
       
       // Dispatch event for End Day functionality
@@ -1109,17 +1486,37 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       };
     });
     
-    // Then, add/override with unsaved entry form items (stockItems)
+    // Then, merge in unsaved entry form items (stockItems). A blank "Add Stock
+    // Items" row (no `id`) represents stock being added on top of whatever's
+    // already saved for that product -- mirrors the additive save behavior in
+    // handleSaveStock below, so the live totals don't dip while typing. Only a
+    // direct "Product Stock in Van" -> Edit All row (has `id`, pre-loaded with
+    // the real current value) replaces the saved entry outright.
     stockItems.forEach((item) => {
       if (item.product_id) {
         const unit = item.unit || 'piece';
-        productTotals[item.product_id] = {
-          start: item.start_qty || 0,
-          ordered: item.ordered_qty || 0,
-          returned: item.returned_qty || 0,
-          left: item.left_qty || 0,
-          unit
-        };
+        const isDirectEditOfExistingRow = !!item.id;
+        const existing = productTotals[item.product_id];
+
+        if (existing && !isDirectEditOfExistingRow) {
+          const startKg = convertToKg(existing.start, existing.unit) + convertToKg(item.start_qty || 0, unit);
+          const returnedKg = convertToKg(existing.returned, existing.unit) + convertToKg(item.returned_qty || 0, unit);
+          productTotals[item.product_id] = {
+            start: startKg,
+            ordered: existing.ordered,
+            returned: returnedKg,
+            left: startKg - existing.ordered + returnedKg,
+            unit: 'KG'
+          };
+        } else {
+          productTotals[item.product_id] = {
+            start: item.start_qty || 0,
+            ordered: item.ordered_qty || 0,
+            returned: item.returned_qty || 0,
+            left: item.left_qty || 0,
+            unit
+          };
+        }
       }
     });
     
@@ -1141,6 +1538,37 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       totalOrdered: formatKgDisplay(totalOrderedKg),
       totalReturned: formatKgDisplay(totalReturnedKg),
       totalLeft: formatKgDisplay(totalLeftKg),
+    };
+  };
+
+  // A challan needs a number, and the same number every time it is printed.
+  // The database assigns it once against this van_stock row and returns the
+  // moment it did so; a reprint gets the same pair back rather than today's
+  // clock, so two copies of one load can never disagree about either.
+  const fmtChallanTime = (d: Date) => d.toLocaleString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true,
+  });
+
+  const ensureChallan = async (): Promise<{ no: string; at: string }> => {
+    // Without a number the document is still worth printing, so a failure
+    // degrades to the old behaviour instead of blocking the export.
+    const fallback = { no: '', at: fmtChallanTime(new Date()) };
+    if (!todayStock?.id) return fallback;
+    // Cast: the generated types are regenerated on a separate cadence and do
+    // not yet carry this function, the same way other RPCs are called here.
+    const { data, error } = await supabase.rpc('assign_van_stock_challan' as any, {
+      p_van_stock_id: todayStock.id,
+    } as any);
+    const row: any = Array.isArray(data) ? data[0] : data;
+    if (error || !row?.challan_number) {
+      console.error('challan number assignment failed', error);
+      toast.error('Could not assign a challan number; printing without one');
+      return fallback;
+    }
+    return {
+      no: row.challan_number,
+      at: fmtChallanTime(new Date(row.challan_generated_at)),
     };
   };
 
@@ -1173,10 +1601,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     // Get beat name
     const beatName = beats.find(b => b.id === selectedBeat)?.beat_name || '';
     
-    const printDateTime = new Date().toLocaleString('en-IN', {
-      day: '2-digit', month: 'short', year: 'numeric',
-      hour: '2-digit', minute: '2-digit', hour12: true
-    });
+    const challan = await ensureChallan();
+    const printDateTime = challan.at;
 
     // Calculate totals — per-product GST via computeLineTax (no flat 5%).
     let totalTaxable = 0;
@@ -1184,19 +1610,19 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     let sgst = 0;
     const itemsData = savedItems.map((item: any) => {
       const product = products.find(p => p.id === item.product_id);
-      const priceWithGST = product?.rate || 0;
+      // products.rate is already tax-exclusive — no division needed here.
+      const priceWithoutGST = product?.rate || 0;
       const gstPct = Number(product?.gst_percentage) || 0;
-      const priceWithoutGST = gstPct > 0 ? priceWithGST / (1 + gstPct / 100) : priceWithGST;
       const unit = (item.unit || '').toLowerCase();
       const qty = item.start_qty || 0;
-      
+
       let qtyInKG = qty;
       let qtyDisplay = qty.toString();
       if (unit === 'grams' || unit === 'gram' || unit === 'g') {
         qtyInKG = qty / 1000;
         qtyDisplay = `${qty} (${qtyInKG.toFixed(3)} KG)`;
       }
-      
+
       const totalValue = priceWithoutGST * qtyInKG;
       const lt = computeLineTax({ taxableAmount: totalValue, gstPercentage: gstPct });
       totalTaxable += lt.taxableAmount;
@@ -1205,6 +1631,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       
       return {
         'Product': item.product_name,
+        'HSN Code': product?.hsn_code || '',
         'Rate (Excl. GST)': `₹${priceWithoutGST.toFixed(2)}`,
         'Unit': item.unit,
         'Quantity': qtyDisplay,
@@ -1225,6 +1652,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       ['Email:', company.email || ''],
       ['State:', company.state || ''],
       [''],
+      ['Challan No:', challan.no || '—'],
       ['Date & Time:', printDateTime],
       ['Van:', vans.find(v => v.id === selectedVan)?.registration_number || ''],
       ['Salesman:', userName],
@@ -1234,16 +1662,21 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
 
     const XLSX = await import('xlsx');
     const ws = XLSX.utils.aoa_to_sheet(headerData);
-    XLSX.utils.sheet_add_json(ws, itemsData, { origin: 'A15' });
-    
+    // Derived from the header rather than hardcoded, so adding the challan line
+    // moves the table with it instead of writing over the last header row.
+    const itemsOrigin = headerData.length + 1;
+    XLSX.utils.sheet_add_json(ws, itemsData, { origin: `A${itemsOrigin}` });
+
     // Add totals at the end
-    const lastRow = 15 + itemsData.length + 1;
+    const lastRow = itemsOrigin + itemsData.length + 1;
     XLSX.utils.sheet_add_aoa(ws, [
       [''],
-      ['', '', '', 'Taxable Amount:', `₹${totalTaxable.toFixed(2)}`],
-      ['', '', '', 'CGST (2.5%):', `₹${cgst.toFixed(2)}`],
-      ['', '', '', 'SGST (2.5%):', `₹${sgst.toFixed(2)}`],
-      ['', '', '', 'Grand Total:', `₹${grandTotal.toFixed(2)}`],
+      // One column further right than before: the items table gained an HSN
+      // column, so these have to stay under Amount rather than under Qty.
+      ['', '', '', '', 'Taxable Amount:', `₹${totalTaxable.toFixed(2)}`],
+      ['', '', '', '', 'CGST (2.5%):', `₹${cgst.toFixed(2)}`],
+      ['', '', '', '', 'SGST (2.5%):', `₹${sgst.toFixed(2)}`],
+      ['', '', '', '', 'Grand Total:', `₹${grandTotal.toFixed(2)}`],
       [''],
       ['Amount in Words:', numberToWords(grandTotal)],
       [''],
@@ -1308,10 +1741,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       doc.setLineWidth(1);
       doc.rect(8, 8, pageWidth - 16, pageHeight - 16);
       
-      const printDateTime = new Date().toLocaleString('en-IN', {
-        day: '2-digit', month: 'short', year: 'numeric',
-        hour: '2-digit', minute: '2-digit', hour12: true
-      });
+      const challan = await ensureChallan();
+      const printDateTime = challan.at;
 
       let yPos = 14;
 
@@ -1376,6 +1807,11 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       const selectedVanData = vans.find(v => v.id === selectedVan);
       doc.setFontSize(9);
       doc.setFont('helvetica', 'normal');
+      // The number identifies the document, so it leads and is set in bold.
+      doc.setFont('helvetica', 'bold');
+      doc.text(`Challan No: ${challan.no || '—'}`, 14, yPos);
+      doc.setFont('helvetica', 'normal');
+      yPos += 5;
       doc.text(`Date & Time: ${printDateTime}`, 14, yPos);
       doc.text(`Van: ${selectedVanData?.registration_number || ''} - ${selectedVanData?.make_model || ''}`, rightX, yPos, { align: 'right' });
       yPos += 5;
@@ -1394,9 +1830,9 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       let sgst = 0;
       const tableData = savedItems.map((item: any) => {
         const product = products.find(p => p.id === item.product_id);
-        const priceWithGST = product?.rate || 0;
+        // products.rate is already tax-exclusive — no division needed here.
+        const priceWithoutGST = product?.rate || 0;
         const gstPct = Number(product?.gst_percentage) || 0;
-        const priceWithoutGST = gstPct > 0 ? priceWithGST / (1 + gstPct / 100) : priceWithGST;
         const qty = item.start_qty || 0;
         const unit = (item.unit || '').toLowerCase();
         
@@ -1419,6 +1855,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
         
         return [
           item.product_name,
+          product?.hsn_code || '',
           priceWithoutGST.toFixed(2),
           item.unit || '',
           qtyDisplay,
@@ -1429,7 +1866,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       // Products table with reduced spacing - 5 columns only, no empty column
       autoTable(doc, {
         startY: yPos,
-        head: [['Product', 'Rate (Rs.)', 'Unit', 'Qty', 'Amount (Rs.)']],
+        head: [['Product', 'HSN', 'Rate (Rs.)', 'Unit', 'Qty', 'Amount (Rs.)']],
         body: tableData,
         styles: { 
           fontSize: 8, 
@@ -1452,11 +1889,13 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
         },
         alternateRowStyles: { fillColor: [245, 250, 245] },
         columnStyles: {
-          0: { cellWidth: 55, halign: 'left' },
-          1: { cellWidth: 25, halign: 'right' },
-          2: { cellWidth: 20, halign: 'center' },
-          3: { cellWidth: 45, halign: 'center' },
-          4: { cellWidth: 'auto', halign: 'right' }
+          // Rebalanced to make room for HSN without pushing Amount off the page.
+          0: { cellWidth: 48, halign: 'left' },
+          1: { cellWidth: 20, halign: 'center' },
+          2: { cellWidth: 23, halign: 'right' },
+          3: { cellWidth: 18, halign: 'center' },
+          4: { cellWidth: 42, halign: 'center' },
+          5: { cellWidth: 'auto', halign: 'right' }
         },
         margin: { left: 14, right: 14 },
         tableLineColor: [34, 139, 34],
@@ -1584,7 +2023,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
     let totalKGs = 0;
     const totalValue = savedItems.reduce((sum: number, item: any) => {
       const product = products.find(p => p.id === item.product_id);
-      const priceWithoutGST = (product?.rate || 0) / 1.05; // Price per KG
+      const priceWithoutGST = product?.rate || 0; // products.rate is already tax-exclusive, per KG
       const unit = (item.unit || '').toLowerCase();
       const qty = item.start_qty || 0;
       
@@ -1608,8 +2047,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
 
     const tableData = savedItems.map((item: any) => {
       const product = products.find(p => p.id === item.product_id);
-      const priceWithGST = product?.rate || 0;
-      const priceWithoutGST = priceWithGST / 1.05;
+      // products.rate is already tax-exclusive — no division needed here.
+      const priceWithoutGST = product?.rate || 0;
       const qty = item.start_qty || 0;
       const unit = (item.unit || '').toLowerCase();
       
@@ -1683,6 +2122,63 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
   };
 
   const totals = calculateTotals();
+
+  // Flag for the rep. Settling uses the per-line figures, not this sum.
+  //
+  // What the van was expected to hold has to end up somewhere: still on board,
+  // or handed back to the warehouse in one of the three return buckets.
+  //
+  //   expected = counted + good + damaged + expired + variance
+  //
+  // This used to be counted - expected, which ignored the buckets, so a day
+  // where the rep correctly returned everything to the warehouse reported a
+  // shortfall equal to the returns and demanded an explanation for it. That was
+  // survivable while the buckets were almost always zero. It stops being
+  // survivable now the closing split is pre-filled from the day's credit notes.
+  /**
+   * The units every row of the closing count shares.
+   *
+   * Only units common to all products are offered: converting one row to
+   * TRAY while another has no tray would silently leave that row in grams.
+   */
+  const closingUnitOptions = useMemo(() => {
+    if (closingRows.length === 0) return [] as string[];
+    const sets = closingRows.map((r) =>
+      new Set((uomsFor(r.product_id) ?? []).map((u) => u.code)));
+    const first = sets[0];
+    if (!first) return [];
+    return Array.from(first).filter((c) => sets.every((s) => s.has(c)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closingRows, productUoms, products]);
+
+  /** A stored figure, in the unit the table is being read in. */
+  const toClosingDisplay = (r: ClosingRow, qty: number): number => {
+    if (!closingDisplayUnit || closingDisplayUnit === r.unit) return qty;
+    const uoms = uomsFor(r.product_id);
+    const base = toBaseIn(uoms, qty, r.unit);
+    const out = base == null ? null : fromBaseIn(uoms, base, closingDisplayUnit);
+    if (out == null) return qty;
+    return Number.isInteger(out) ? out : Math.round(out * 1000) / 1000;
+  };
+
+  /** A figure typed in the display unit, back into the row's stored unit. */
+  const fromClosingDisplay = (r: ClosingRow, shown: number): number => {
+    if (!closingDisplayUnit || closingDisplayUnit === r.unit) return shown;
+    const uoms = uomsFor(r.product_id);
+    const base = toBaseIn(uoms, shown, closingDisplayUnit);
+    const out = base == null ? null : fromBaseIn(uoms, base, r.unit);
+    if (out == null) return shown;
+    return Number.isInteger(out) ? out : Math.round(out * 1000) / 1000;
+  };
+
+  const rowVariance = (r: ClosingRow) =>
+    (Number(r.counted) || 0)
+    + (Number(r.returned_good) || 0)
+    + (Number(r.returned_damaged) || 0)
+    + (Number(r.returned_expired) || 0)
+    - (Number(r.expected) || 0);
+
+  const totalVariance = closingRows.reduce((acc, r) => acc + rowVariance(r), 0);
   const totalKm = endKm - startKm;
 
   return (
@@ -1719,6 +2215,48 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
               </div>
 
               <div className="space-y-2">
+                <Label>
+                  Load from warehouse
+                  {isMorningGRNSaved && <span className="text-muted-foreground font-normal"> (saved)</span>}
+                </Label>
+                <Select
+                  value={selectedWarehouse}
+                  onValueChange={(v) => { setSelectedWarehouse(v); setIsEntryDirty(true); }}
+                  disabled={isMorningGRNSaved || warehouses.length === 0}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder={
+                      !selectedVan ? 'Select a van first'
+                      : warehouses.length === 0
+                        ? (vanDistributor ? `No warehouse for ${vanDistributor.name}` : 'Van has no distributor')
+                      : 'Select warehouse'
+                    } />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {warehouses.map((w) => (
+                      <SelectItem key={w.id} value={w.id}>
+                        {w.name}{w.is_default ? ' (default)' : ''}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {selectedVan && warehouses.length === 0 && !vanDistributor && (
+                  <p className="text-xs text-amber-600 dark:text-amber-500">
+                    This van has no distributor set, so there is no warehouse to load from. Set one
+                    in Van Sales Management. Until then, stock taken out will not be deducted from
+                    anyone's inventory.
+                  </p>
+                )}
+                {selectedVan && warehouses.length === 0 && vanDistributor && (
+                  <p className="text-xs text-amber-600 dark:text-amber-500">
+                    {vanDistributor.name} has no warehouse set up, so there is nothing to load from.
+                    Add one in the distributor portal under Inventory &rsaquo; Warehouse Management.
+                    Until then, stock taken out will not be deducted from their inventory.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
                 <Label>Beat (Auto-selected from plan)</Label>
                 <Select value={selectedBeat} disabled>
                   <SelectTrigger>
@@ -1751,7 +2289,24 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
               </div>
             </div>
 
-            {selectedVan && selectedBeat && (
+            {/* A van, not a beat.
+             *
+             * Loading the beat plan already decides that "No beat plan found
+             * for this date - van stock can still be managed", and sets
+             * selectedBeat to '' accordingly. This gate then hid the entire
+             * sheet whenever that happened: the stock rows, the summary cards,
+             * Save Morning GRN and Save Closing GRN, all of it.
+             *
+             * So on any day without a beat plan, Load Previous Van Stock
+             * fetched the lines, set them, and reported "Loaded 3 items from
+             * 26 Oct" to a screen with nowhere to show them. Nothing had
+             * failed; there was simply no form underneath the toast.
+             *
+             * Every other use of selectedBeat already copes with it being
+             * empty -- the order lookup guards on it, the labels fall back to
+             * an empty name -- so the gate was the only thing insisting on a
+             * beat that the rest of the screen treats as optional. */}
+            {selectedVan && (
               <>
                 {/* Summary Cards with Recalculate Button */}
                 <div className="bg-blue-50 dark:bg-blue-950 p-2 rounded-lg border border-blue-200 dark:border-blue-800 mb-3 flex items-center justify-between">
@@ -1821,36 +2376,36 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                   </Card>
                 </div>
 
-                {/* KM Tracking */}
+                {/* KM Tracking — Start KM is captured here at Morning GRN time; End KM
+                    (and the Total KM it implies) is only known once the route is done,
+                    so it's captured by the separate Save Closing GRN step below, not here. */}
                 <Card className="p-2.5 bg-blue-50 dark:bg-blue-950">
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <Label className="text-[10px] font-semibold">Start KM</Label>
+                      <Label className="text-[10px] font-semibold">
+                        Start KM <span className="text-destructive">*</span>
+                      </Label>
                       <Input
                         type="number"
                         value={startKm || ''}
-                        onChange={(e) => setStartKm(parseFloat(e.target.value) || 0)}
+                        onChange={(e) => { setStartKm(parseFloat(e.target.value) || 0); setIsEntryDirty(true); }}
                         onFocus={(e) => e.target.select()}
+                        onBlur={() => setKmTouched(prev => ({ ...prev, start: true }))}
                         placeholder="Start"
-                        className="mt-0.5 h-8 text-xs"
+                        className={cn(
+                          "mt-0.5 h-8 text-xs",
+                          kmTouched.start && !startKm && "border-destructive focus-visible:ring-destructive"
+                        )}
                       />
-                    </div>
-                    <div>
-                      <Label className="text-[10px] font-semibold">End KM</Label>
-                      <Input
-                        type="number"
-                        value={endKm || ''}
-                        onChange={(e) => setEndKm(parseFloat(e.target.value) || 0)}
-                        onFocus={(e) => e.target.select()}
-                        placeholder="End"
-                        className="mt-0.5 h-8 text-xs"
-                      />
+                      {kmTouched.start && !startKm && (
+                        <p className="text-[9px] text-destructive mt-0.5">Required</p>
+                      )}
                     </div>
                     <div>
                       <Label className="text-[10px] font-semibold">Total KM</Label>
                       <div className="mt-0.5 h-8 px-2 py-1 bg-primary/10 rounded-md border border-primary/20 flex items-center justify-center">
                         <span className="text-xs font-bold text-primary">
-                          {endKm > 0 ? totalKm.toFixed(2) : '-'}
+                          {endKm > 0 ? totalKm.toFixed(2) : 'Pending closing'}
                         </span>
                       </div>
                     </div>
@@ -1860,24 +2415,61 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                 {/* Stock Items Management */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <Label className="text-sm sm:text-lg font-semibold">Add Stock Items</Label>
-                    <Button size="sm" onClick={handleAddProduct} className="h-8 text-xs">
-                      <Plus className="h-3 w-3 sm:h-4 sm:w-4 mr-1" /> Add Product
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Label className="text-sm sm:text-lg font-semibold">Add Stock Items</Label>
+                      {isEntryDirty && (
+                        <Badge variant="outline" className="text-[9px] h-5 gap-1 border-destructive/40 text-destructive bg-destructive/5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-destructive inline-block" />
+                          Unsaved changes
+                        </Badge>
+                      )}
+                    </div>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button size="sm" variant="outline" className="h-8 text-xs gap-1">
+                          <ArrowUpDown className="h-3 w-3" /> Sort
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="z-[100]">
+                        <DropdownMenuItem
+                          onClick={() => setSortMode('entry')}
+                          className={cn(sortMode === 'entry' && 'font-semibold text-primary')}
+                        >
+                          Entry order
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => setSortMode('name_asc')}
+                          className={cn(sortMode === 'name_asc' && 'font-semibold text-primary')}
+                        >
+                          Name A &rarr; Z
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => setSortMode('name_desc')}
+                          className={cn(sortMode === 'name_desc' && 'font-semibold text-primary')}
+                        >
+                          Name Z &rarr; A
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
 
                   {stockItems.length > 0 && (
                     <div className="space-y-1.5">
-                      {/* Sort stock items alphabetically by product name for display */}
-                      {[...stockItems]
+                      {/* Sort is opt-in - "entry" (default) keeps insertion order untouched */}
+                      {stockItems
                         .map((item, originalIndex) => ({ item, originalIndex }))
-                        .sort((a, b) => (a.item.product_name || '').localeCompare(b.item.product_name || ''))
+                        .sort((a, b) => {
+                          if (sortMode === 'name_asc') return (a.item.product_name || '').localeCompare(b.item.product_name || '');
+                          if (sortMode === 'name_desc') return (b.item.product_name || '').localeCompare(a.item.product_name || '');
+                          return 0;
+                        })
                         .map(({ item, originalIndex: index }) => {
                         const selectedProduct = products.find(p => p.id === item.product_id);
                         const pricePerUnit = selectedProduct?.rate || 0;
                         
                         return (
-                          <Card key={index} className="p-1.5">
+                          <div key={index}>
+                          <Card className="p-1.5">
                             <div className="flex items-start gap-1">
                               <div className="flex-1 min-w-0">
                                 <Label className="text-[9px] text-muted-foreground mb-0.5 block">Product</Label>
@@ -1927,7 +2519,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                                               <div className="flex-1 leading-tight">
                                                 <div className="font-medium leading-tight">{product.name}</div>
                                                 <div className="text-[10px] text-muted-foreground leading-tight mt-0.5">
-                                                  ₹{product.rate.toFixed(2)} per {product.unit}
+                                                  {fmtMoney(product.rate)} per {product.unit}
                                                 </div>
                                               </div>
                                             </CommandItem>
@@ -1938,7 +2530,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                                   </PopoverContent>
                                 </Popover>
                                 {selectedProduct && (
-                                  <span className="text-[9px] text-muted-foreground mt-0.5 block">₹{pricePerUnit.toFixed(2)}/kg</span>
+                                  <span className="text-[9px] text-muted-foreground mt-0.5 block">{fmtMoney(pricePerUnit)}/kg</span>
                                 )}
                               </div>
                               
@@ -1952,8 +2544,11 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                                     <SelectValue />
                                   </SelectTrigger>
                                   <SelectContent className="z-[100]">
-                                    <SelectItem value="kg" className="text-[11px]">KG</SelectItem>
-                                    <SelectItem value="grams" className="text-[11px]">g</SelectItem>
+                                    {(uomsFor(item.product_id) ?? []).map(u => (
+                                      <SelectItem key={u.code} value={u.code} className="text-[11px]">
+                                        {u.name}
+                                      </SelectItem>
+                                    ))}
                                   </SelectContent>
                                 </Select>
                               </div>
@@ -1978,9 +2573,9 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                               </div>
                               
                               <div className="shrink-0 pt-4">
-                                <Button 
-                                  size="sm" 
-                                  variant="ghost" 
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
                                   onClick={() => handleRemoveProduct(index)}
                                   className="h-8 w-8 p-0"
                                   title="Remove product"
@@ -1990,6 +2585,21 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                               </div>
                             </div>
                           </Card>
+                          {index === stockItems.length - 1 && (
+                            <div className="flex justify-end pr-1 pt-1">
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="outline"
+                                onClick={() => handleInsertProductAfter(index)}
+                                className="h-5 w-5 rounded-md border-dashed border-primary/50 text-primary hover:bg-primary/5"
+                                title="Add another product below"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </Button>
+                            </div>
+                          )}
+                          </div>
                         );
                       })}
                     </div>
@@ -2012,8 +2622,78 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                   <div className="flex gap-2">
                     {/* Save Closing GRN - only enabled after Morning GRN is saved */}
                     <Button 
-                      onClick={() => {
+                      onClick={async () => {
                         setClosingEndKm(endKm || 0);
+
+                        // The rep already said why each line came back, when
+                        // they recorded the return in Order Entry. Pre-filling
+                        // from the day's credit notes means they confirm a
+                        // split rather than reconstructing it from memory.
+                        //
+                        // Every figure stays editable, because what is
+                        // physically on the van at close is the authority: a
+                        // carton can be fine at the retailer's counter and
+                        // crushed by the time the van gets back.
+                        let split: Record<string, ReturnSplit> = {};
+                        if (todayStock?.id) {
+                          const breakdown = await returnBreakdownForVanDay(todayStock.id);
+                          split = breakdown.byProduct;
+                          // A return whose unit cannot be resolved is left out
+                          // of the pre-fill rather than guessed at. Saying so
+                          // is the difference between a figure the rep knows to
+                          // enter and one they assume is already there.
+                          for (const p of breakdown.problems) {
+                            toast.warning(`${p.productName}: ${p.message}`);
+                          }
+                        }
+
+                        // The van's saved lines, not the entry form.
+                        //
+                        // This read `stockItems`, which is the Morning GRN
+                        // entry list. That list is reset to a single blank row
+                        // once the morning GRN is saved, and again whenever the
+                        // dialog is reopened, and a blank row has no
+                        // product_id, so the filter below emptied it. The
+                        // closing table therefore showed "No stock items to
+                        // count" for exactly the normal case: a rep who loaded
+                        // the van in the morning and came back to close the day.
+                        //
+                        // Saving then wrote nothing -- the loop in
+                        // handleSaveClosingGRN had no rows to walk -- while
+                        // still marking the day closing_verified. The split
+                        // stayed null, so settlement saw no returns and posted
+                        // neither damaged nor expired, and the day looked
+                        // closed while none of its counts existed.
+                        const savedLines = (todayStock?.van_stock_items || []) as StockItem[];
+
+                        setClosingRows(
+                          savedLines
+                            .filter((i) => i.product_id)
+                            .map((i) => {
+                              // Numeric columns arrive as strings over PostgREST.
+                              const expected =
+                                (Number(i.start_qty) || 0)
+                                - (Number(i.ordered_qty) || 0)
+                                + (Number(i.returned_qty) || 0);
+                              const s = split[i.product_id]
+                                || { good: 0, damaged: 0, expired: 0 };
+                              // Whatever is not being handed back is still on
+                              // board, which is the default that balances the
+                              // day: expected = counted + the three buckets.
+                              const handedBack = s.good + s.damaged + s.expired;
+                              return {
+                                product_id: i.product_id,
+                                product_name: i.product_name,
+                                unit: i.unit,
+                                expected,
+                                returned_good: s.good,
+                                returned_damaged: s.damaged,
+                                returned_expired: s.expired,
+                                counted: Math.max(0, expected - handedBack),
+                              };
+                            }),
+                        );
+                        setVarianceReason('');
                         setShowClosingGRNModal(true);
                       }}
                       disabled={!isMorningGRNSaved || isClosingGRNVerified}
@@ -2137,7 +2817,14 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
               {showDetailModal === 'ordered' && (
                 <div className="flex items-center gap-2 w-full">
                   <ShoppingCart className="h-5 w-5 text-amber-500" />
-                  <span>Retailer Ordered Qty (Beat: {beats.find(b => b.id === selectedBeat)?.beat_name})</span>
+                  {/* No beat planned means no beat to name, rather than a
+                      label reading "Beat: " with nothing after it. */}
+                  <span>
+                    Retailer Ordered Qty
+                    {beats.find(b => b.id === selectedBeat)?.beat_name
+                      ? ` (Beat: ${beats.find(b => b.id === selectedBeat)?.beat_name})`
+                      : ''}
+                  </span>
                   <Badge variant="secondary" className="ml-auto">Auto-calculated</Badge>
                 </div>
               )}
@@ -2181,8 +2868,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
               
               return displayItems.map((item: any, index: number) => {
                 const product = products.find(p => p.id === item.product_id);
-                const priceWithGST = product?.rate || 0;
-                const priceWithoutGST = priceWithGST / 1.05;
+                // products.rate is already tax-exclusive — no division needed here.
+                const priceWithoutGST = product?.rate || 0;
                 
                 return (
                   <Card key={index} className={cn("p-3 hover:bg-accent transition-colors", !item.isSaved && "border-amber-300 bg-amber-50/50 dark:bg-amber-950/20")}>
@@ -2196,7 +2883,7 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                         </div>
                         {showDetailModal === 'start' && (
                           <p className="text-xs text-muted-foreground">
-                            ₹{priceWithoutGST.toFixed(2)} (excl. GST) • {item.unit}
+                            {fmtMoney(priceWithoutGST)} (excl. GST) • {item.unit}
                           </p>
                         )}
                         {showDetailModal !== 'start' && (
@@ -2335,7 +3022,9 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
       
       {/* Closing GRN Modal */}
       <Dialog open={showClosingGRNModal} onOpenChange={setShowClosingGRNModal}>
-        <DialogContent className="max-w-md">
+        {/* Seven columns: product, expected, three return buckets, counted,
+            variance. max-w-md crammed them to the point of unreadability. */}
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ClipboardCheck className="h-5 w-5 text-green-600" />
@@ -2344,16 +3033,158 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
           </DialogHeader>
           
           <div className="space-y-4">
-            {/* Summary of Left in Van */}
-            <Card className="p-3 bg-green-50 dark:bg-green-950 border-green-200 dark:border-green-800">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <TrendingDown className="h-4 w-4 text-green-600" />
-                  <span className="text-sm font-medium text-green-700 dark:text-green-300">Left in Van</span>
-                </div>
-                <span className="text-lg font-bold text-green-700 dark:text-green-300">{totals.totalLeft}</span>
+            {/* Count the van, and say where returns went */}
+            <Card className="p-0 overflow-hidden">
+              <div className="px-3 py-2 border-b bg-muted/50 flex items-center gap-2">
+                <TrendingDown className="h-4 w-4 text-green-600" />
+                <span className="text-sm font-medium">Count the van</span>
+                <span className="text-xs text-muted-foreground ml-auto">
+                  expected = start &minus; sold + returned
+                </span>
+                {/* Read and type the count in whichever unit suits the person
+                    counting. Only the display changes; what is stored stays in
+                    each product's own unit. */}
+                {closingUnitOptions.length > 1 && (
+                  <Select
+                    value={closingDisplayUnit || '__row__'}
+                    onValueChange={(v) => setClosingDisplayUnit(v === '__row__' ? '' : v)}
+                  >
+                    <SelectTrigger className="h-7 w-[120px] text-xs ml-2">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__row__" className="text-xs">
+                        Product's unit
+                      </SelectItem>
+                      {closingUnitOptions.map((c) => (
+                        <SelectItem key={c} value={c} className="text-xs">
+                          Show in {c}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+              <div className="max-h-[320px] overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 bg-background">
+                    <tr className="border-b">
+                      <th className="text-left p-2 font-medium">Product</th>
+                      <th className="text-right p-2 font-medium">Expected</th>
+                      <th className="text-right p-2 font-medium">Ret. good</th>
+                      <th className="text-right p-2 font-medium">Ret. damaged</th>
+                      <th className="text-right p-2 font-medium">Ret. expired</th>
+                      <th className="text-right p-2 font-medium">Counted</th>
+                      <th className="text-right p-2 font-medium">Var</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {closingRows.map((r, i) => {
+                      const variance = rowVariance(r);
+                      return (
+                        <tr key={r.product_id || i} className="border-b last:border-0">
+                          <td className="p-2">
+                            <div className="font-medium leading-tight">{r.product_name}</div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {closingDisplayUnit || r.unit}
+                            </div>
+                          </td>
+                          <td className="p-2 text-right tabular-nums text-muted-foreground">
+                            {toClosingDisplay(r, r.expected)}
+                          </td>
+                          <td className="p-2 text-right">
+                            <Input
+                              type="number" min={0} inputMode="decimal"
+                              value={r.returned_good === 0 ? '' : toClosingDisplay(r, r.returned_good)}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const v = fromClosingDisplay(r, Number(e.target.value) || 0);
+                                setClosingRows((rows) =>
+                                  rows.map((x, xi) => (xi === i ? { ...x, returned_good: v } : x)));
+                              }}
+                              className="h-8 w-16 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <Input
+                              type="number" min={0} inputMode="decimal"
+                              value={r.returned_damaged === 0 ? '' : toClosingDisplay(r, r.returned_damaged)}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const v = fromClosingDisplay(r, Number(e.target.value) || 0);
+                                setClosingRows((rows) =>
+                                  rows.map((x, xi) => (xi === i ? { ...x, returned_damaged: v } : x)));
+                              }}
+                              className="h-8 w-16 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <Input
+                              type="number" min={0} inputMode="decimal"
+                              value={r.returned_expired === 0 ? '' : toClosingDisplay(r, r.returned_expired)}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const v = fromClosingDisplay(r, Number(e.target.value) || 0);
+                                setClosingRows((rows) =>
+                                  rows.map((x, xi) => (xi === i ? { ...x, returned_expired: v } : x)));
+                              }}
+                              className="h-8 w-16 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className="p-2 text-right">
+                            <Input
+                              type="number" min={0} inputMode="decimal"
+                              value={r.counted === 0 ? '' : toClosingDisplay(r, r.counted)}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const v = fromClosingDisplay(r, Number(e.target.value) || 0);
+                                setClosingRows((rows) =>
+                                  rows.map((x, xi) => (xi === i ? { ...x, counted: v } : x)));
+                              }}
+                              className="h-8 w-16 text-right text-xs ml-auto"
+                            />
+                          </td>
+                          <td className={cn(
+                            'p-2 text-right tabular-nums font-semibold',
+                            variance === 0 ? 'text-muted-foreground' : 'text-destructive',
+                          )}>
+                            {variance > 0 ? '+' : ''}{variance}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {closingRows.length === 0 && (
+                      <tr><td colSpan={7} className="p-4 text-center text-muted-foreground">
+                        No stock items to count.
+                      </td></tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </Card>
+
+            {/* A variance has to be explained, or it is just a number that moved */}
+            {totalVariance !== 0 && (
+              <Card className="p-3 border-destructive/40 bg-destructive/5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 shrink-0" />
+                  <div className="flex-1">
+                    <Label className="text-sm font-medium">
+                      Variance of {totalVariance > 0 ? '+' : ''}{totalVariance} &mdash; what happened?
+                    </Label>
+                    <p className="text-xs text-muted-foreground mt-0.5 mb-2">
+                      The day cannot be closed until this is explained.
+                    </p>
+                    <Input
+                      value={varianceReason}
+                      onChange={(e) => setVarianceReason(e.target.value)}
+                      placeholder="Miscount, damaged in transit, sample given, theft..."
+                      className="h-9 text-sm"
+                    />
+                  </div>
+                </div>
+              </Card>
+            )}
             
             {/* KM Input Section */}
             <div className="space-y-3">
@@ -2398,10 +3229,11 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                 />
                 <div>
                   <Label htmlFor="verify-stock" className="text-sm font-medium cursor-pointer">
-                    I verify that the Left in Van stock quantity is correct
+                    I have physically counted the stock listed above
                   </Label>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Please verify the physical stock matches the displayed quantity before saving.
+                    The counted figures, not the expected ones, are what the distributor's stock is
+                    adjusted against.
                   </p>
                 </div>
               </div>
@@ -2411,7 +3243,13 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
             <div className="flex gap-2 pt-2">
               <Button 
                 onClick={handleSaveClosingGRN}
-                disabled={savingClosingGRN || !closingStockVerified || !closingEndKm || closingEndKm <= startKm}
+                disabled={
+                  savingClosingGRN ||
+                  !closingStockVerified ||
+                  !closingEndKm ||
+                  closingEndKm <= startKm ||
+                  (totalVariance !== 0 && !varianceReason.trim())
+                }
                 className="flex-1 bg-green-600 hover:bg-green-700"
               >
                 {savingClosingGRN ? 'Saving...' : 'Confirm & Save Closing GRN'}
@@ -2421,6 +3259,8 @@ export function VanStockManagement({ open, onOpenChange, selectedDate }: VanStoc
                 onClick={() => {
                   setShowClosingGRNModal(false);
                   setClosingStockVerified(false);
+                  setClosingRows([]);
+                  setVarianceReason('');
                 }}
               >
                 Cancel

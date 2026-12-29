@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { format, formatDistanceToNow } from 'date-fns';
 import {
-  ArrowDownUp, Building2, CheckCircle2, Copy, Database, Eye, Info, KeyRound,
+  ArrowDownUp, Bell, Building2, CheckCircle2, Copy, Database, Eye, Info, KeyRound,
   Loader2, Play, PlugZap, RefreshCw, RotateCcw, Settings2, Wifi, WifiOff,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { AdminPageHeader } from '@/components/admin/AdminPageHeader';
+import { TallyConnectionBanner, TallyConnectionMonitor } from '@/components/admin/TallyConnectionMonitor';
+import { TallyConnectorDownload } from '@/components/admin/TallyConnectorDownload';
+import { TallySyncJobDialog } from '@/components/admin/TallySyncJobDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -80,6 +83,7 @@ const DEFAULT_CONFIG: SyncConfig = {
   rules: {
     invoices_app_to_tally: true,
     retailers_app_to_tally: true,
+    products_app_to_tally: true,
     receipts_app_to_tally: true,
     ledgers_tally_to_app: true,
     stock_tally_to_app: true,
@@ -90,10 +94,11 @@ const DEFAULT_CONFIG: SyncConfig = {
 
 const RULE_ROWS = [
   { key: 'invoices_app_to_tally', label: 'Sales invoices / orders', direction: 'App → Tally' },
-  { key: 'retailers_app_to_tally', label: 'Retailer / customer ledgers', direction: 'App → Tally' },
+  { key: 'retailers_app_to_tally', label: 'Retailers, distributors, customers & vendors', direction: 'App → Tally' },
+  { key: 'products_app_to_tally', label: 'Products', direction: 'App → Tally' },
   { key: 'receipts_app_to_tally', label: 'Payment receipts / collections', direction: 'App → Tally' },
   { key: 'ledgers_tally_to_app', label: 'Party ledgers', direction: 'Tally → App' },
-  { key: 'stock_tally_to_app', label: 'Stock items & closing quantities', direction: 'Tally → App' },
+  { key: 'stock_tally_to_app', label: 'Products (stock items)', direction: 'Tally → App' },
   { key: 'outstandings_tally_to_app', label: 'Customer outstandings', direction: 'Tally → App' },
   { key: 'receipts_tally_to_app', label: 'Tally-entered receipts', direction: 'Tally → App' },
 ];
@@ -121,7 +126,11 @@ function safeDate(value: string | null, dateFormat = 'MMM d, HH:mm') {
 }
 
 const TallyConnector = () => {
-  const { hasAdminAccess, loading: adminLoading } = useAdminAccess();
+  const { hasAdminAccess, loading: adminLoading, user } = useAdminAccess();
+  // The database gives Tally data and pairing to system administrators only.
+  // The page asks it the same question, so nobody else sees its controls.
+  const [isSystemAdmin, setIsSystemAdmin] = useState<boolean | null>(null);
+  const [adminCheckError, setAdminCheckError] = useState('');
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [tenantId, setTenantId] = useState('');
   const [agent, setAgent] = useState<TallyAgent | null>(null);
@@ -203,7 +212,17 @@ const TallyConnector = () => {
     setLoading(false);
   }, [tenantId, loadConnector, loadQueue]);
 
-  useEffect(() => { if (hasAdminAccess) loadTenants(); }, [hasAdminAccess, loadTenants]);
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    supabase.rpc('is_system_admin', { _user_id: user.id }).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) { setAdminCheckError(error.message); return; }
+      setIsSystemAdmin(data === true);
+    });
+    return () => { cancelled = true; };
+  }, [user?.id]);
+  useEffect(() => { if (hasAdminAccess && isSystemAdmin) loadTenants(); }, [hasAdminAccess, isSystemAdmin, loadTenants]);
   useEffect(() => {
     if (!tenantId) return;
     setLoading(true);
@@ -355,7 +374,39 @@ const TallyConnector = () => {
     return <Layout><div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div></Layout>;
   }
   if (!hasAdminAccess) return <Navigate to="/dashboard" replace />;
-  if (loading) {
+  if (adminCheckError && isSystemAdmin === null) {
+    return (
+      <Layout>
+        <div className="min-h-screen bg-gradient-subtle p-4">
+          <AdminPageHeader title="Tally Connector" subtitle="Pair TallyPrime, control two-way sync rules, and audit every queued change" />
+          <Card className="rounded-2xl mt-6 max-w-2xl">
+            <CardHeader>
+              <CardTitle className="text-base">Unable to check your permissions</CardTitle>
+              <CardDescription>{adminCheckError}. Reload the page to try again.</CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
+      </Layout>
+    );
+  }
+  if (isSystemAdmin === false) {
+    return (
+      <Layout>
+        <div className="min-h-screen bg-gradient-subtle p-4">
+          <AdminPageHeader title="Tally Connector" subtitle="Pair TallyPrime, control two-way sync rules, and audit every queued change" />
+          <Card className="rounded-2xl mt-6 max-w-2xl">
+            <CardHeader>
+              <CardTitle className="text-base">System administrator access required</CardTitle>
+              <CardDescription>
+                The Tally Connector manages accounting credentials and sync jobs, so it is available only to users with a System Administrator profile. Ask a system administrator if you need access.
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        </div>
+      </Layout>
+    );
+  }
+  if (loading || isSystemAdmin === null) {
     return <Layout><div className="min-h-screen flex items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div></Layout>;
   }
 
@@ -370,12 +421,15 @@ const TallyConnector = () => {
             </Button>
           </div>
 
+          <TallyConnectionBanner tenantId={tenantId} />
+
           <Tabs defaultValue="connection" className="space-y-4">
             <TabsList className="h-auto flex-wrap justify-start">
               <TabsTrigger value="connection"><PlugZap className="h-4 w-4 mr-2" />Connection & Pairing</TabsTrigger>
               <TabsTrigger value="rules"><ArrowDownUp className="h-4 w-4 mr-2" />Bidirectional Sync Rules</TabsTrigger>
               <TabsTrigger value="mapping"><Settings2 className="h-4 w-4 mr-2" />Ledger & Tax Mapping</TabsTrigger>
               <TabsTrigger value="queue"><Database className="h-4 w-4 mr-2" />Sync Queue & Logs</TabsTrigger>
+              <TabsTrigger value="alerts"><Bell className="h-4 w-4 mr-2" />Connection Alerts</TabsTrigger>
             </TabsList>
 
             <TabsContent value="connection" className="space-y-4">
@@ -423,6 +477,7 @@ const TallyConnector = () => {
                       <div key={line} className="flex gap-3"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">{index + 1}</span><span>{line}</span></div>
                     ))}
                     <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs text-muted-foreground flex gap-2"><Info className="h-4 w-4 shrink-0 text-primary" />The Windows agent is a separate installation step; this screen manages its queue and credentials.</div>
+                    <TallyConnectorDownload />
                   </CardContent>
                 </Card>
               </div>
@@ -534,6 +589,10 @@ const TallyConnector = () => {
                 </CardContent>
               </Card>
             </TabsContent>
+
+            <TabsContent value="alerts">
+              <TallyConnectionMonitor tenantId={tenantId} />
+            </TabsContent>
           </Tabs>
         </div>
       </div>
@@ -555,17 +614,7 @@ const TallyConnector = () => {
         <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Regenerate agent credentials?</AlertDialogTitle><AlertDialogDescription>The current agent token and unused pairing code will stop working immediately. A connected agent must be reconfigured with the new token.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={generatePairing}>Regenerate</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
 
-      <Dialog open={!!viewRow} onOpenChange={(open) => { if (!open) setViewRow(null); }}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader><DialogTitle>Sync job details</DialogTitle><DialogDescription>{viewRow?.record_type} · {viewRow?.idempotency_key}</DialogDescription></DialogHeader>
-          {viewRow && <div className="space-y-4 text-sm">
-            <div className="grid gap-3 sm:grid-cols-2"><div><span className="text-muted-foreground">Tally GUID</span><div className="font-mono text-xs mt-1 break-all">{viewRow.tally_guid ?? '—'}</div></div><div><span className="text-muted-foreground">Tally Alter ID</span><div className="font-mono text-xs mt-1">{viewRow.tally_alter_id ?? '—'}</div></div><div><span className="text-muted-foreground">Retries</span><div className="mt-1">{viewRow.retry_count}</div></div><div><span className="text-muted-foreground">Synced at</span><div className="mt-1">{safeDate(viewRow.synced_at, 'PPpp')}</div></div></div>
-            {viewRow.error_message && <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-destructive">{viewRow.error_message}</div>}
-            <div><Label>Canonical payload</Label><pre className="mt-2 max-h-56 overflow-auto rounded-xl bg-muted p-3 text-xs">{JSON.stringify(viewRow.payload, null, 2)}</pre></div>
-            <div><Label>Tally response</Label><pre className="mt-2 max-h-56 overflow-auto rounded-xl bg-muted p-3 text-xs">{JSON.stringify(viewRow.tally_response ?? {}, null, 2)}</pre></div>
-          </div>}
-        </DialogContent>
-      </Dialog>
+      <TallySyncJobDialog job={viewRow} onClose={() => setViewRow(null)} />
     </Layout>
   );
 };

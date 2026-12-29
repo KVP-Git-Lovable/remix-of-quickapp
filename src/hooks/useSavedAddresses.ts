@@ -2,10 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { formatAddress } from '@/lib/addressFormat';
 
+/** Which picker an entry is offered in. 'both' appears in each. */
+export type AddressType = 'shipping' | 'billing' | 'both';
+
 export interface SavedAddress {
   id: string;
   distributor_id: string;
   label: string;
+  address_type: AddressType;
   address_line1: string;
   address_line2: string | null;
   city: string;
@@ -21,9 +25,14 @@ export interface SavedAddress {
   is_default: boolean;
 }
 
-export type SavedAddressInput = Omit<SavedAddress, 'id' | 'distributor_id' | 'formatted_address'> & {
+export type SavedAddressInput = Omit<SavedAddress, 'id' | 'distributor_id' | 'formatted_address' | 'address_type'> & {
   formatted_address?: string | null;
+  address_type?: AddressType;
 };
+
+/** An entry typed 'both' belongs in either list. */
+export const addressMatchesType = (a: SavedAddress, want: AddressType) =>
+  a.address_type === want || a.address_type === 'both' || want === 'both';
 
 export const useSavedAddresses = (distributorId: string | null) => {
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
@@ -53,10 +62,13 @@ export const useSavedAddresses = (distributorId: string | null) => {
   const create = async (input: SavedAddressInput): Promise<SavedAddress> => {
     if (!distributorId) throw new Error('No distributor ID');
     if (input.is_default) {
+      // One default per type: clearing across types would silently unset a
+      // shipping default when a billing one is added.
       await supabase
         .from('distributor_saved_addresses' as any)
         .update({ is_default: false })
         .eq('distributor_id', distributorId)
+        .eq('address_type', input.address_type || 'shipping')
         .eq('is_default', true);
     }
     const payload = {
@@ -77,11 +89,14 @@ export const useSavedAddresses = (distributorId: string | null) => {
   const update = async (id: string, input: SavedAddressInput) => {
     if (!distributorId) throw new Error('No distributor ID');
     if (input.is_default) {
+      // Same as create: the default is per type, and never this row itself.
       await supabase
         .from('distributor_saved_addresses' as any)
         .update({ is_default: false })
         .eq('distributor_id', distributorId)
-        .eq('is_default', true);
+        .eq('address_type', input.address_type || 'shipping')
+        .eq('is_default', true)
+        .neq('id', id);
     }
     const payload = {
       ...input,

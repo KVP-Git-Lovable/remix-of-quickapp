@@ -1,0 +1,1148 @@
+[
+        {
+                "id": "TC001",
+                "title": "Sign in successfully and reach the dashboard",
+                "description": "This test verifies that a user can sign in with valid credentials and arrive on the dashboard after a successful login.",
+                "category": "Sign-in",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to /auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify a successful sign-in confirmation is visible"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the user lands on the dashboard"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC002",
+                "title": "Restrict connector page to administrators",
+                "description": "A signed-in user who is not a system administrator is not shown the Tally Connector controls.",
+                "category": "Tally Connector page for administrators",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Navigate to /admin/connectors"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the Tally Connector controls are not shown: the user either lands on the dashboard, or the page says \"System administrator access required\"; in both cases the text \"Local TallyPrime connection\" and the pairing controls are not on the page"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC003",
+                "title": "Redirect signed-out users away from a protected page",
+                "description": "This test verifies that opening a protected page while signed out sends the user to the sign-in page.",
+                "category": "Sign-in",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to /dashboard"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the user is redirected to the sign-in page"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC004",
+                "title": "Prevent access to the admin connectors page for a non-admin user",
+                "description": "This test verifies that a signed-in user who is not a system administrator does not get the Tally Connector controls: the user is sent to the dashboard or told that system administrator access is required.",
+                "category": "Create a beat",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Navigate to /admin/connectors"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the Tally Connector controls are not shown: the user either lands on the dashboard, or the page says \"System administrator access required\"; in both cases the text \"Local TallyPrime connection\" and the pairing controls are not on the page"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC005",
+                "title": "Redirect signed-out visitors from connector page",
+                "description": "A signed-out visitor who opens the connector page is redirected to sign in.",
+                "category": "Tally Connector page for administrators",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to /admin/connectors"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the user lands on the sign-in page"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC006",
+                "title": "Hold back retailer saving after entering valid details",
+                "description": "This test verifies that a completed retailer form is held back in the read-only session and does not create a saved retailer.",
+                "category": "Add a retailer",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the add retailer page"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the retailer name, phone number, and address"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Select or enter a beat"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Choose a retailer type"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Choose a retailer category"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Give the location: this browser has no GPS, so type 12.9716 into the field \"Latitude\" and 77.5946 into the field \"Longitude\" by hand"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the retailer form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the retailer did not reach the backend, in one of the two ways the app has: (a) the number after \"held back:\" in the read-only button went up and the form says the retailer could not be saved, or (b) on a slow connection the app answers \"Retailer Saved Offline\" (it keeps the retailer on the device only). The message \"Retailer Created\" must not appear"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC007",
+                "title": "Start an order from my retailers and place it from the cart",
+                "description": "This test verifies the full order journey from retailer selection through cart submission, including the read-only holdback on placement.",
+                "category": "Create an order",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open my retailers"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Start an order"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Add a product quantity to the cart"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the product is added to the cart"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the cart"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Choose a payment type"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the order"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the order placement is held back by read-only session handling"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC008",
+                "title": "Record a full payment",
+                "description": "A sales representative can open a retailer payment window and confirm that a full payment attempt is held back in read-only mode.",
+                "category": "Collect a payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to pending payments"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer payment window"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Choose Cash as the payment method"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the full payment"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the payment could not be recorded"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the held-back request counter increases"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC009",
+                "title": "Review pending payments list",
+                "description": "A sales representative can open pending payments and see the list of retailers that still have money due.",
+                "category": "Collect a payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to pending payments"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the pending payments list is displayed"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC010",
+                "title": "Record a payment from pending payments",
+                "description": "This test verifies that a user can open a pending payment, enter valid payment details, and submit it while the read-only session holds the save back.",
+                "category": "Collect payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open pending payments"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer payment"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Enter a valid payment amount"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Select a payment method"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the payment"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the payment save is held back by read-only session handling"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the held-back request counter increases"
+                        }
+                ],
+                "priority": "High"
+        },
+        {
+                "id": "TC011",
+                "title": "Create a beat with selected retailers and keep the save held back",
+                "description": "This test verifies that a user can start creating a beat from My Beats, choose retailers, and submit while the read-only session prevents persistence.",
+                "category": "Create a beat",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open my beats"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Start creating a new beat"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the beat name"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Select retailers for the beat"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the beat form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the beat save is held back by read-only session handling"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the held-back request counter increases"
+                        }
+                ],
+                "priority": "Medium"
+        },
+        {
+                "id": "TC012",
+                "title": "Create a beat from My Beats",
+                "description": "A sales representative can open beat creation, name a beat, select retailers, and see the create action held back in read-only mode.",
+                "category": "Create a beat",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open My Beats (at /my-beats if the menu has no link to it)"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the create beat form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Enter a beat name"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Select one or more retailers if the list shows any; a beat can be created without retailers"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Create the beat"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the beat could not be created"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Close the create beat window, then read the button with id read-only-session-banner itself (it is outside the main content and is not listed while a window is open): its text contains \"held back:\" with a number"
+                        }
+                ],
+                "priority": "Medium"
+        },
+        {
+                "id": "TC013",
+                "title": "Require a payment type before placing an order",
+                "description": "This test verifies that the cart blocks order submission when products are present but no payment type has been chosen.",
+                "category": "Create an order",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open my retailers"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Start an order"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Add a product quantity to the cart"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the cart"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the order without choosing a payment type"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the cart indicates a missing payment type"
+                        }
+                ],
+                "priority": "Medium"
+        },
+        {
+                "id": "TC014",
+                "title": "Show the attendance required state on visit order entry",
+                "description": "This test verifies that a visit requiring attendance first shows the attendance required state instead of the order products.",
+                "category": "Create an order",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open today's visits"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer visit"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Start an order"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the attendance required state is displayed"
+                        }
+                ],
+                "priority": "Medium"
+        },
+        {
+                "id": "TC015",
+                "title": "Block partial payment above amount due",
+                "description": "A sales representative sees validation when a partial payment exceeds the pending amount.",
+                "category": "Collect a payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to pending payments"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer payment window"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Choose a payment method"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Mark the payment as partial"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Enter an amount above the pending amount"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the partial payment"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify a payment amount limit validation error is visible"
+                        }
+                ],
+                "priority": "Medium"
+        },
+        {
+                "id": "TC016",
+                "title": "Block retailer creation when required fields are missing",
+                "description": "This test verifies that the add retailer form rejects submission when required fields are empty and shows the missing-fields state.",
+                "category": "Add a retailer",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the add retailer page"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the retailer form without completing required fields"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify a missing required fields message is visible"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC017",
+                "title": "Require payment details before submitting a payment",
+                "description": "This test verifies that the payment modal blocks submission when required payment details are missing.",
+                "category": "Collect payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open pending payments"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer payment"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the payment without entering required details"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify a payment validation error is visible"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC018",
+                "title": "Validate partial payment amount",
+                "description": "A sales representative sees validation when a partial payment is entered without a valid amount.",
+                "category": "Collect a payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to pending payments"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer payment window"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Choose a payment method"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Mark the payment as partial"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Leave the amount empty and verify that the button \"Mark Partial Payment\" cannot be pressed"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Type 0 as the amount and press \"Mark Partial Payment\""
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the short pop-up message \"Please enter a valid amount\" appears, the payment window stays open and the number after \"held back:\" in the read-only button did not change"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC019",
+                "title": "Reject placing an empty cart order",
+                "description": "This test verifies that the cart does not allow order submission when no products have been added.",
+                "category": "Create an order",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the cart"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the order without any items"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the cart indicates that items are missing"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC020",
+                "title": "Stay on sign in when credentials are incorrect",
+                "description": "This test verifies that an incorrect password does not sign the user in and keeps them on the sign-in page with an error.",
+                "category": "Sign-in",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to /auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with an incorrect password"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify a sign-in error is shown. The app shows it as a short pop-up message at the edge of the page that disappears after a few seconds (for example \"Invalid login credentials\"), so look for it immediately after the form is submitted"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the user remains on the sign-in page"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC021",
+                "title": "Require a beat name before creating",
+                "description": "A sales representative cannot use beat creation until a beat name has been entered.",
+                "category": "Create a beat",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to My Beats"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open the create beat form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the create beat action is disabled"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC022",
+                "title": "Show an empty state when there are no pending payments",
+                "description": "This test verifies that the pending payments page shows an empty state when no collectible payments are available.",
+                "category": "Collect payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open pending payments"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify an empty state message is visible for pending payments"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC023",
+                "title": "Reject an invalid email format during sign in",
+                "description": "This test verifies that sign-in blocks an invalid email address and shows email validation feedback.",
+                "category": "Sign-in",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to /auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with an invalid email format"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify an email validation error is visible"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC024",
+                "title": "Close the payment window",
+                "description": "A sales representative can cancel out of the payment window without recording a payment.",
+                "category": "Collect a payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to pending payments"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Open a retailer payment window"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Cancel the payment window"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the payment window is closed"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC025",
+                "title": "Reject a short password during sign in",
+                "description": "This test verifies that sign-in blocks passwords that are too short and shows password validation feedback.",
+                "category": "Sign-in",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to /auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in email address with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in password with a short password"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify a password validation error is visible"
+                        }
+                ],
+                "priority": "Low"
+        },
+        {
+                "id": "TC026",
+                "title": "Handle empty pending payments state",
+                "description": "A sales representative sees the empty state when no retailers have money due.",
+                "category": "Collect a payment",
+                "steps": [
+                        {
+                                "type": "action",
+                                "description": "Navigate to http://localhost:8080/auth"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify this is the read-only build before anything is typed: the page title starts with \"[Read-only test]\" and the button with id read-only-session-banner shows \"Read-only test session: nothing is saved\" in the bottom left corner"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the user sign-in credentials with {{LOGIN_USER}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Fill in the password field with {{LOGIN_PASSWORD}}"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Submit the sign-in form"
+                        },
+                        {
+                                "type": "action",
+                                "description": "Click the navigation link to pending payments"
+                        },
+                        {
+                                "type": "assertion",
+                                "description": "Verify the empty state message is visible"
+                        }
+                ],
+                "priority": "Low"
+        }
+]

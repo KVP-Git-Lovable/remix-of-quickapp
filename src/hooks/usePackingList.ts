@@ -82,6 +82,12 @@ export interface OrderForPacking {
     quantity: number;
     unit?: string;
     price: number;
+    /** The UOM the order was actually placed in.
+     *  Without it the review dialog has nothing to open on and falls back to
+     *  the product's base unit, so a case of 10 PACKS was shown as 10 GRAM. */
+    uom_id?: string | null;
+    uom_code?: string | null;
+    conversion_to_base?: number | null;
   }>;
 }
 
@@ -310,7 +316,10 @@ export function usePackingList() {
             product_name,
             quantity,
             unit,
-            rate
+            rate,
+            uom_id,
+            uom_code,
+            conversion_to_base
           )
         `)
         .is('packing_list_id', null)
@@ -391,7 +400,10 @@ export function usePackingList() {
             product_name: item.product_name,
             quantity: item.quantity,
             unit: item.unit,
-            price: item.rate
+            price: item.rate,
+            uom_id: item.uom_id ?? null,
+            uom_code: item.uom_code ?? null,
+            conversion_to_base: item.conversion_to_base ?? null
           }))
         };
       });
@@ -465,7 +477,10 @@ export function usePackingList() {
             product_name,
             quantity,
             unit,
-            unit_price
+            unit_price,
+            uom_id,
+            uom_code,
+            conversion_to_base
           )
         `)
         .is('packing_list_id', null)
@@ -493,10 +508,18 @@ export function usePackingList() {
       }
 
       if (isOEM) {
-        // OEM distributors see orders routed to "Company" (target_distributor_id IS NULL)
-        query = query.is('target_distributor_id', null);
+        // Two kinds belong to an OEM. Orders that name it, written since the
+        // create screen started addressing them to the ordering distributor's
+        // parent; and untargeted ones, which are every order raised before
+        // that and mean "to the company".
+        //
+        // Both arms are needed. Matching only on NULL would have hidden every
+        // newly addressed order the moment the create screen began setting a
+        // target, which is the failure this pairing exists to avoid.
+        query = query.or(`target_distributor_id.is.null,target_distributor_id.eq.${distributorId}`);
       } else {
-        // Non-OEM parents see orders explicitly targeting them
+        // Everyone else sees only what names them. A super stockist reaching
+        // for untargeted orders would collect the whole company's book.
         query = query.eq('target_distributor_id', distributorId);
       }
 
@@ -555,7 +578,10 @@ export function usePackingList() {
             product_name: item.product_name,
             quantity: item.quantity,
             unit: item.unit,
-            price: item.unit_price
+            price: item.unit_price,
+            uom_id: item.uom_id ?? null,
+            uom_code: item.uom_code ?? null,
+            conversion_to_base: item.conversion_to_base ?? null
           }))
         };
       });

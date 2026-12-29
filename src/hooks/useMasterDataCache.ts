@@ -8,6 +8,7 @@ import { useManagedInterval } from '@/utils/intervalManager';
 import { fetchAllPaginated, chunkIds } from '@/utils/fetchAllPaginated';
 import type { AvailabilityRow, TerritoryLookupEntry } from '@/utils/productAvailability';
 import { prefetchAllProductUnits } from '@/lib/uomEngine';
+import { cacheRetailerPricesBulk, clearPriceBookCache } from '@/lib/priceBookCache';
 
 // Trimmed columns for picker / order-entry use case (avoids select('*')
 // pulling rarely-used heavy fields). Kept in sync with TableOrderForm needs.
@@ -125,6 +126,65 @@ export function useMasterDataCache() {
     console.error('[Cache] Error caching products after retries, keeping existing cache:', lastError);
     onProgress?.('products', 'error');
   }, []);
+
+  /**
+   * HARD refresh of the product/variant caches.
+   * Unlike cacheProducts (which merges via replaceAll), this wipes the
+   * IndexedDB stores first so deleted/renamed rows and edited base_unit /
+   * variant_name / rate values can never survive on the device. Also clears
+   * the `master_data_cached_at` stamp so no staleness check can skip the sync.
+   */
+  const hardRefreshProducts = useCallback(async () => {
+    console.log('[Cache] 🧹 HARD refresh of products + variants...');
+    try {
+      // 1) Fetch fresh data FIRST (so a network failure can't leave us empty).
+      const products = await fetchAllPaginated<any>((from, to) =>
+        supabase
+          .from('products')
+          .select(`${PRODUCT_PICKER_COLUMNS}, category:product_categories(name)`)
+          .or('is_active.eq.true,is_active.is.null')
+          .order('name')
+          .range(from, to),
+        500
+      );
+
+      const variants = await fetchAllPaginated<any>((from, to) =>
+        supabase
+          .from('product_variants')
+          .select('*')
+          .or('is_active.eq.true,is_active.is.null')
+          .range(from, to),
+        500
+      );
+
+      // 2) Wipe the stores so nothing stale can linger.
+      await offlineStorage.clear(STORES.PRODUCTS);
+      await offlineStorage.clear(STORES.VARIANTS);
+
+      // 3) Write the fresh rows.
+      await offlineStorage.replaceAll(STORES.PRODUCTS, products || []);
+      await offlineStorage.replaceAll(STORES.VARIANTS, variants || []);
+
+      // 4) Invalidate the staleness stamp so nothing short-circuits later syncs.
+      localStorage.removeItem('master_data_cached_at');
+
+      // 5) Price-book prices are part of pricing master data — re-resolve them too.
+      try {
+        await clearPriceBookCache();
+        const cachedRetailers = await offlineStorage.getAll<any>(STORES.RETAILERS);
+        await cacheRetailerPricesBulk((cachedRetailers || []).map((r: any) => r.id), user?.id ?? null);
+      } catch (e) {
+        console.warn('[Cache] Price book refresh skipped:', e);
+      }
+
+      console.log(`[Cache] ✅ Hard refresh: ${products?.length ?? 0} products, ${variants?.length ?? 0} variants`);
+      return true;
+    } catch (error) {
+      console.error('[Cache] Hard product refresh failed:', error);
+      return false;
+    }
+  }, [user?.id]);
+
 
 
   // Cache schemes separately for progress tracking
@@ -480,6 +540,8 @@ export function useMasterDataCache() {
       if (retailers) {
         await offlineStorage.replaceAll(STORES.RETAILERS, retailers);
         console.log(`[Cache] ✅ ${retailers.length} retailers cached`);
+        // Phase 3: warm resolved price-book prices so order entry works offline.
+        cacheRetailerPricesBulk(retailers.map((r: any) => r.id), user.id).catch(() => undefined);
       }
       onProgress?.('retailers', 'done');
     } catch (error: any) {
@@ -1003,6 +1065,8 @@ export function useMasterDataCache() {
     cacheOrders,
     cacheAllMasterData,
     forceRefreshMasterData,
+    hardRefreshProducts,
+
     warmCacheWithProgress,
     fullOfflineSync,
     loadCachedData,

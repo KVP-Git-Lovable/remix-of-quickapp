@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import {
+  prefetchAllProductUnits,
+  getCachedProductUnits,
+  type ProductUnit,
+} from '@/lib/uomEngine';
+import { resolveEntryUnit, firstUnresolvable } from '@/lib/entryUnits';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -106,8 +112,49 @@ const GoodsReceiptNew = () => {
     }));
   };
 
+  /** Each received product's configured units. */
+  const [productUnits, setProductUnits] = useState<Record<string, ProductUnit[]>>({});
+
+  useEffect(() => {
+    if (items.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      await prefetchAllProductUnits();
+      if (cancelled) return;
+      const map: Record<string, ProductUnit[]> = {};
+      for (const it of items) {
+        const units = getCachedProductUnits(it.product_id);
+        if (units && units.length > 0) map[it.product_id] = units;
+      }
+      setProductUnits(map);
+    })();
+    return () => { cancelled = true; };
+  }, [items]);
+
   const handleConfirmGRN = async () => {
     if (!order || !distributorId) return;
+
+    // Checked before anything is written: this function inserts the GRN, its
+    // items and the order-item updates before it ever reaches the stock
+    // posting, so refusing partway would leave a receipt recorded against
+    // stock that never moved.
+    const receiving = items
+      .filter(i => i.received_quantity > 0)
+      .map(i => ({
+        product_id: i.product_id,
+        product_name: i.product_name,
+        entryUnit: i.unit,
+      }));
+
+    const blocked = firstUnresolvable(receiving, productUnits);
+    if (blocked) {
+      toast.error(
+        `${blocked.message} The receipt was not saved.`,
+        { duration: 10000 },
+      );
+      return;
+    }
+
     setSaving(true);
 
     try {
@@ -168,19 +215,43 @@ const GoodsReceiptNew = () => {
         if (updErr) throw updErr;
       }
 
-      // Resolve default warehouse (required for stock RPC + batch tracking)
-      const { data: warehouse, error: whError } = await supabase
-        .from('warehouses')
-        .select('id')
-        .eq('distributor_id', distributorId)
-        .order('is_default', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (whError) throw whError;
-      if (!warehouse?.id) {
+      // Receive into the warehouse the order was actually shipped to. This used
+      // to resolve the *default* warehouse unconditionally, so goods sent to a
+      // second warehouse were booked into the first one and the stock had to be
+      // corrected by hand afterwards.
+      //
+      // The named warehouse is still checked against this distributor, so a
+      // stale or foreign shipping_warehouse_id cannot divert stock; if it does
+      // not check out we fall back to the default warehouse rather than failing
+      // a receipt that is otherwise good.
+      let warehouseId: string | null = null;
+
+      if (order.shipping_warehouse_id) {
+        const { data: shipTo, error: shipToError } = await supabase
+          .from('warehouses')
+          .select('id')
+          .eq('id', order.shipping_warehouse_id)
+          .eq('distributor_id', distributorId)
+          .maybeSingle();
+        if (shipToError) throw shipToError;
+        warehouseId = shipTo?.id ?? null;
+      }
+
+      if (!warehouseId) {
+        const { data: warehouse, error: whError } = await supabase
+          .from('warehouses')
+          .select('id')
+          .eq('distributor_id', distributorId)
+          .order('is_default', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (whError) throw whError;
+        warehouseId = warehouse?.id ?? null;
+      }
+
+      if (!warehouseId) {
         throw new Error('No warehouse configured for this distributor. Please create a warehouse before confirming a GRN.');
       }
-      const warehouseId = warehouse.id;
 
       // Update inventory + batches + transaction ledger via the atomic GRN RPC.
       // This keeps distributor_inventory.quantity, inventory_batches, and
@@ -188,11 +259,19 @@ const GoodsReceiptNew = () => {
       for (const item of items) {
         if (item.received_quantity <= 0) continue;
 
+        // The line is in the order's unit; stock is held in the product's
+        // base unit. Checked above, so this cannot be null here.
+        const resolved = resolveEntryUnit(
+          { product_id: item.product_id, product_name: item.product_name, entryUnit: item.unit },
+          productUnits,
+        );
+        if (!resolved.ok) throw new Error(resolved.message);
+
         const { data: rpcData, error: rpcErr } = await supabase.rpc('execute_stock_action', {
           p_distributor_id: distributorId,
           p_product_id: item.product_id,
           p_action: 'GRN',
-          p_quantity: Math.round(item.received_quantity),
+          p_quantity: Math.round(item.received_quantity * resolved.factor),
           p_notes: `GRN ${grnNumber} from order ${order.order_number}`,
           p_created_by: null,
           p_warehouse_id: warehouseId,
@@ -202,6 +281,9 @@ const GoodsReceiptNew = () => {
           p_reference_number: grnNumber,
           p_supplier_batch_code: item.batch_number?.trim() || null,
           p_mfg_date: null,
+          // Stock is keyed on (product, variant, warehouse). Without this a
+          // variant receipt landed on the base product's row.
+          p_variant_id: (item as any).variant_id ?? null,
         } as any);
         if (rpcErr) throw rpcErr;
         const result = typeof rpcData === 'string' ? JSON.parse(rpcData) : rpcData;
@@ -283,7 +365,7 @@ const GoodsReceiptNew = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
@@ -291,16 +373,16 @@ const GoodsReceiptNew = () => {
 
   if (!order) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <p>Order not found</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
+    <div>
       <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-4xl mx-auto px-4 py-3">
+        <div className="dms-page-header w-full px-4 py-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/goods-receipt')}>
@@ -324,7 +406,7 @@ const GoodsReceiptNew = () => {
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-6 space-y-4">
+      <main className="w-full px-4 py-6 space-y-4">
         {/* Summary */}
         <Card className="border-l-4 border-l-primary">
           <CardContent className="p-4">

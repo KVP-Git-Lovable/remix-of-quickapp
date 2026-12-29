@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { applyInvoiceIdentity } from "@/utils/invoiceIdentity";
 import { Button } from "@/components/ui/button";
 import { Download } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -36,12 +37,16 @@ export const OrderInvoicePDFGenerator = ({
       if (error || !order) throw error || new Error("Order not found");
 
       // Fetch company
-      const { data: company } = await supabase
+      const { data: companyRow } = await supabase
         .from("companies")
         .select("*")
         .order("created_at", { ascending: false })
         .limit(1)
         .single();
+
+      // A shop that belongs to a distributor is billed in that distributor's
+      // name, not ours.
+      const company = await applyInvoiceIdentity(companyRow as any, order.retailer_id);
 
       // Fetch retailer
       let retailer: any = {};
@@ -66,11 +71,19 @@ export const OrderInvoicePDFGenerator = ({
         base_unit: it.base_unit || it.unit || "Piece",
       }));
 
+      // Invoice date must reflect the order's business date (order_date), not
+      // "today" — critical for backdated orders.
+      const orderDateStr = typeof order.order_date === 'string' && order.order_date ? order.order_date.slice(0, 10) : null;
+      const displayInvoiceDate = orderDateStr
+        ? new Date(`${orderDateStr}T00:00:00`).toLocaleDateString("en-GB")
+        : new Date(order.created_at).toLocaleDateString("en-GB");
+
       const rawBlob = await generateTemplate4Invoice({
         orderId: invoiceNumber,
         company: company || {},
         retailer,
         cartItems,
+        displayInvoiceDate,
       });
       const blob = await applyInvoiceWatermark(rawBlob, { invoiceNumber });
 

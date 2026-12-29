@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { RetailerTierBadge } from "./RetailerTierBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -157,6 +158,9 @@ export function RetailerLoyaltySection({ retailerId, retailerName, territoryId }
                 Loyalty Points
               </CardTitle>
               <div className="flex items-center gap-3">
+                {/* Tier first, then the raw total — the badge is the summary,
+                    the number is the detail. */}
+                <RetailerTierBadge retailerId={retailerId} size="sm" showPoints={false} />
                 <Badge variant="secondary" className="text-lg font-bold">
                   {totalPoints.toLocaleString()} pts
                 </Badge>

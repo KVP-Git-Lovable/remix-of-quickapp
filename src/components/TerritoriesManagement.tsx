@@ -116,7 +116,7 @@ const TerritoriesManagement = () => {
   }, []);
 
   const loadUsers = async () => {
-    const { data } = await supabase.from('profiles').select('id, full_name, username');
+    const { data } = await supabase.from('profiles').select('id, full_name, username').eq('is_active', true);
     setUsers(data || []);
   };
 

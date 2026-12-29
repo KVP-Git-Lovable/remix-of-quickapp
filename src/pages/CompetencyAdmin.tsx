@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { format, parseISO } from "date-fns";
 import { useNavigate } from "react-router-dom";
 import { useProfilePermissions } from "@/hooks/useProfilePermissions";
 import { Button } from "@/components/ui/button";
@@ -7,21 +8,22 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Loader2, Settings, FileText, Users, Clock, RefreshCw, Play, CheckCircle } from "lucide-react";
+import { Loader2, Settings, FileText, Clock, RefreshCw, Play, CalendarClock, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CompetencyHeader } from "@/components/competency/CompetencyHeader";
-import type { CompetencyTemplate } from "@/hooks/useCompetencyScores";
+import { type CompetencyTemplate, useCompetencyRun, useRunMonthlyCompetency, defaultCompetencyMonth, canCalculateCompetencyMonth } from "@/hooks/useCompetencyScores";
 
 export default function CompetencyAdmin() {
   const navigate = useNavigate();
   const { hasModuleAccess, isLoading: permLoading } = useProfilePermissions();
   const queryClient = useQueryClient();
   const [companyName, setCompanyName] = useState("SalesCoach AI");
-  const [isRunningCron, setIsRunningCron] = useState(false);
+  const lastMonth = defaultCompetencyMonth();
+  const canRecalculate = canCalculateCompetencyMonth(lastMonth);
+  const { data: run } = useCompetencyRun(lastMonth);
+  const runMonthly = useRunMonthlyCompetency();
   const [activeTab, setActiveTab] = useState("templates");
 
   // Fetch company name
@@ -86,37 +88,14 @@ export default function CompetencyAdmin() {
     }
   };
 
-  const handleRunBatchCalculation = async () => {
-    setIsRunningCron(true);
+  const handleRecalculateAll = async () => {
     try {
-      // Fetch all active users
-      const { data: users, error: usersError } = await supabase
-        .from('profiles')
-        .select('id')
-        .limit(100);
-      
-      if (usersError) throw usersError;
-      
-      const currentMonth = new Date().toISOString().split('T')[0].slice(0, 8) + '01';
-      let successCount = 0;
-      
-      for (const user of (users || [])) {
-        try {
-          await supabase.functions.invoke('calculate-competency-scores', {
-            body: { userId: user.id, monthYear: currentMonth }
-          });
-          successCount++;
-        } catch (e) {
-          console.error(`Failed for user ${user.id}:`, e);
-        }
-      }
-      
-      toast.success(`Batch calculation complete: ${successCount}/${users?.length || 0} users processed`);
-      queryClient.invalidateQueries({ queryKey: ['recent-calculations'] });
+      const res: any = await runMonthly.mutateAsync();
+      if (res?.skipped === 'already_running') toast.info("A calculation is already running. Try again in a few minutes.");
+      else if (res?.remaining > 0) toast.success(`Processed ${res.processed} people; the rest will finish automatically within the hour.`);
+      else toast.success(`Scores recalculated for ${res?.processed ?? 0} people${res?.failed ? ` (${res.failed} failed)` : ''}`);
     } catch (error: any) {
-      toast.error(error.message || "Failed to run batch calculation");
-    } finally {
-      setIsRunningCron(false);
+      toast.error(error.message || "Failed to recalculate scores");
     }
   };
 
@@ -160,15 +139,36 @@ export default function CompetencyAdmin() {
             <CardDescription>Run calculations and maintenance tasks</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex flex-col sm:flex-row gap-3">
-              <Button onClick={handleRunBatchCalculation} disabled={isRunningCron} className="flex-1">
-                {isRunningCron ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-                Calculate All Users (This Month)
-              </Button>
+            <div className="rounded-lg border p-3 text-sm space-y-1">
+              <div className="flex items-center gap-2 font-medium">
+                <CalendarClock className="h-4 w-4" />
+                {format(parseISO(lastMonth), 'MMMM yyyy')} scores
+              </div>
+              {run ? (
+                <p className="text-muted-foreground">
+                  {run.status === 'completed' ? 'Completed' : run.status === 'running' ? 'In progress' : 'Stopped with an error'}
+                  {' · '}{run.processed_user_ids?.length ?? 0} of {run.total_users} people
+                  {run.finished_at ? ` · ${new Date(run.finished_at).toLocaleString()}` : ''}
+                </p>
+              ) : (
+                <p className="text-muted-foreground">Not calculated yet.</p>
+              )}
+              {!!run?.failed_users?.length && (
+                <p className="text-destructive text-xs flex items-center gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {run.failed_users.length} could not be calculated: {run.failed_users[0]?.error}
+                </p>
+              )}
             </div>
+            {canRecalculate && (
+              <Button onClick={handleRecalculateAll} disabled={runMonthly.isPending} className="w-full">
+                {runMonthly.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
+                Recalculate All Users ({format(parseISO(lastMonth), 'MMMM')})
+              </Button>
+            )}
             <p className="text-xs text-muted-foreground">
-              💡 Tip: Set up a cron job to run calculations automatically at month end. 
-              See documentation for pg_cron setup.
+              Scores are calculated automatically on the 1st of every month for the month that just ended.
+              Recalculating is only possible on the 1st.
             </p>
           </CardContent>
         </Card>
@@ -301,57 +301,27 @@ export default function CompetencyAdmin() {
                 </CardTitle>
                 <CardDescription>Configure scoring thresholds and automation</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label>Exceptional Threshold (%)</Label>
-                    <Input type="number" defaultValue={90} min={0} max={100} />
-                    <p className="text-xs text-muted-foreground">Score above this = Exceptional</p>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Strong Threshold (%)</Label>
-                    <Input type="number" defaultValue={75} min={0} max={100} />
-                    <p className="text-xs text-muted-foreground">Score above this = Strong</p>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Developing Threshold (%)</Label>
-                    <Input type="number" defaultValue={60} min={0} max={100} />
-                    <p className="text-xs text-muted-foreground">Score above this = Developing</p>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Auto-calculate Day of Month</Label>
-                    <Input type="number" defaultValue={1} min={1} max={28} />
-                    <p className="text-xs text-muted-foreground">Day to run automated calculations</p>
-                  </div>
+              <CardContent className="space-y-4 text-sm">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border p-3"><div className="font-medium">Exceptional</div><div className="text-muted-foreground">85% and above</div></div>
+                  <div className="rounded-lg border p-3"><div className="font-medium">Strong</div><div className="text-muted-foreground">70% – 84%</div></div>
+                  <div className="rounded-lg border p-3"><div className="font-medium">Developing</div><div className="text-muted-foreground">55% – 69%</div></div>
+                  <div className="rounded-lg border p-3"><div className="font-medium">Needs improvement</div><div className="text-muted-foreground">Below 55%</div></div>
                 </div>
-
-                <div className="pt-4 border-t">
-                  <h4 className="font-medium mb-3">Cron Job Setup</h4>
-                  <div className="bg-muted p-4 rounded-lg text-xs font-mono overflow-x-auto">
-                    <pre>{`-- Run this in Supabase SQL Editor to enable scheduled calculations
--- First enable extensions:
-CREATE EXTENSION IF NOT EXISTS pg_cron;
-CREATE EXTENSION IF NOT EXISTS pg_net;
-
--- Then create the cron job:
-SELECT cron.schedule(
-  'monthly-competency-calculation',
-  '0 6 1 * *', -- 6 AM on 1st of each month
-  $$
-  SELECT net.http_post(
-    url:='https://YOUR_PROJECT_REF.supabase.co/functions/v1/calculate-competency-scores',
-    headers:='{"Authorization": "Bearer YOUR_SERVICE_KEY"}'::jsonb,
-    body:='{"calculateAll": true}'::jsonb
-  ) as request_id;
-  $$
-);`}</pre>
-                  </div>
+                <div className="rounded-lg border p-3 space-y-1">
+                  <div className="font-medium">Schedule</div>
+                  <p className="text-muted-foreground">
+                    Runs automatically on the 1st of every month (India time) for the month that just ended.
+                    If there are many people it continues hourly that day until everyone is done.
+                  </p>
                 </div>
-
-                <Button className="w-full">
-                  <CheckCircle className="h-4 w-4 mr-2" />
-                  Save Settings
-                </Button>
+                <div className="rounded-lg border p-3 space-y-1">
+                  <div className="font-medium">Who gets scored</div>
+                  <p className="text-muted-foreground">
+                    Active users with field activity in the month. People with team members are scored on the manager competencies.
+                    Competencies without any data that month are left out of the overall score instead of counting as 50%.
+                  </p>
+                </div>
               </CardContent>
             </Card>
           </TabsContent>

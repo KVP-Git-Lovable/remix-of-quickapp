@@ -30,14 +30,17 @@ import {
   X,
   Target,
   Globe,
-  Info
+  Info,
+  Tag
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 import { ProductScheme } from "@/hooks/useOfflineSchemes";
-import { isSchemeConditionMet, schemeHasConditions, SchemeItem, calculateSchemeDiscountForComparison } from "@/utils/schemeEngine";
+import { isSchemeConditionMet, schemeHasConditions, SchemeItem, calculateSchemeDiscountForComparison, getApplicableTier } from "@/utils/schemeEngine";
+import { getSchemeProductLabel } from "@/utils/schemeProductLabel";
 import { SchemePolicies } from "@/hooks/useSchemePolicies";
 import type { ManualSchemeSelection } from "@/utils/schemeEngine";
 import { ManualPerUnitApplyDialog } from "@/components/ManualPerUnitApplyDialog";
+import { FreeProductChoiceDialog } from "@/components/FreeProductChoiceDialog";
 
 interface Product {
   id: string;
@@ -45,6 +48,7 @@ interface Product {
   sku: string;
   rate: number;
   unit: string;
+  category_id?: string | null;
 }
 
 interface OrderRow {
@@ -52,6 +56,8 @@ interface OrderRow {
   product?: Product;
   variant?: any;
   quantity: number;
+  unit?: string;
+  uomCode?: string | null;
 }
 
 interface OrderEntrySchemesModalProps {
@@ -62,6 +68,7 @@ interface OrderEntrySchemesModalProps {
   isOnline: boolean;
   orderRows: OrderRow[];
   products: Product[];
+  otherFreeProducts?: { id: string; name: string }[];
   appliedSchemeIds: string[];
   schemePolicies?: SchemePolicies;
   onApplyScheme: (scheme: ProductScheme, product?: Product, quantity?: number) => void;
@@ -132,6 +139,15 @@ const formatUnit = (unit: string | undefined) => {
 };
 
 const getConditionText = (scheme: ProductScheme) => {
+  if (scheme.scheme_type === 'bundle_combo') {
+    const bundleCount = scheme.bundle_product_ids?.length || 0;
+    return `Bundle of ${bundleCount} products`;
+  }
+  if (scheme.scheme_type === 'tiered_discount' && scheme.tier_data && scheme.tier_data.length > 0) {
+    return scheme.tier_data
+      .map(tier => `${tier.min_qty}-${tier.max_qty}: ${tier.discount_percentage}%`)
+      .join(' · ');
+  }
   if (scheme.condition_quantity && scheme.quantity_condition_type) {
     const unit = formatUnit(scheme.condition_unit);
     return `Buy ${scheme.quantity_condition_type === 'more_than' ? '>' : '≥'} ${scheme.condition_quantity}${unit ? ` ${unit}` : ''}`;
@@ -147,6 +163,19 @@ const getConditionText = (scheme: ProductScheme) => {
 };
 
 const getBenefitText = (scheme: ProductScheme) => {
+  if (scheme.scheme_type === 'bundle_combo') {
+    if (scheme.bundle_discount_percentage) {
+      return `${scheme.bundle_discount_percentage}% off bundle`;
+    }
+    if (scheme.bundle_discount_amount) {
+      return `₹${scheme.bundle_discount_amount} off bundle`;
+    }
+    return 'Bundle discount';
+  }
+  if (scheme.scheme_type === 'tiered_discount' && scheme.tier_data && scheme.tier_data.length > 0) {
+    const maxPct = Math.max(...scheme.tier_data.map(tier => tier.discount_percentage || 0));
+    return `Up to ${maxPct}% off`;
+  }
   if (scheme.discount_percentage) {
     return `${scheme.discount_percentage}% off`;
   }
@@ -155,7 +184,11 @@ const getBenefitText = (scheme: ProductScheme) => {
   }
   if (scheme.free_quantity) {
     const freeUnit = formatUnit(scheme.free_quantity_unit);
-    const freeProductName = scheme.free_product_name || 'item(s)';
+    if (scheme.free_product_selection_mode === 'user_choice') {
+      const poolSize = (scheme.free_target_product_ids?.length || 0) + (scheme.free_target_other_product_ids?.length || 0);
+      return `Get ${scheme.free_quantity}${freeUnit ? ` ${freeUnit}` : ''} free — choose 1 of ${poolSize}`;
+    }
+    const freeProductName = (scheme.free_product_source === 'other' ? scheme.other_free_product_name : scheme.free_product_name) || 'item(s)';
     return `Get ${scheme.free_quantity}${freeUnit ? ` ${freeUnit}` : ''} ${freeProductName} free`;
   }
   return 'Special offer';
@@ -185,6 +218,7 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
   isOnline,
   orderRows,
   products,
+  otherFreeProducts = [],
   appliedSchemeIds,
   schemePolicies,
   onApplyScheme,
@@ -194,6 +228,7 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = React.useState("");
   const [pickerScheme, setPickerScheme] = useState<ProductScheme | null>(null);
+  const [freeProductPickerScheme, setFreeProductPickerScheme] = useState<ProductScheme | null>(null);
 
   // Check if more schemes can be applied based on policies
   const canApplyMore = useMemo(() => {
@@ -226,27 +261,53 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
         return false;
       }
     }
-    
+
+    // Mutually exclusive schemes: can't apply one that shares a non-empty
+    // exclusion_group with a scheme already applied.
+    if (scheme.exclusion_group) {
+      const appliedGroups = appliedSchemeIds
+        .map(id => schemes.find(s => s.id === id)?.exclusion_group)
+        .filter(Boolean);
+      if (appliedGroups.includes(scheme.exclusion_group)) {
+        return false;
+      }
+    }
+
     return true;
   };
 
   const activeSchemes = useMemo(() => 
     schemes.filter(s => isSchemeActive(s)), [schemes]);
 
-  // Check if a scheme is product-specific or order-wide
+  // Check if a scheme is product-specific or order-wide (category-scoped
+  // schemes are neither — they're product_id-less but still restricted).
   const isOrderWideScheme = (scheme: ProductScheme) => {
-    return !scheme.product_id || scheme.product_name === 'All Products';
+    if (scheme.product_id || scheme.category_id) return false;
+    if (scheme.scheme_type === 'bundle_combo' && scheme.bundle_product_ids && scheme.bundle_product_ids.length > 0) return false;
+    if (scheme.target_product_ids && scheme.target_product_ids.length > 0) return false;
+    return true;
   };
 
-  // Check if product for a scheme is in cart
+  // Check if the product(s) a scheme targets are in cart
   const isProductInCart = (scheme: ProductScheme) => {
+    const orderRowsWithProduct = orderRows.filter(row => row.product);
+    const orderProductIds = orderRowsWithProduct.map(row => row.product!.id);
+
+    if (scheme.scheme_type === 'bundle_combo' && scheme.bundle_product_ids && scheme.bundle_product_ids.length > 0) {
+      return scheme.bundle_product_ids.every(id => orderProductIds.includes(id));
+    }
+
+    if (scheme.target_product_ids && scheme.target_product_ids.length > 0) {
+      return scheme.target_product_ids.some(id => orderProductIds.includes(id));
+    }
+
+    if (scheme.category_id) {
+      return orderRowsWithProduct.some(row => row.product!.category_id === scheme.category_id);
+    }
+
     if (isOrderWideScheme(scheme)) return true;
-    
-    const orderProductIds = orderRows
-      .filter(row => row.product)
-      .map(row => row.product!.id);
-    
-    return scheme.product_id && orderProductIds.includes(scheme.product_id);
+
+    return !!scheme.product_id && orderProductIds.includes(scheme.product_id);
   };
 
   // Build items for scheme calculation
@@ -259,7 +320,9 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
         variant_id: row.variant?.id,
         quantity: row.quantity,
         rate: row.variant?.price ?? row.product!.rate,
-        name: row.variant?.variant_name || row.product!.name
+        name: row.variant?.variant_name || row.product!.name,
+        category_id: row.product!.category_id ?? null,
+        unit: row.uomCode || row.unit
       }));
   }, [orderRows]);
 
@@ -299,6 +362,28 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
       return;
     }
 
+    // Many-to-many buy X get Y: the buyer must pick their free item before it applies
+    if (scheme.scheme_type === 'buy_x_get_y_free' && scheme.free_product_selection_mode === 'user_choice') {
+      setFreeProductPickerScheme(scheme);
+      return;
+    }
+
+    // Tiered Discount: two discontinuous quantity ranges have no single
+    // "meets condition" amount to bump the cart to, unlike a plain threshold
+    // scheme — only allow Apply when the cart already sits inside a tier.
+    if (scheme.scheme_type === 'tiered_discount') {
+      if (!isSchemeConditionMet(scheme, schemeItems, subtotal)) {
+        toast({
+          title: "Can't apply yet",
+          description: `${scheme.name}'s condition isn't met by your current order.`,
+          variant: "destructive",
+        });
+        return;
+      }
+      onApplyScheme(scheme);
+      return;
+    }
+
     // Find the product for this scheme
     let targetProduct: Product | undefined;
     let minQuantity = 1;
@@ -324,7 +409,17 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
       // Add or update product with minimum quantity
       onApplyScheme(scheme, targetProduct, minQuantity);
     } else {
-      // Generic scheme (all products)
+      // Generic scheme (category, bundle, or multi-product) — there's no
+      // single product to add/bump here to make an ineligible scheme
+      // qualify, so actually check the condition before applying.
+      if (schemeHasConditions(scheme) && !isSchemeConditionMet(scheme, schemeItems, subtotal)) {
+        toast({
+          title: "Can't apply yet",
+          description: `${scheme.name}'s condition isn't met by your current order.`,
+          variant: "destructive",
+        });
+        return;
+      }
       onApplyScheme(scheme);
     }
   };
@@ -340,12 +435,29 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
 
   const SchemeCard = ({ scheme, showInAllTab = false }: { scheme: ProductScheme; showInAllTab?: boolean }) => {
     const isApplied = appliedSchemeIds.includes(scheme.id);
+    const productLabel = getSchemeProductLabel(scheme, products);
     const isOrderWide = isOrderWideScheme(scheme);
     const productInCart = isProductInCart(scheme);
     const hasConditions = schemeHasConditions(scheme);
     const conditionMet = schemeItems.length > 0 && isSchemeConditionMet(scheme, schemeItems, subtotal);
     const isPurePercentage = scheme.scheme_type === 'percentage_discount' && !hasConditions;
     const isManualPerUnit = scheme.scheme_type === 'manual_per_unit_discount';
+    const isFreeProductChoicePool = scheme.scheme_type === 'buy_x_get_y_free' && scheme.free_product_selection_mode === 'user_choice';
+    const isTieredDiscount = scheme.scheme_type === 'tiered_discount';
+    // Which tier the cart's current quantity actually falls into right now, if
+    // any — used to show the applicable rate instead of just the top tier's.
+    const tierRelevantItems = isTieredDiscount
+      ? scheme.product_id
+        ? schemeItems.filter(item => item.product_id === scheme.product_id || item.id === scheme.product_id)
+        : scheme.target_product_ids && scheme.target_product_ids.length > 0
+          ? schemeItems.filter(item => scheme.target_product_ids!.includes(item.product_id || item.id))
+          : scheme.category_id
+            ? schemeItems.filter(item => item.category_id === scheme.category_id)
+            : schemeItems
+      : [];
+    const matchedTier = isTieredDiscount
+      ? tierRelevantItems.map(item => getApplicableTier(scheme, item.quantity)).find(Boolean)
+      : undefined;
     const manualSel = manualSelections[scheme.id];
     const manualValueType: 'amount' | 'percentage' =
       (scheme.discount_value_type as 'amount' | 'percentage') === 'percentage' ? 'percentage' : 'amount';
@@ -365,18 +477,26 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
               <h3 className="font-semibold text-sm truncate">{scheme.name}</h3>
               {/* Product-specific label */}
               <div className="flex items-center gap-1 mt-1">
-                {isOrderWide ? (
+                {scheme.category_id ? (
+                  <Badge
+                    variant={productInCart ? "default" : "outline"}
+                    className={`text-[9px] px-1.5 py-0 flex items-center gap-0.5 ${!productInCart ? 'text-muted-foreground' : ''}`}
+                  >
+                    <Tag className="w-2.5 h-2.5" />
+                    {scheme.category_name || 'Category'}
+                  </Badge>
+                ) : isOrderWide ? (
                   <Badge variant="secondary" className="text-[9px] px-1.5 py-0 flex items-center gap-0.5">
                     <Globe className="w-2.5 h-2.5" />
                     All Products
                   </Badge>
                 ) : (
-                  <Badge 
-                    variant={productInCart ? "default" : "outline"} 
+                  <Badge
+                    variant={productInCart ? "default" : "outline"}
                     className={`text-[9px] px-1.5 py-0 flex items-center gap-0.5 ${!productInCart ? 'text-muted-foreground' : ''}`}
                   >
                     <Target className="w-2.5 h-2.5" />
-                    {scheme.product_name}
+                    {productLabel}
                   </Badge>
                 )}
               </div>
@@ -409,8 +529,8 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
                       )}
                       <div className="space-y-2 text-xs">
                         <div className="flex justify-between">
-                          <span className="text-muted-foreground">Target Product:</span>
-                          <span className="font-medium">{scheme.product_name || 'All Products'}</span>
+                          <span className="text-muted-foreground">{scheme.category_id ? 'Category:' : 'Target Product:'}</span>
+                          <span className="font-medium">{productLabel}</span>
                         </div>
                         {scheme.scheme_type === 'buy_x_get_y_free' && (
                           <>
@@ -422,7 +542,11 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
                             </div>
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">Free Product:</span>
-                              <span className="font-medium">{scheme.free_product_name || 'Same product'}</span>
+                              <span className="font-medium">
+                                {scheme.free_product_selection_mode === 'user_choice'
+                                  ? (manualSel?.chosenFreeProductName || `Choose 1 of ${(scheme.free_target_product_ids?.length || 0) + (scheme.free_target_other_product_ids?.length || 0)}`)
+                                  : ((scheme.free_product_source === 'other' ? scheme.other_free_product_name : scheme.free_product_name) || 'Same product')}
+                              </span>
                             </div>
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">Free Quantity:</span>
@@ -469,7 +593,9 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
               <span className="font-medium text-primary">
                 {isManualPerUnit
                   ? `Up to ${manualValueType === 'percentage' ? `${scheme.max_discount_per_unit}%` : `₹${scheme.max_discount_per_unit}`} / ${manualUnit} (manual)`
-                  : getBenefitText(scheme)}
+                  : isTieredDiscount && matchedTier
+                    ? `${matchedTier.discount_percentage}% off`
+                    : getBenefitText(scheme)}
               </span>
             </div>
             {isManualPerUnit && isApplied && manualSel && (
@@ -507,6 +633,16 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
                     Edit
                   </Button>
                 )}
+                {isFreeProductChoicePool && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 text-[10px] px-2"
+                    onClick={() => setFreeProductPickerScheme(scheme)}
+                  >
+                    Change
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -539,6 +675,15 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
                   {!schemePolicies?.allowSchemeStacking ? 'Stacking off' : 'Max offers reached'}
                 </Badge>
               )
+            ) : (!scheme.product_id || isTieredDiscount) && hasConditions && !conditionMet ? (
+              // Category/bundle/multi-product schemes have no single product to
+              // add or bump here to make an ineligible scheme qualify; Tiered
+              // Discount has no single "meets condition" quantity to bump to
+              // across its discontinuous ranges either — matches the same
+              // guards in handleApply.
+              <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                Condition not met
+              </Badge>
             ) : canApplyScheme(scheme) ? (
               <Button
                 size="sm"
@@ -663,6 +808,7 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
           quantity: r.quantity,
           rate: r.variant?.price ?? r.product!.rate,
           unit: r.product!.unit,
+          gstPercent: Number((r.variant as any)?.gst_percentage ?? (r.product as any)?.gst_percentage) || 0,
         }))}
       initialSelection={pickerScheme ? manualSelections[pickerScheme.id] : undefined}
       onConfirm={(selection) => {
@@ -674,6 +820,26 @@ export const OrderEntrySchemesModal: React.FC<OrderEntrySchemesModalProps> = ({
         toast({
           title: 'Offer Applied',
           description: `${pickerScheme.name} applied to ${selection.itemIds?.length || 1} product${(selection.itemIds?.length || 1) > 1 ? 's' : ''}`,
+        });
+      }}
+    />
+
+    <FreeProductChoiceDialog
+      isOpen={!!freeProductPickerScheme}
+      onClose={() => setFreeProductPickerScheme(null)}
+      scheme={freeProductPickerScheme}
+      products={products}
+      otherFreeProducts={otherFreeProducts}
+      initialSelection={freeProductPickerScheme ? manualSelections[freeProductPickerScheme.id] : undefined}
+      onConfirm={(selection) => {
+        if (!freeProductPickerScheme) return;
+        onSetManualSelection?.(freeProductPickerScheme.id, selection);
+        if (!appliedSchemeIds.includes(freeProductPickerScheme.id)) {
+          onApplyScheme(freeProductPickerScheme);
+        }
+        toast({
+          title: 'Offer Applied',
+          description: `${freeProductPickerScheme.name}: ${selection.chosenFreeProductName} added free`,
         });
       }}
     />

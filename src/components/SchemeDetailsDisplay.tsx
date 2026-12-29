@@ -1,12 +1,14 @@
 import React from 'react';
 import { Badge } from '@/components/ui/badge';
-import { Percent, DollarSign, Gift, Package, Users, Clock, Star, Tag, Calendar, CheckCircle } from 'lucide-react';
+import { Percent, DollarSign, Gift, Package, Users, Clock, Star, Tag, Calendar, CheckCircle, ArrowRight } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 interface SchemeDetailsDisplayProps {
   scheme: any;
 }
 
-export const SchemeDetailsDisplay = ({ scheme }: SchemeDetailsDisplayProps) => {
+export const SchemeDetailsDisplay = ({ scheme, compact = false }:
+  SchemeDetailsDisplayProps & { compact?: boolean }) => {
   
   const getSchemeTypeIcon = (type: string) => {
     switch (type) {
@@ -59,7 +61,9 @@ export const SchemeDetailsDisplay = ({ scheme }: SchemeDetailsDisplayProps) => {
       case 'percentage_discount':
       case 'flat_discount':
         const condUnit = formatUnit(scheme.condition_unit);
-        return `Min quantity: ${scheme.condition_quantity}${condUnit ? ` ${condUnit}` : ''}`;
+        if (!scheme.condition_quantity) return scheme.min_order_value ? `Minimum order value: ${scheme.min_order_value}` : 'No minimum quantity';
+        const operator = scheme.quantity_condition_type === 'eq' ? 'Exactly' : ['lte', 'max'].includes(scheme.quantity_condition_type) ? 'At most' : 'At least';
+        return `${operator} ${scheme.condition_quantity}${condUnit ? ` ${condUnit}` : ''}`;
       
       case 'buy_x_get_y_free':
         const buyUnit = formatUnit(scheme.buy_quantity_unit);
@@ -100,10 +104,17 @@ export const SchemeDetailsDisplay = ({ scheme }: SchemeDetailsDisplayProps) => {
       case 'flat_discount':
         return `₹${scheme.discount_amount} off`;
       
-      case 'buy_x_get_y_free':
+      case 'buy_x_get_y_free': {
         const freeUnit = formatUnit(scheme.free_quantity_unit);
-        const freeProductName = scheme.free_product?.name || scheme.free_product_name || 'item(s)';
+        if (scheme.free_product_selection_mode === 'user_choice') {
+          const poolSize = (scheme.free_target_product_ids?.length || 0) + (scheme.free_target_other_product_ids?.length || 0);
+          return `Get ${scheme.free_quantity}${freeUnit ? ` ${freeUnit}` : ''} free — buyer chooses 1 of ${poolSize} option${poolSize === 1 ? '' : 's'}`;
+        }
+        const freeProductName = scheme.free_product_source === 'other'
+          ? (scheme.other_free_product?.name || 'item(s)')
+            : (scheme.free_product?.name || scheme.free_product_name || 'item(s)');
         return `Get ${scheme.free_quantity}${freeUnit ? ` ${freeUnit}` : ''} ${freeProductName} free`;
+      }
       
       case 'bundle_combo':
         if (scheme.bundle_discount_percentage > 0) {
@@ -136,23 +147,40 @@ export const SchemeDetailsDisplay = ({ scheme }: SchemeDetailsDisplayProps) => {
   };
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2">
-        {getSchemeTypeIcon(scheme.scheme_type)}
-        <Badge 
-          variant={isActive() ? 'default' : 'secondary'}
-          className="capitalize"
-        >
-          {getSchemeTypeLabel(scheme.scheme_type)}
-        </Badge>
-        {isActive() && (
-          <Badge variant="outline" className="text-green-600 border-green-600">
-            <CheckCircle size={10} className="mr-1" />
-            Active
+    <div className={compact ? 'min-w-0' : 'space-y-2'}>
+      {/* The type and the Active chip are columns of their own in a table, so
+          in compact form this row would print both a second time. */}
+      {!compact && (
+        <div className="flex items-center gap-2">
+          {getSchemeTypeIcon(scheme.scheme_type)}
+          <Badge
+            variant={isActive() ? 'default' : 'secondary'}
+            className="capitalize"
+          >
+            {getSchemeTypeLabel(scheme.scheme_type)}
           </Badge>
-        )}
-      </div>
+          {isActive() && (
+            <Badge variant="outline" className="text-green-600 border-green-600">
+              <CheckCircle size={10} className="mr-1" />
+              Active
+            </Badge>
+          )}
+        </div>
+      )}
 
+      {/* One line for a table row: condition, an arrow, benefit. The dates
+          and the type badge are already columns of their own there, so
+          repeating them cost three lines of row height each. */}
+      {compact ? (
+        <span className="flex items-center gap-1.5 text-sm min-w-0"
+          title={`${getConditionText()} → ${getBenefitText()}`}>
+          <span className="text-muted-foreground truncate">{getConditionText()}</span>
+          <ArrowRight size={12} className="shrink-0 text-muted-foreground/60" />
+          <span className="text-emerald-600 dark:text-emerald-400 font-medium truncate">
+            {getBenefitText()}
+          </span>
+        </span>
+      ) : (
       <div className="text-sm space-y-1">
         <div className="flex items-center gap-1 text-muted-foreground">
           <span className="font-medium">Condition:</span>
@@ -191,6 +219,7 @@ export const SchemeDetailsDisplay = ({ scheme }: SchemeDetailsDisplayProps) => {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

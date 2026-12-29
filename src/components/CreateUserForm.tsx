@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -65,7 +66,7 @@ const CreateUserForm = () => {
   useEffect(() => {
     const fetchData = async () => {
       const [managersRes, profilesRes] = await Promise.all([
-        supabase.from('profiles').select('id, username, full_name').order('full_name'),
+        supabase.from('profiles').select('id, username, full_name').match(ACTIVE_PROFILE).order('full_name'),
         supabase.from('security_profiles').select('id, name').order('name')
       ]);
 

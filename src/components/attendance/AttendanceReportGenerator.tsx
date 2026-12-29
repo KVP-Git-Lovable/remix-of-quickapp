@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { supabase } from '@/integrations/supabase/client';
+import { filterActiveProfileRows } from '@/lib/activeUserFilter';
 import { toast } from 'sonner';
 import { CalendarIcon, Download, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { format, subDays } from 'date-fns';
@@ -84,8 +85,9 @@ const AttendanceReportGenerator = () => {
       // Admin sees everyone
       const { data, error } = await supabase.rpc('get_limited_profiles_for_admin');
       if (!error && data) {
+        const activeData = await filterActiveProfileRows(data as Array<{ id: string; full_name: string }>);
         setEmployees(
-          (data as Array<{ id: string; full_name: string }>)
+          activeData
             .filter((p) => p.full_name)
             .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''))
         );

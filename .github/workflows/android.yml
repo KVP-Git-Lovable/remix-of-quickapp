@@ -1,0 +1,138 @@
+# The ANDROID app in an emulator: it is built from android/, installed in an
+# emulator on the runner, and driven through its web view by the tests in
+# e2e-android/. See docs/QA_PIPELINE.md, "Android".
+#
+# The app is a shell that loads the published web app. For the tests the
+# runner's own copy is prepared (scripts/qa/android-test-config.mjs) to load
+# the browser-test build from the runner instead, with Firebase reporting off;
+# the repository's files are not changed. The emulator reaches the runner's
+# test server and local Supabase through "adb reverse". Nothing reaches the
+# live backend, and nothing is signed or published.
+#
+# Slow (about half an hour): every night, by hand, and on pushes to a qa/
+# branch that touch the Android app or these tests.
+name: Android
+
+on:
+  workflow_dispatch:
+  # Part of the nightly run (nightly.yml).
+  workflow_call:
+  push:
+    branches: ["qa/**"]
+    paths:
+      - "android/**"
+      - "e2e-android/**"
+      - "capacitor.config.ts"
+      - "scripts/qa/android-test-config.mjs"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24"
+  TZ: UTC
+
+jobs:
+  emulator:
+    name: Android - build and emulator tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+        run: npm ci --legacy-peer-deps
+
+      - name: Install the PostgreSQL client
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-18
+
+      # The same throwaway local backend and test build as the browser tests.
+      - name: Start the local backend
+        env:
+          PG_BIN: /usr/lib/postgresql/18/bin
+        run: npm run e2e:start
+
+      - name: Build the app for the tests
+        run: npm run e2e:build
+
+      # This runner's copy only: load the test build, report nothing to Firebase.
+      - name: Prepare the Android project for the tests
+        run: |
+          node scripts/qa/android-test-config.mjs
+          npx --no-install cap sync android
+
+      - name: Build the debug app
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      # Hardware acceleration for the emulator on GitHub's Linux runners.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          # Plain Android without Google's services: nothing of the app's
+          # Firebase parts runs.
+          target: default
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb reverse tcp:8090 tcp:8090
+            adb reverse tcp:54321 tcp:54321
+            npx --no-install playwright test --config e2e-android/playwright.config.ts || (mkdir -p test-results; adb logcat -d -t 600 > test-results/android-logcat.txt; exit 1)
+
+      # The result of every test, on the run's page.
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: node scripts/qa/e2e-summary.mjs test-results/android-results.json "Android tests" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-report
+          path: |
+            playwright-report-android/
+            test-results/
+          retention-days: 14
+
+      - name: Stop the local backend
+        if: ${{ always() }}
+        run: npm run e2e:stop

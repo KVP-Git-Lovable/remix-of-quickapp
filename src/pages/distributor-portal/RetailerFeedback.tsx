@@ -163,7 +163,7 @@ const RetailerFeedback = () => {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="dms-page-header flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold">Retailer Feedback</h1>
           <p className="text-sm text-muted-foreground">{feedbacks.length} records</p>

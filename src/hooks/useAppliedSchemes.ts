@@ -51,6 +51,16 @@ export function useAppliedSchemes(visitId: string, retailerId: string) {
     }
   }, [storageKey, manualKey]);
 
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      const detail = (event as CustomEvent<{ key: string; ids: string[] }>).detail;
+      if (detail?.key !== storageKey) return;
+      setAppliedSchemeIds(prev => prev.join(",") === detail.ids.join(",") ? prev : detail.ids);
+    };
+    window.addEventListener("applied-schemes-updated", refresh);
+    return () => window.removeEventListener("applied-schemes-updated", refresh);
+  }, [storageKey]);
+
   // Persist to localStorage whenever appliedSchemeIds changes
   useEffect(() => {
     // Skip first save after sync to prevent overwriting
@@ -65,6 +75,7 @@ export function useAppliedSchemes(visitId: string, retailerId: string) {
       } else {
         localStorage.removeItem(storageKey);
       }
+      window.dispatchEvent(new CustomEvent("applied-schemes-updated", { detail: { key: storageKey, ids: appliedSchemeIds } }));
     } catch (error) {
       console.error('[useAppliedSchemes] Error saving to localStorage:', error);
     }
@@ -169,6 +180,11 @@ export function useAppliedSchemes(visitId: string, retailerId: string) {
     console.log('[useAppliedSchemes] Set only scheme:', schemeId);
   }, []);
 
+  const replaceSchemes = useCallback((ids: string[]) => {
+    const unique = [...new Set(ids)];
+    setAppliedSchemeIds(previous => previous.join(",") === unique.join(",") ? previous : unique);
+  }, []);
+
   /**
    * Save the manual per-unit selection for a scheme. Pass null to clear.
    */
@@ -192,6 +208,7 @@ export function useAppliedSchemes(visitId: string, retailerId: string) {
     clearSchemes,
     isSchemeApplied,
     setOnlyScheme,
+    replaceSchemes,
     setManualSelection,
   };
 }

@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import LineItemUomSelect from '@/components/uom/LineItemUomSelect';
+import {
+  prefetchAllProductUnits,
+  getCachedProductUnits,
+  type ProductUnit,
+} from '@/lib/uomEngine';
+import { resolveEntryUnit, firstUnresolvable } from '@/lib/entryUnits';
+import { applyInventoryMovement, resolveStockLocation } from '@/lib/inventoryMovement';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -169,6 +177,25 @@ const RetailerReturns = () => {
     }
   };
 
+  const [entryUnit, setEntryUnit] = useState('');
+  const [productUnits, setProductUnits] = useState<Record<string, ProductUnit[]>>({});
+
+  useEffect(() => {
+    if (products.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      await prefetchAllProductUnits();
+      if (cancelled) return;
+      const map: Record<string, ProductUnit[]> = {};
+      for (const pr of products) {
+        const units = getCachedProductUnits(pr.id);
+        if (units && units.length > 0) map[pr.id] = units;
+      }
+      setProductUnits(map);
+    })();
+    return () => { cancelled = true; };
+  }, [products]);
+
   const handleAddItem = () => {
     if (!currentItem.product_id || currentItem.quantity! <= 0) {
       toast.error('Please select a product and quantity');
@@ -176,11 +203,27 @@ const RetailerReturns = () => {
     }
 
     const product = products.find(p => p.id === currentItem.product_id);
+
+    // Checked as the line is added, so a return cannot be built out of
+    // quantities that will not convert into what the books hold.
+    const resolved = resolveEntryUnit(
+      {
+        product_id: currentItem.product_id!,
+        product_name: product?.name || currentItem.product_name || 'This product',
+        entryUnit: entryUnit || currentItem.unit || product?.unit || '',
+      },
+      productUnits,
+    );
+    if (!resolved.ok) {
+      toast.error(resolved.message, { duration: 10000 });
+      return;
+    }
+
     const item: ReturnItem = {
       product_id: currentItem.product_id!,
       product_name: product?.name || currentItem.product_name || '',
       quantity: currentItem.quantity || 1,
-      unit: currentItem.unit || product?.unit || 'pcs',
+      unit: entryUnit || currentItem.unit || product?.unit || '',
       unit_price: currentItem.unit_price || 0,
       total: (currentItem.quantity || 1) * (currentItem.unit_price || 0),
       reason: currentItem.reason || 'damaged',
@@ -264,26 +307,14 @@ const RetailerReturns = () => {
         .from('distributor_return_items')
         .insert(itemsToInsert);
 
-      // Log transaction
-      for (const item of newReturn.items) {
-        await supabase
-          .from('distributor_inventory_transactions')
-          .insert({
-            distributor_id: distributorId,
-            product_id: item.product_id,
-            variant_id: item.variant_id || null,
-            transaction_type: 'return_from_retailer',
-            quantity: item.quantity, // Positive for returns coming in
-            reference_type: 'retailer_return',
-            reference_id: returnData.id,
-            reference_number: returnData.return_number,
-            batch_number: item.batch_number || null,
-            unit: item.unit,
-            unit_cost: item.unit_price,
-            notes: `Return from ${retailer?.name || 'retailer'}: ${item.reason}`,
-            created_by: (await supabase.auth.getUser()).data.user?.id,
-          });
-      }
+      // No stock movement is recorded here. Creating a return only records the
+      // claim; the goods do not join the books until someone verifies it in
+      // handleVerifyReturn, which is where the ledger entry is written.
+      //
+      // This used to post a 'return_from_retailer' row at creation, naming a
+      // `quantity` column the ledger does not have — so it was refused and,
+      // being unchecked, silently dropped. Had it worked it would have been
+      // worse: a movement on the books for stock nobody had accepted yet.
 
       toast.success(`Return ${returnData.return_number} created`);
       setShowCreateDialog(false);
@@ -310,50 +341,75 @@ const RetailerReturns = () => {
 
       if (addToStock && items) {
         // Add good condition items back to inventory
+        // Checked before the first write: the loop below puts stock back one
+        // product at a time, so refusing partway would credit some lines and
+        // not others against a return that says all of them were accepted.
+        const blocked = firstUnresolvable(
+          items
+            .filter(i => i.condition === 'good')
+            .map(i => ({
+              product_id: i.product_id,
+              product_name: i.product_name,
+              entryUnit: i.unit,
+            })),
+          productUnits,
+        );
+        if (blocked) {
+          toast.error(`${blocked.message} No stock was put back.`, { duration: 10000 });
+          return;
+        }
+
         for (const item of items) {
           if (item.condition === 'good') {
-            // Check existing inventory
-            const { data: existingInv } = await supabase
-              .from('distributor_inventory')
-              .select('*')
-              .eq('distributor_id', distributorId)
-              .eq('product_id', item.product_id)
-              .maybeSingle();
+            const resolvedLine = resolveEntryUnit(
+              { product_id: item.product_id, product_name: item.product_name, entryUnit: item.unit },
+              productUnits,
+            );
+            if (!resolvedLine.ok) throw new Error(resolvedLine.message);
+            const baseQty = item.quantity * resolvedLine.factor;
+            // Which warehouse this applies to. Refuses rather than guesses
+            // when the product sits in more than one.
+            const location = await resolveStockLocation(
+              distributorId!,
+              item.product_id,
+              item.product_name,
+            );
+            if (!location.ok) throw new Error(location.message);
 
-            if (existingInv) {
-              await supabase
-                .from('distributor_inventory')
-                .update({
-                  quantity: existingInv.quantity + item.quantity,
-                  available_quantity: (existingInv.available_quantity || 0) + item.quantity,
-                  total_value: (existingInv.quantity + item.quantity) * (existingInv.unit_cost || 0),
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('id', existingInv.id);
-            } else {
-              await supabase
-                .from('distributor_inventory')
-                .insert({
-                  distributor_id: distributorId,
-                  product_id: item.product_id,
-                  product_name: item.product_name,
-                  quantity: item.quantity,
-                  available_quantity: item.quantity,
-                  reserved_quantity: 0,
-                  reorder_level: 10,
-                  max_stock_level: 1000,
-                  unit: item.unit,
-                  unit_cost: item.unit_price,
-                  total_value: item.quantity * item.unit_price,
-                  batch_number: item.batch_number,
-                });
+            // Stock coming back from a retailer joins the books, so the
+            // movement is RETURN_IN. The function handles both cases the two
+            // branches here used to: it tops up an existing row, or creates one
+            // when the product was not stocked.
+            const moved = await applyInventoryMovement({
+              distributorId: distributorId!,
+              productId: item.product_id,
+              movement: 'RETURN_IN',
+              baseQuantity: baseQty,
+              unit: resolvedLine.baseUnit,
+              notes: `Return from ${selectedReturn?.retailer_name || 'retailer'}: ${item.reason}`,
+              createdBy: (await supabase.auth.getUser()).data.user?.id ?? null,
+              warehouseId: location.warehouseId,
+              referenceType: 'retailer_return',
+              referenceId: selectedReturn?.id ?? null,
+              referenceNumber: selectedReturn?.return_number ?? null,
+              // One key per return line. Verifying the same return twice, or
+              // resuming after a failure partway down the list, replays the
+              // lines that already landed without crediting their stock again.
+              idempotencyKey: item.id ? `retailer_return:${item.id}` : null,
+            });
+
+            if (!moved.ok) {
+              throw new Error(`${item.product_name}: ${moved.message}`);
             }
 
-            // Mark item as added to stock
-            await supabase
+            // Only once the stock has actually moved. This used to run whether
+            // the write landed or not, which is how lines were marked as added
+            // to stock that never were.
+            const { error: markError } = await supabase
               .from('distributor_return_items')
               .update({ added_to_stock: true })
               .eq('id', item.id);
+            if (markError) throw markError;
           }
         }
       }
@@ -407,16 +463,16 @@ const RetailerReturns = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
+    <div>
       <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 py-3">
+        <div className="dms-page-header w-full px-4 py-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/dashboard')}>
@@ -438,7 +494,7 @@ const RetailerReturns = () => {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+      <main className="w-full px-4 py-6 space-y-6">
         {/* Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <Card>
@@ -621,12 +677,28 @@ const RetailerReturns = () => {
                     </SelectContent>
                   </Select>
                 </div>
-                <Input
-                  type="number"
-                  placeholder="Qty"
-                  value={currentItem.quantity || ''}
-                  onChange={(e) => setCurrentItem(prev => ({ ...prev, quantity: parseInt(e.target.value) || 0 }))}
-                />
+                <div className="flex items-start gap-2">
+                  <Input
+                    type="number"
+                    placeholder="Qty"
+                    value={currentItem.quantity || ''}
+                    onChange={(e) => setCurrentItem(prev => ({ ...prev, quantity: parseInt(e.target.value) || 0 }))}
+                    className="flex-1"
+                  />
+                  {currentItem.product_id && (
+                    <div className="w-[120px] shrink-0">
+                      <LineItemUomSelect
+                        productId={currentItem.product_id}
+                        value={entryUnit}
+                        context="packing"
+                        hideWhenSingle={false}
+                        hideHelperLine
+                        className="h-10 w-full text-xs"
+                        onChange={(sel) => setEntryUnit(sel.uomCode)}
+                      />
+                    </div>
+                  )}
+                </div>
                 <Input
                   type="number"
                   placeholder="Price"

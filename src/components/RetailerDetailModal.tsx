@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,11 +16,17 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "@/hooks/use-toast";
 import { 
-  Phone, MapPin, Edit2, ExternalLink, TrendingUp, Trash2, ShoppingCart, 
+  Phone, MapPin, Edit2, ExternalLink, TrendingUp, Ban, ShoppingCart, 
   Check, ChevronsUpDown, FileText, Download, Send, Loader2, ChevronLeft, 
-  ChevronRight, Calendar, BarChart3, User, Building, Gift, Target, CreditCard
+  ChevronRight, Calendar, BarChart3, User, Building, Gift, Target, CreditCard,
+  Wallet, Receipt
 } from "lucide-react";
+import { PaymentLedgerTab } from "@/components/retailer/PaymentLedgerTab";
+import { InvoicesTab } from "@/components/retailer/InvoicesTab";
 import { cn } from "@/lib/utils";
+import { OptionPicker } from "@/components/retailer/OptionPicker";
+import { useRetailerFormConfig } from "@/hooks/useRetailerFormConfig";
+import { CONFIGURABLE_FIELDS, missingRequired } from "@/lib/retailerFormConfig";
 import { useNavigate } from "react-router-dom";
 import { fetchAndGenerateInvoice } from "@/utils/invoiceGenerator";
 
@@ -32,6 +39,8 @@ import { TargetVsActualCard } from "./performance/TargetVsActualCard";
 import { CreditScoreDisplay } from "./CreditScoreDisplay";
 import { CreditHistorySection } from "./CreditHistorySection";
 import { RetailerCustomerPortalSection } from "./retailer/RetailerCustomerPortalSection";
+import { RetailerCurrencyField } from "./retailer/RetailerCurrencyField";
+import { useRetailerCurrencyConfig } from "@/hooks/useRetailerCurrency";
 
 
 interface RetailerInvoice {
@@ -78,6 +87,7 @@ interface Retailer {
   potential?: string | null;
   competitors?: string[] | null;
   gst_number?: string | null;
+  currency?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   photo_url?: string | null;
@@ -97,7 +107,16 @@ interface Retailer {
   total_order_value_fy?: number | null;
 }
 
-const contactTitles = ["Shop owner", "Support staff", "Family member", "Others"];
+
+/** A saved shop in the shape the mandatory-field check reads. */
+const formValues = (r: any) => ({
+  phone: r.phone, latitude: r.latitude, longitude: r.longitude, retailType: r.retail_type,
+  category: r.category, contactName: r.contact_name, contactTitle: r.contact_title,
+  gstNumber: r.gst_number, photo_url: r.photo_url, state: r.state, territory: r.territory_id,
+  parentType: r.parent_type,
+});
+// Pincode, city and country are not edited on this screen.
+const FIELDS_ON_FORM = CONFIGURABLE_FIELDS.map((f) => f.key).filter((k) => !['pincode', 'city', 'country'].includes(k));
 
 interface RetailerDetailModalProps {
   isOpen: boolean;
@@ -138,10 +157,13 @@ const getDateRange = (filter: DateFilter): { start: Date; end: Date } => {
 };
 
 export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, startInEditMode = false }: RetailerDetailModalProps) => {
+  const { format: fmtMoney, displayCurrency } = useCurrency();
   const { user } = useAuth();
   const navigate = useNavigate();
   const [formData, setFormData] = useState<Retailer | null>(null);
   const [isEditing, setIsEditing] = useState(startInEditMode);
+  const { config: formConfig } = useRetailerFormConfig();
+  const { data: currencyConfig } = useRetailerCurrencyConfig();
   const [loading, setLoading] = useState(false);
   const [beats, setBeats] = useState<{ beat_id: string; beat_name: string }[]>([]);
   const [territories, setTerritories] = useState<{ id: string; name: string; region: string }[]>([]);
@@ -219,6 +241,9 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
   const [showSelectedDayDetails, setShowSelectedDayDetails] = useState(false);
 
   // Format number for mobile display
+  const fmtCompactMoney = (num: number) =>
+    displayCurrency === 'INR' ? `₹${formatCompactNumber(num)}` : fmtMoney(num);
+
   const formatCompactNumber = (num: number) => {
     if (num >= 10000000) return `${(num / 10000000).toFixed(1)}Cr`;
     if (num >= 100000) return `${(num / 100000).toFixed(1)}L`;
@@ -639,6 +664,18 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
   const handleSave = async () => {
     if (!formData || !user) return;
 
+    /* Older shops were saved before these rules, so a box that was already
+       empty doesn't block an edit -- but a mandatory one can't be emptied. */
+    const opts = { shown: FIELDS_ON_FORM };
+    const before = missingRequired(formConfig, formValues(retailer || {}), opts);
+    const emptied = Object.entries(missingRequired(formConfig, formValues(formData), opts))
+      .filter(([field]) => !before[field])
+      .map(([, message]) => message);
+    if (emptied.length > 0) {
+      toast({ title: 'Missing Required Fields', description: emptied.join(' • '), variant: 'destructive' });
+      return;
+    }
+
     setLoading(true);
     try {
       const selectedBeat = beats.find(b => b.beat_id === formData.beat_id);
@@ -669,6 +706,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
           beat_id: formData.beat_id,
           beat_name: selectedBeat?.beat_name || formData.beat_id,
           territory_id: formData.territory_id || null,
+          ...(currencyConfig?.multiEnabled ? { currency: formData.currency ?? null } : {}),
           distributor_id: (formData as any).distributor_id ?? null,
           photo_url: (formData as any).photo_url ?? null,
           manual_credit_score: formData.manual_credit_score,
@@ -716,11 +754,11 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
 
     setLoading(true);
     try {
-      const { deactivateOrDeleteRetailer } = await import("@/utils/safeRetailerBeatDelete");
-      const res = await deactivateOrDeleteRetailer(formData.id, formData);
+      const { deactivateRetailer } = await import("@/utils/safeRetailerBeatDelete");
+      const res = await deactivateRetailer(formData.id);
 
       if (res.action === "failed") {
-        throw new Error(res.error || "Delete failed");
+        throw new Error(res.error || "Deactivate failed");
       }
 
       setShowDeleteConfirm(false);
@@ -728,7 +766,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
       onClose();
     } catch (error: any) {
       toast({
-        title: "Failed to delete",
+        title: "Failed to deactivate",
         description: error.message,
         variant: "destructive",
       });
@@ -812,49 +850,64 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="sm:max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
-        <DialogHeader className="pb-2">
+        <DialogHeader className="shrink-0 pb-2">
           <DialogTitle className="text-xl">Retailer Overview</DialogTitle>
         </DialogHeader>
         
         {/* Header Section - Name, Beat, Territory, Distributor */}
-        <div className="flex items-start gap-4 pb-3 border-b">
+        <div className="flex shrink-0 flex-wrap items-start gap-4 border-b pb-3">
           {formData.photo_url && (
             <div className="w-16 h-16 rounded-lg overflow-hidden border-2 border-border flex-shrink-0">
               <img src={formData.photo_url} alt={formData.name} className="w-full h-full object-cover" />
             </div>
           )}
           <div className="flex-1 min-w-0">
-            <h3 className="text-lg font-semibold truncate">{formData.name}</h3>
-            <div className="grid grid-cols-3 gap-2 mt-1.5 text-xs">
-              <div>
-                <span className="text-muted-foreground">Beat:</span>{' '}
-                <span className="font-medium">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="text-lg font-semibold truncate">{formData.name}</h3>
+              {currencyConfig?.multiEnabled && (
+                <Badge variant="outline" className="text-[10px] font-semibold shrink-0">
+                  {formData.currency || currencyConfig.baseCurrency}
+                </Badge>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-2 text-xs sm:grid-cols-3">
+              <div className="min-w-0">
+                <span className="block text-[11px] text-muted-foreground">Beat</span>
+                <span className="block font-medium truncate">
                   {ownership.beatName
                     || beats.find(b => b.beat_id === formData.beat_id)?.beat_name
                     || 'Unassigned'}
                 </span>
               </div>
-              <div>
-                <span className="text-muted-foreground">Territory:</span>{' '}
-                <span className="font-medium">
+              <div className="min-w-0">
+                <span className="block text-[11px] text-muted-foreground">Territory</span>
+                <span className="block font-medium truncate">
                   {territories.find(t => t.id === formData.territory_id)?.name || 'Not assigned'}
                 </span>
               </div>
-              <div>
-                <span className="text-muted-foreground">Distributor:</span>{' '}
-                <span className="font-medium">{associatedDistributor || formData.parent_name || 'Not mapped'}</span>
+              <div className="min-w-0">
+                <span className="block text-[11px] text-muted-foreground">Distributor</span>
+                <span className="block font-medium truncate">
+                  {associatedDistributor || formData.parent_name || 'Not mapped'}
+                </span>
               </div>
-              <div>
-                <span className="text-muted-foreground">Created by:</span>{' '}
-                <span className="font-medium">{ownership.createdByName || '—'}</span>
+              <div className="min-w-0">
+                <span className="block text-[11px] text-muted-foreground">Created by</span>
+                <span className="block font-medium truncate">
+                  {ownership.createdByName || '—'}
+                </span>
               </div>
-              <div>
-                <span className="text-muted-foreground">Owner:</span>{' '}
-                <span className="font-medium">{ownership.ownerName || '—'}</span>
+              <div className="min-w-0">
+                <span className="block text-[11px] text-muted-foreground">Owner</span>
+                <span className="block font-medium truncate">
+                  {ownership.ownerName || '—'}
+                </span>
               </div>
-              <div>
-                <span className="text-muted-foreground">Currently operated by:</span>{' '}
-                <span className="font-medium">{ownership.currentUserName || '—'}</span>
+              <div className="min-w-0">
+                <span className="block text-[11px] text-muted-foreground">Operated by</span>
+                <span className="block font-medium truncate">
+                  {ownership.currentUserName || '—'}
+                </span>
               </div>
             </div>
           </div>
@@ -876,7 +929,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                   <span className="hidden sm:inline">Phone Order</span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="bottom" className="max-w-xs">
+              <TooltipContent side="bottom" align="end" collisionPadding={12} className="max-w-xs">
                 <p className="text-sm">Click here to add phone order. After placing the order - this will be added to today's beat and add to your today's performance</p>
               </TooltipContent>
             </Tooltip>
@@ -885,43 +938,59 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
 
         {/* Tabs */}
         <Tabs defaultValue="details" className="flex-1 overflow-hidden flex flex-col">
-          <TabsList className="grid w-full grid-cols-6 h-9">
-            <TabsTrigger value="details" className="text-xs">
+          <TabsList className="flex h-auto shrink-0 w-full max-w-full justify-start gap-1 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:grid lg:h-9 lg:grid-cols-8 lg:gap-0 lg:overflow-visible">
+            <TabsTrigger value="details" className="shrink-0 text-xs">
               <User className="h-3 w-3 mr-1" /> Details
             </TabsTrigger>
-            <TabsTrigger value="highlight" className="text-xs">
+            <TabsTrigger value="payments" className="shrink-0 text-xs">
+              <Wallet className="h-3 w-3 mr-1" /> Payments
+            </TabsTrigger>
+            <TabsTrigger value="invoices" className="shrink-0 text-xs">
+              <Receipt className="h-3 w-3 mr-1" /> Invoices
+            </TabsTrigger>
+            <TabsTrigger value="highlight" className="shrink-0 text-xs">
               <TrendingUp className="h-3 w-3 mr-1" /> Highlight
             </TabsTrigger>
-            <TabsTrigger value="credit" className="text-xs">
+            <TabsTrigger value="credit" className="shrink-0 text-xs">
               <CreditCard className="h-3 w-3 mr-1" /> Credit
             </TabsTrigger>
-            <TabsTrigger value="calendar" className="text-xs">
+            <TabsTrigger value="calendar" className="shrink-0 text-xs">
               <Calendar className="h-3 w-3 mr-1" /> Calendar
             </TabsTrigger>
-            <TabsTrigger value="loyalty" className="text-xs">
+            <TabsTrigger value="loyalty" className="shrink-0 text-xs">
               <Gift className="h-3 w-3 mr-1" /> Loyalty
             </TabsTrigger>
-            <TabsTrigger value="charts" className="text-xs">
+            <TabsTrigger value="charts" className="shrink-0 text-xs">
               <BarChart3 className="h-3 w-3 mr-1" /> Charts
             </TabsTrigger>
           </TabsList>
 
           <div className="flex-1 overflow-y-auto mt-3">
+            {/* Payment Ledger Tab */}
+            <TabsContent value="payments" className="mt-0">
+              {retailer?.id && <PaymentLedgerTab retailerId={retailer.id} />}
+            </TabsContent>
+
+            {/* Invoices Tab */}
+            <TabsContent value="invoices" className="mt-0">
+              {retailer?.id && <InvoicesTab retailerId={retailer.id} />}
+            </TabsContent>
+
             {/* Highlight Tab */}
             <TabsContent value="highlight" className="mt-0 space-y-4">
               {/* Key Metrics - Mobile responsive with truncation */}
               <div className="grid grid-cols-2 gap-2 sm:gap-3">
                 <Card className="p-2 sm:p-3">
-                  <p className="text-base sm:text-xl font-bold text-primary truncate" title={`₹${totalLifetimeValue.toLocaleString()}`}>
-                    <span className="sm:hidden">₹{formatCompactNumber(totalLifetimeValue)}</span>
-                    <span className="hidden sm:inline">₹{totalLifetimeValue.toLocaleString()}</span>
+                  <p className="text-base sm:text-xl font-bold text-primary truncate" title={fmtMoney(totalLifetimeValue)}>
+                    <span className="sm:hidden">{fmtCompactMoney(totalLifetimeValue)}</span>
+                    <span className="hidden sm:inline">{fmtMoney(totalLifetimeValue)}</span>
                   </p>
                   <p className="text-[10px] sm:text-xs text-muted-foreground">Total Lifetime Value</p>
                 </Card>
                 <Card className="p-2 sm:p-3">
-                  <p className="text-base sm:text-xl font-bold truncate" title={`₹${avgMonthlyRevenue6M.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}>
-                    <span className="sm:hidden">₹{formatCompactNumber(avgMonthlyRevenue6M)}</span>
-                    <span className="hidden sm:inline">₹{avgMonthlyRevenue6M.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                  <p className="text-base sm:text-xl font-bold truncate" title={fmtMoney(avgMonthlyRevenue6M)}>
+                    <span className="sm:hidden">{fmtCompactMoney(avgMonthlyRevenue6M)}</span>
+                    <span className="hidden sm:inline">{fmtMoney(avgMonthlyRevenue6M)}</span>
                   </p>
                   <p className="text-[10px] sm:text-xs text-muted-foreground">Avg Monthly Revenue (6M)</p>
                 </Card>
@@ -937,9 +1006,9 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                 </Card>
                 <Card className="p-2 sm:p-3">
                   <p className="text-[10px] sm:text-xs text-muted-foreground mb-0.5 sm:mb-1">Last Order Value</p>
-                  <p className="text-sm sm:text-base font-semibold text-primary truncate" title={`₹${lastVisitOrderValue.toLocaleString()}`}>
-                    <span className="sm:hidden">₹{formatCompactNumber(lastVisitOrderValue)}</span>
-                    <span className="hidden sm:inline">₹{lastVisitOrderValue.toLocaleString()}</span>
+                  <p className="text-sm sm:text-base font-semibold text-primary truncate" title={fmtMoney(lastVisitOrderValue)}>
+                    <span className="sm:hidden">{fmtCompactMoney(lastVisitOrderValue)}</span>
+                    <span className="hidden sm:inline">{fmtMoney(lastVisitOrderValue)}</span>
                   </p>
                 </Card>
               </div>
@@ -948,9 +1017,9 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
               <div className="grid grid-cols-2 gap-2 sm:gap-3">
                 <Card className="p-2 sm:p-3">
                   <p className="text-[10px] sm:text-xs text-muted-foreground mb-0.5 sm:mb-1">Avg Order Value/Visit</p>
-                  <p className="text-sm sm:text-base font-semibold truncate" title={`₹${avgOrderValuePerVisit.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}>
-                    <span className="sm:hidden">₹{formatCompactNumber(avgOrderValuePerVisit)}</span>
-                    <span className="hidden sm:inline">₹{avgOrderValuePerVisit.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                  <p className="text-sm sm:text-base font-semibold truncate" title={fmtMoney(avgOrderValuePerVisit)}>
+                    <span className="sm:hidden">{fmtCompactMoney(avgOrderValuePerVisit)}</span>
+                    <span className="hidden sm:inline">{fmtMoney(avgOrderValuePerVisit)}</span>
                   </p>
                 </Card>
                 <Card className="p-2 sm:p-3">
@@ -1001,7 +1070,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                             <TableRow key={invoice.id}>
                               <TableCell className="text-xs py-1">{invoice.invoice_number}</TableCell>
                               <TableCell className="text-xs py-1">{format(new Date(invoice.created_at), 'dd/MM/yy')}</TableCell>
-                              <TableCell className="text-xs py-1">₹{(invoice.total_amount || 0).toLocaleString()}</TableCell>
+                              <TableCell className="text-xs py-1">{fmtMoney(invoice.total_amount || 0)}</TableCell>
                               <TableCell className="text-right py-1">
                                 <div className="flex items-center justify-end gap-0.5">
                                   <TooltipProvider>
@@ -1121,7 +1190,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                       {dayVisits.map((visit, i) => (
                         <div key={i} className={cn("mt-0.5 w-full text-[10px] px-1 rounded truncate", getVisitStatusColor(visit))}>
                           {visit.status === 'productive' ? 'P' : visit.status === 'unproductive' ? 'U' : visit.planned_date > todayStr ? 'Plan' : '-'}
-                          {ordersByVisit.get(visit.id) && <span> ₹{(ordersByVisit.get(visit.id)!.total / 1000).toFixed(1)}k</span>}
+                          {ordersByVisit.get(visit.id) && <span> {displayCurrency === 'INR' ? `₹${(ordersByVisit.get(visit.id)!.total / 1000).toFixed(1)}k` : fmtMoney(ordersByVisit.get(visit.id)!.total)}</span>}
                           {feedbacks.get(visit.id) && <span> ✓</span>}
                         </div>
                       ))}
@@ -1153,13 +1222,13 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                             </div>
                             {orderData && (
                               <>
-                                <p className="text-sm font-medium">Order Value: ₹{orderData.total.toLocaleString()}</p>
+                                <p className="text-sm font-medium">Order Value: {fmtMoney(orderData.total)}</p>
                                 <div className="text-xs space-y-1">
                                   <p className="font-medium text-muted-foreground">Products:</p>
                                   {orderData.items.map((item, i) => (
                                     <div key={i} className="flex justify-between">
                                       <span>{item.product_name} x{item.quantity}</span>
-                                      <span>₹{item.total_price.toLocaleString()}</span>
+                                      <span>{fmtMoney(item.total_price)}</span>
                                     </div>
                                   ))}
                                 </div>
@@ -1207,8 +1276,8 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                       <BarChart data={revenueByDateData}>
                         <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
                         <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-                        <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => `₹${(v/1000).toFixed(0)}k`} />
-                        <RechartsTooltip formatter={(value: number) => [`₹${value.toLocaleString()}`, 'Revenue']} />
+                        <YAxis tick={{ fontSize: 10 }} tickFormatter={(v) => displayCurrency === 'INR' ? `₹${(v/1000).toFixed(0)}k` : fmtMoney(v)} />
+                        <RechartsTooltip formatter={(value: number) => [fmtMoney(value), 'Revenue']} />
                         <Bar dataKey="amount" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
@@ -1227,9 +1296,9 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={revenueByProductData} layout="vertical">
                         <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                        <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={(v) => `₹${(v/1000).toFixed(0)}k`} />
+                        <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={(v) => displayCurrency === 'INR' ? `₹${(v/1000).toFixed(0)}k` : fmtMoney(v)} />
                         <YAxis type="category" dataKey="product" tick={{ fontSize: 9 }} width={80} />
-                        <RechartsTooltip formatter={(value: number) => [`₹${value.toLocaleString()}`, 'Revenue']} />
+                        <RechartsTooltip formatter={(value: number) => [fmtMoney(value), 'Revenue']} />
                         <Bar dataKey="amount" radius={[0, 4, 4, 0]}>
                           {revenueByProductData.map((_, index) => (
                             <Cell key={index} fill={chartColors[index % chartColors.length]} />
@@ -1266,7 +1335,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                       {isEditing ? (
                         <Input value={formData.phone || ''} onChange={(e) => setFormData({...formData, phone: e.target.value})} className="h-8 text-sm mt-1" />
                       ) : (
-                        <div className="flex items-center gap-2 mt-1">
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
                           {formData.phone ? (
                             <a href={`tel:${formData.phone}`} className="flex items-center gap-1 text-sm hover:text-primary">
                               <Phone size={12} className="text-primary" /> {formData.phone}
@@ -1303,16 +1372,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                     <div>
                       <Label className="text-xs text-muted-foreground">Title</Label>
                       {isEditing ? (
-                        <Select value={formData.contact_title || ''} onValueChange={(value) => setFormData({...formData, contact_title: value})}>
-                          <SelectTrigger className="h-8 text-sm mt-1">
-                            <SelectValue placeholder="Select title" />
-                          </SelectTrigger>
-                          <SelectContent className="bg-background border z-50">
-                            {contactTitles.map((title) => (
-                              <SelectItem key={title} value={title}>{title}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <OptionPicker value={formData.contact_title} options={formConfig.contactTitles} allowNone onChange={(v) => setFormData({...formData, contact_title: v || null})} placeholder="Select title" triggerClassName="h-8 text-sm mt-1" />
                       ) : (
                         <p className="text-sm">{formData.contact_title || '-'}</p>
                       )}
@@ -1337,6 +1397,14 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                       )}
                     </div>
                   </div>
+                  {isEditing ? (
+                    <RetailerCurrencyField
+                      className="space-y-1"
+                      value={(formData as any).currency ?? null}
+                      onChange={(v) => setFormData({ ...formData, currency: v } as any)}
+                      retailerId={formData.id}
+                    />
+                  ) : null}
                   <div>
                     <Label className="text-xs text-muted-foreground">Photo URL</Label>
                     {isEditing ? (
@@ -1508,22 +1576,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                   <div>
                     <Label className="text-xs text-muted-foreground">Outlet Type</Label>
                     {isEditing ? (
-                      <Select value={formData.retail_type || 'none'} onValueChange={(v) => setFormData({...formData, retail_type: v === 'none' ? null : v})}>
-                        <SelectTrigger className="h-8 text-sm mt-1"><SelectValue placeholder="Select type" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">None</SelectItem>
-                          <SelectItem value="Individual stall">Individual stall</SelectItem>
-                          <SelectItem value="Kirana store">Kirana store</SelectItem>
-                          <SelectItem value="Super market">Super market</SelectItem>
-                          <SelectItem value="Bakery">Bakery</SelectItem>
-                          <SelectItem value="Milk Parlour">Milk Parlour</SelectItem>
-                          <SelectItem value="Hotel">Hotel</SelectItem>
-                          <SelectItem value="Restaurants">Restaurants</SelectItem>
-                          <SelectItem value="Catering Services">Catering Services</SelectItem>
-                          <SelectItem value="Business Office">Business Office</SelectItem>
-                          <SelectItem value="Others">Others</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <OptionPicker value={formData.retail_type} options={formConfig.retailTypes} allowCustom={formConfig.allowCustomType} allowNone onChange={(v) => setFormData({...formData, retail_type: v || null})} placeholder="Select type" triggerClassName="h-8 text-sm mt-1" />
                     ) : (
                       <p className="text-sm">{formData.retail_type || '-'}</p>
                     )}
@@ -1531,15 +1584,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
                   <div>
                     <Label className="text-xs text-muted-foreground">Category</Label>
                     {isEditing ? (
-                      <Select value={formData.category || 'none'} onValueChange={(v) => setFormData({...formData, category: v === 'none' ? null : v})}>
-                        <SelectTrigger className="h-8 text-sm mt-1"><SelectValue placeholder="Select category" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">None</SelectItem>
-                          <SelectItem value="Category A">Category A</SelectItem>
-                          <SelectItem value="Category B">Category B</SelectItem>
-                          <SelectItem value="Category C">Category C</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <OptionPicker value={formData.category} options={formConfig.categories} allowNone onChange={(v) => setFormData({...formData, category: v || null})} placeholder="Select category" triggerClassName="h-8 text-sm mt-1" />
                     ) : (
                       <p className="text-sm">{formData.category || '-'}</p>
                     )}
@@ -1616,8 +1661,8 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
               <Button variant="outline" size="sm" onClick={() => setIsEditing(true)} disabled={loading}>
                 <Edit2 className="h-4 w-4 mr-1" /> Edit
               </Button>
-              <Button variant="destructive" size="sm" onClick={(e) => { e.stopPropagation(); handleDeleteClick(); }} disabled={loading}>
-                <Trash2 className="h-4 w-4 mr-1" /> Delete
+              <Button variant="outline" size="sm" className="border-destructive/50 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={(e) => { e.stopPropagation(); handleDeleteClick(); }} disabled={loading}>
+                <Ban className="h-4 w-4 mr-1" /> Deactivate
               </Button>
             </>
           ) : (
@@ -1636,7 +1681,7 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
       {/* Invoice Preview Dialog */}
       <Dialog open={!!viewingInvoice} onOpenChange={() => closeInvoicePreview()}>
         <DialogContent className="sm:max-w-3xl max-h-[90vh] flex flex-col">
-          <DialogHeader className="pb-2">
+          <DialogHeader className="shrink-0 pb-2">
             <DialogTitle className="flex items-center justify-between">
               <span>Invoice {viewingInvoice?.number}</span>
               <div className="flex items-center gap-2 mr-6">
@@ -1725,8 +1770,8 @@ export const RetailerDetailModal = ({ isOpen, onClose, retailer, onSuccess, star
         open={showDeleteConfirm}
         onOpenChange={setShowDeleteConfirm}
         onConfirm={handleDeleteConfirm}
-        title="Delete Retailer"
-        description={`Are you sure you want to delete "${formData?.name}"? This will move it to the recycle bin.`}
+        title="Deactivate retailer"
+        description={`Deactivate "${formData?.name}"? It stops showing in active retailer lists and beats. All orders, invoices and payment history are kept, and you can reactivate it later.`}
         isLoading={loading}
       />
     </Dialog>

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -181,7 +182,7 @@ export function InstagramSocialFeed() {
     
     const { data: allUsers } = await supabase
       .from("profiles")
-      .select("id, full_name, profile_picture_url")
+      .select("id, full_name, profile_picture_url").match(ACTIVE_PROFILE)
       .neq("id", user.id)
       .order("full_name");
 

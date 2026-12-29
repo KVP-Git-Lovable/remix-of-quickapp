@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,6 +10,7 @@ import StepBasics from './StepBasics';
 import StepEmployment from './StepEmployment';
 import StepAdditional from './StepAdditional';
 import StepDocuments from './StepDocuments';
+import { saveUserDistributors } from '@/components/admin/UserDistributorsPicker';
 import { 
   CreateUserFormData, 
   FileUpload, 
@@ -36,7 +38,7 @@ const CreateUserWizard: React.FC<CreateUserWizardProps> = ({ onSuccess }) => {
   useEffect(() => {
     const fetchData = async () => {
       const [managersRes, profilesRes] = await Promise.all([
-        supabase.from('profiles').select('id, username, full_name').order('full_name'),
+        supabase.from('profiles').select('id, username, full_name').match(ACTIVE_PROFILE).order('full_name'),
         supabase.from('security_profiles').select('id, name').order('name')
       ]);
 
@@ -214,6 +216,23 @@ const CreateUserWizard: React.FC<CreateUserWizardProps> = ({ onSuccess }) => {
       }
 
       const userId = data.user.id;
+
+      // Distributor assignments can only be written once the user row exists.
+      // A failure here must not read as "user not created" -- they were.
+      if (formData.distributor_ids.length > 0) {
+        try {
+          await saveUserDistributors(userId, {
+            ids: formData.distributor_ids,
+            primaryId: formData.primary_distributor_id,
+          });
+        } catch (e: any) {
+          toast({
+            title: "User created, distributors not saved",
+            description: e.message || "Assign them from the user's profile.",
+            variant: "destructive",
+          });
+        }
+      }
 
       // Upload document files
       const docFiles = files.filter(f => f.type !== 'photo');

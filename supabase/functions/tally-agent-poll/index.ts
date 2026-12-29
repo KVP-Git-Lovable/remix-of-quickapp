@@ -6,7 +6,7 @@ import {
   json,
   requireAgent,
   serviceClient,
-} from "../_shared/tally/context.ts";
+} from "../_shared/tally-classic/context.ts";
 import { normalizeTallySyncConfig } from "../_shared/tally/rules.ts";
 
 const PollSchema = z.object({

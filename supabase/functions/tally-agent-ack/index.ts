@@ -7,7 +7,7 @@ import {
   readJson,
   requireAgent,
   serviceClient,
-} from "../_shared/tally/context.ts";
+} from "../_shared/tally-classic/context.ts";
 
 const PulledRecordSchema = z.object({
   source_product: z.string().trim().min(1).max(60).regex(/^[a-z0-9_-]+/).default("quickapp"),

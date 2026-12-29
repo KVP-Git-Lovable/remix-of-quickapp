@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -72,7 +73,7 @@ const LeaveBalancesManager = () => {
       setLeaveTypes(ltData || []);
 
       // Fetch users
-      const { data: usersData } = await supabase.from('profiles').select('id, full_name').order('full_name');
+      const { data: usersData } = await supabase.from('profiles').select('id, full_name').match(ACTIVE_PROFILE).order('full_name');
       setUsers(usersData || []);
 
       // Build balance query

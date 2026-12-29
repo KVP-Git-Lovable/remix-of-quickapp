@@ -12,7 +12,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Plus, Trash2, Users, Edit2, UserPlus, Loader2, Search } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
+import { filterActiveProfileRows } from '@/lib/activeUserFilter';
 import { useToast } from '@/hooks/use-toast';
+import { useCurrency } from "@/contexts/CurrencyContext";
 
 interface ExpenseGroup {
   id: string;
@@ -31,6 +33,7 @@ interface GroupMember {
 }
 
 const ExpenseGroupsConfig = () => {
+  const { format: fmtMoney } = useCurrency();
   const { toast } = useToast();
   const [groups, setGroups] = useState<ExpenseGroup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -177,7 +180,8 @@ const ExpenseGroupsConfig = () => {
 
     // Fetch all available users
     const { data: allProfiles } = await supabase.rpc('get_profiles_for_selector');
-    setAllUsers((allProfiles || []).map((p: any) => ({ id: p.id, full_name: p.full_name || 'Unknown' })));
+    const activeProfiles = await filterActiveProfileRows(allProfiles || []);
+    setAllUsers(activeProfiles.map((p: any) => ({ id: p.id, full_name: p.full_name || 'Unknown' })));
   };
 
   const toggleMember = (userId: string) => {
@@ -285,9 +289,9 @@ const ExpenseGroupsConfig = () => {
                           {g.ta_type === 'fixed' ? 'Fixed' : 'From Beat'}
                         </Badge>
                       </TableCell>
-                      <TableCell className="py-2 px-3 text-xs">₹{g.fixed_ta_amount}</TableCell>
-                      <TableCell className="py-2 px-3 text-xs">₹{g.da_amount}</TableCell>
-                      <TableCell className="py-2 px-3 text-xs">₹{g.ta_per_km_rate}</TableCell>
+                      <TableCell className="py-2 px-3 text-xs">{fmtMoney(g.fixed_ta_amount)}</TableCell>
+                      <TableCell className="py-2 px-3 text-xs">{fmtMoney(g.da_amount)}</TableCell>
+                      <TableCell className="py-2 px-3 text-xs">{fmtMoney(g.ta_per_km_rate)}</TableCell>
                       <TableCell className="py-2 px-3">
                         <Badge
                           variant="secondary"

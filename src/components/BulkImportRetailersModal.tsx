@@ -3,6 +3,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { useRetailerFormConfig } from "@/hooks/useRetailerFormConfig";
+import { matchOption } from "@/lib/retailerFormConfig";
 import { toast } from "@/hooks/use-toast";
 import { Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Download } from "lucide-react";
 // xlsx loaded dynamically in handlers
@@ -41,6 +43,12 @@ export const BulkImportRetailersModal = ({ open, onOpenChange, onSuccess }: Bulk
   const [importing, setImporting] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedRetailer[]>([]);
+  const { config: formConfig } = useRetailerFormConfig();
+  // Types and categories in the file that aren't on the company's lists.
+  const notListed = (options: string[], values: string[]) =>
+    [...new Set(values.filter((v) => v && !matchOption(options, v)))];
+  const unknownTypes = notListed(formConfig.retailTypes, parsedData.map((r) => r.retail_type));
+  const unknownCategories = notListed(formConfig.categories, parsedData.map((r) => r.category));
   const [parseError, setParseError] = useState<string | null>(null);
 
   const handleDownloadTemplate = async () => {
@@ -221,8 +229,8 @@ export const BulkImportRetailersModal = ({ open, onOpenChange, onSuccess }: Bulk
           address: r.address || '',
           beat_id: matchedBeatId || r.beat_name.toLowerCase().replace(/\s+/g, '-'),
           beat_name: r.beat_name,
-          retail_type: r.retail_type || null,
-          category: r.category || null,
+          retail_type: matchOption(formConfig.retailTypes, r.retail_type) ?? (r.retail_type || null),
+          category: matchOption(formConfig.categories, r.category) ?? (r.category || null),
           parent_type: r.parent_type || null,
           distributor_id: matchedDistributorId || null,
           status: 'active',
@@ -351,6 +359,17 @@ export const BulkImportRetailersModal = ({ open, onOpenChange, onSuccess }: Bulk
                 </p>
               </div>
               
+              {(unknownTypes.length > 0 || unknownCategories.length > 0) && (
+                <div className="flex items-start gap-2 p-3 bg-amber-500/10 text-amber-700 dark:text-amber-400 rounded-lg">
+                  <AlertCircle className="h-5 w-5 shrink-0" />
+                  <div className="text-sm space-y-1">
+                    {unknownTypes.length > 0 && <p>Retailer types not on your list: {unknownTypes.join(', ')}</p>}
+                    {unknownCategories.length > 0 && <p>Categories not on your list: {unknownCategories.join(', ')}</p>}
+                    <p className="text-xs">They will be imported as written. Correct the file first if they are spelling mistakes.</p>
+                  </div>
+                </div>
+              )}
+
               {/* Preview Table */}
               <div className="border rounded-lg overflow-hidden">
                 <div className="max-h-[200px] overflow-y-auto">

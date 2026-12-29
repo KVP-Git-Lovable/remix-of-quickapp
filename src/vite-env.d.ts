@@ -6,6 +6,8 @@ interface ImportMetaEnv {
   readonly VITE_SUPABASE_URL: string;
   readonly VITE_GOOGLE_MAPS_API_KEY: string;
   readonly VITE_GOOGLE_GEOCODING_API_KEY: string;
+  /** "true" in a read-only test session (npm run dev:readonly). See src/lib/readOnlySession. */
+  readonly VITE_READ_ONLY_SESSION?: string;
 }
 
 interface ImportMeta {

@@ -139,14 +139,19 @@ async function fetchLatestRun(userId: string): Promise<LatestRun | null> {
 async function triggerRun(): Promise<RouteResult | null> {
   const { data: sess } = await supabase.auth.getSession();
   const token = sess.session?.access_token;
-  if (!token) throw new Error("signed out");
+  if (!token) return null; // signed out — nothing to run, no error
   const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ai-workflow-run`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ agentKey: "visit_optimiser" }),
   });
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.error ?? `Run failed (${res.status})`);
+  if (!res.ok) {
+    // 401 (stale/invalid JWT) and other failures are non-fatal: the banners
+    // simply stay hidden until a valid session produces a fresh run.
+    console.warn(`[useVisitOptimizerInsights] run failed (${res.status})`);
+    return null;
+  }
   return body?.kind === "route" ? (body as RouteResult) : null;
 }
 
@@ -181,7 +186,12 @@ export async function prewarmVisitOptimizerInsights(userId: string): Promise<voi
  */
 export function useVisitOptimizerInsights(
   expectedRetailerIds?: string[] | null,
+  opts?: { autoRun?: boolean },
 ): VisitOptimizerInsights {
+  // Display-only consumers (e.g. the beat retailer card) read the latest
+  // stored run but never trigger one — avoids edge calls (and 401s on stale
+  // sessions) from surfaces that only need the newcomer lines.
+  const autoRun = opts?.autoRun !== false;
   const { user } = useAuth();
   const [result, setResult] = useState<RouteResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -233,6 +243,7 @@ export function useVisitOptimizerInsights(
         const latest = await loadLatest(userId);
         if (cancelled) return;
         if (latest) setResult(latest.result);
+        if (!autoRun) return;
         if (isFresh(latest) && matchesExpected(latest)) return;
         if (isFresh(latest) && !matchesExpected(latest)) {
           // Visit set changed since the run — refresh, but at most once per
@@ -264,7 +275,7 @@ export function useVisitOptimizerInsights(
     return () => {
       cancelled = true;
     };
-  }, [user?.id, loadLatest, runNow, expectedKey]);
+  }, [user?.id, loadLatest, runNow, expectedKey, autoRun]);
 
   return {
     newRetailers: result?.newRetailers ?? [],

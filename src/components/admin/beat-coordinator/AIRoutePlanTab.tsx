@@ -60,9 +60,11 @@ export function AIRoutePlanTab({ initialRepId, initialDate }: Props) {
       const ids = subordinates.map((s) => s.subordinate_user_id);
       const { data } = await supabase
         .from("profiles")
-        .select("id, full_name, designation, user_status")
+        .select("id, full_name, designation, user_status, is_active")
         .in("id", ids);
-      return (data || []).filter((p: any) => (p.user_status ?? "active") === "active");
+      return (data || []).filter(
+        (p: any) => p.is_active !== false && (p.user_status ?? "active") !== "inactive"
+      );
     },
   });
 

@@ -15,11 +15,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Layout } from "@/components/Layout";
 import { RetailerAnalytics } from "@/components/RetailerAnalytics";
 import { EditBeatModal } from "@/components/EditBeatModal";
-import { BeatPlannerInsightsCard } from "@/components/BeatPlannerInsightsCard";
-import { useBeatPlannerInsights } from "@/hooks/useBeatPlannerInsights";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { supabase } from "@/integrations/supabase/client";
+import { filterActiveProfileRows } from "@/lib/activeUserFilter";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "sonner";
 import { moveToRecycleBin } from "@/utils/recycleBinUtils";
@@ -61,6 +60,8 @@ import { usePermissions } from "@/hooks/usePermissions";
 import * as beatService from "@/services/beatService";
 import type { BeatWithAccess, BeatStats } from "@/services/beatService";
 import { DeactivateBeatWizard } from "@/components/DeactivateBeatWizard";
+import { BeatPlannerInsightsCard } from "@/components/BeatPlannerInsightsCard";
+import { useBeatPlannerInsights } from "@/hooks/useBeatPlannerInsights";
 import { ShareBeatModal } from "@/components/ShareBeatModal";
 import { CoverageModal } from "@/components/CoverageModal";
 import { TransferOwnershipModal } from "@/components/TransferOwnershipModal";
@@ -189,7 +190,7 @@ export const MyBeats = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  
+
   // AI Beat Planner insights (auto-loading/auto-running, shared between the
   // summary card and the per-beat one-liners on each BeatCard).
   const beatPlanInsights = useBeatPlannerInsights();
@@ -454,6 +455,10 @@ export const MyBeats = () => {
           beat_number: index + 1,
           retailers: [],
           is_active: beat.is_active !== false,
+          owner_name: beat.owner_name || null,
+          updated_at: beat.updated_at || null,
+          created_by_name: null,
+          updated_by_name: null,
         })).sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
         
         setBeats(beatsArray);
@@ -487,6 +492,19 @@ export const MyBeats = () => {
 
             const territoriesMap = new Map();
             territoriesData?.forEach(t => territoriesMap.set(t.id, t.name));
+
+            // Resolve creator/modifier user ids to names for the card's Details section
+            const profileIds = Array.from(new Set(
+              beatsData.flatMap((b: any) => [b.created_by, b.updated_by]).filter(Boolean)
+            ));
+            const profilesMap = new Map<string, string>();
+            if (profileIds.length > 0) {
+              const { data: profilesData } = await supabase
+                .from('profiles')
+                .select('id, full_name')
+                .in('id', profileIds);
+              profilesData?.forEach((p: any) => profilesMap.set(p.id, p.full_name));
+            }
 
             // Count retailers per beat WITHOUT user_id scoping —
             // retailers under a beat can belong to any user.
@@ -522,6 +540,9 @@ export const MyBeats = () => {
                 territory_name: beat.territory_id ? territoriesMap.get(beat.territory_id) : null,
                 owner_name: beat.owner_name || null,
                 is_active: beat.is_active !== false,
+                updated_at: beat.updated_at || null,
+                created_by_name: beat.created_by ? profilesMap.get(beat.created_by) || null : null,
+                updated_by_name: beat.updated_by ? profilesMap.get(beat.updated_by) || null : null,
               })).sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
 
               setBeats(beatsArray);
@@ -1091,8 +1112,9 @@ export const MyBeats = () => {
       setPendingOrdersCount(ordersCount || 0);
 
       const { data: users } = await supabase.rpc('get_profiles_for_selector');
+      const activeUsers = await filterActiveProfileRows(users || []);
       setAvailableUsersForDialog(
-        (users || []).filter((u: any) => u.id !== user?.id).map((u: any) => ({ id: u.id, full_name: u.full_name }))
+        activeUsers.filter((u: any) => u.id !== user?.id).map((u: any) => ({ id: u.id, full_name: u.full_name }))
       );
     } catch (error) {
       console.error('Error fetching impact data:', error);
@@ -1304,8 +1326,9 @@ export const MyBeats = () => {
     const beat = beats.find(b => b.id === beatId);
     // Fetch users
     const { data: users } = await supabase.rpc('get_profiles_for_selector');
+    const activeUsers = await filterActiveProfileRows(users || []);
     setAvailableUsersForDialog(
-      (users || []).filter((u: any) => u.id !== user?.id).map((u: any) => ({ id: u.id, full_name: u.full_name }))
+      activeUsers.filter((u: any) => u.id !== user?.id).map((u: any) => ({ id: u.id, full_name: u.full_name }))
     );
     setTransferBeat({ id: beatId, name: beatName, retailerCount: beat?.retailer_count || 0 });
     setIsTransferOpen(true);
@@ -1562,15 +1585,24 @@ export const MyBeats = () => {
                 <Plus className="h-4 w-4" />
                 Create New Beat
               </Button>
+              {can('action_beat_designer', 'read') && (
+                <Button
+                  onClick={() => navigate('/beats/designer')}
+                  variant="secondary"
+                  className="flex items-center gap-2 bg-primary-foreground/10 text-primary-foreground border-primary-foreground/20 hover:bg-primary-foreground/20"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Beat Designer
+                </Button>
+              )}
             </div>
           </CardHeader>
         </Card>
 
         {/* AI Beat Planner insights — consumes the existing QuickApp AI
-            beat_planner agent flow; the narrative summary shows here while
-            each BeatCard below carries its own one-line insight. */}
+            beat_planner agent flow; the narrative summary shows here, and
+            each beat's one-line nudge shows in its "AI Insights" modal. */}
         <BeatPlannerInsightsCard insights={beatPlanInsights} />
-
 
         {/* Compact stat cards (6) */}
         {(() => {
@@ -1945,7 +1977,6 @@ export const MyBeats = () => {
                   coverageStartDate={beat.coverageStartDate}
                   coverageEndDate={beat.coverageEndDate}
                   sharedByName={beat.sharedByName}
-                  planInsight={beatPlanInsights.insightFor(beat.name)}
                   onEdit={() => handleEditBeat(beat)}
                   onDelete={() => handleDeleteBeatClick(beat.id, beat.name)}
                   onDetails={() => setSelectedBeatForAnalytics(beat)}
@@ -1999,25 +2030,38 @@ export const MyBeats = () => {
 
         {/* Create Beat Modal */}
         <Dialog open={isCreateBeatOpen} onOpenChange={setIsCreateBeatOpen}>
-          <DialogContent className="w-[95vw] max-w-4xl max-h-[90vh] flex flex-col overflow-hidden p-4 sm:p-6">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Plus className="h-5 w-5" />
+          <DialogContent className="w-[calc(100vw-1rem)] sm:w-[95vw] max-w-4xl max-h-[90vh] flex flex-col overflow-hidden p-3 sm:p-6">
+            <DialogHeader className="pr-8">
+              <DialogTitle className="flex items-center gap-2 text-base sm:text-lg">
+                <Plus className="h-5 w-5 shrink-0" />
                 Create New Beat
               </DialogTitle>
             </DialogHeader>
             
-            <div className="flex-1 overflow-y-auto space-y-4 pr-2">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden space-y-4 pr-1 sm:pr-2 -mr-1 sm:mr-0">
               {/* Beat Name */}
               <div className="space-y-2">
                 <Label htmlFor="beatName">Beat Name</Label>
                 <Input
                   id="beatName"
                   placeholder="Enter beat name"
+                  maxLength={25}
                   value={beatName}
                   onChange={(e) => setBeatName(e.target.value)}
                   className={beats.some(b => b.name.toLowerCase() === beatName.trim().toLowerCase()) && beatName.trim() ? 'border-destructive' : ''}
                 />
+                <div className="flex items-start justify-between gap-2">
+                  <p className={`text-xs ${beatName.length >= 25 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    {beatName.length > 25
+                      ? 'This name is over the 25-character limit. Shorten it before saving.'
+                      : beatName.length === 25
+                        ? 'Limit reached. Beat names are 25 characters at most, including spaces and punctuation.'
+                        : 'Up to 25 characters, including spaces and punctuation.'}
+                  </p>
+                  <span className={`shrink-0 text-xs tabular-nums ${beatName.length >= 25 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    {beatName.length}/25
+                  </span>
+                </div>
                 {beatName.trim() && beats.some(b => b.name.toLowerCase() === beatName.trim().toLowerCase()) && (
                   <p className="text-sm text-destructive flex items-center gap-1">
                     <AlertCircle className="h-3 w-3" />
@@ -2478,7 +2522,7 @@ export const MyBeats = () => {
 
         {/* Beat Options Dialog */}
         <Dialog open={showOptionsDialog} onOpenChange={setShowOptionsDialog}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent className="w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] p-4 sm:w-full sm:max-w-md sm:p-6">
             <DialogHeader>
               <DialogTitle>Beat Created Successfully!</DialogTitle>
             </DialogHeader>
@@ -2557,6 +2601,7 @@ export const MyBeats = () => {
           onClose={() => setSelectedBeatForAI(null)}
           beatId={selectedBeatForAI || ''}
           beatName={beats.find(b => b.id === selectedBeatForAI)?.name || 'Beat'}
+          planInsight={beatPlanInsights.insightFor(beats.find(b => b.id === selectedBeatForAI)?.name)}
         />
 
         {/* Delete Confirmation Dialog */}

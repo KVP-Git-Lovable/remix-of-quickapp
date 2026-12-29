@@ -1,12 +1,14 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 import { User, Session, AuthError } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { setCachedUser, clearCachedAuth, clearCachedPermissions } from '@/utils/cachedAuthIntegrity';
+import { setCachedUser, getValidatedCachedUser, clearCachedAuth, clearCachedPermissions } from '@/utils/cachedAuthIntegrity';
 import { devLog, devError } from '@/utils/devLog';
 import { monitoring } from '@/services/MonitoringService';
 import { Preferences } from '@capacitor/preferences';
 import { offlineStorage } from '@/lib/offlineStorage';
+import { isReadOnlySession } from '@/lib/readOnlySession/flag';
+import { clearDeviceAfterReadOnlySession } from '@/lib/readOnlySession/device';
 import { clearRetailerIndex } from '@/lib/retailerIndex';
 import { clearUserScopedCaches } from '@/utils/userScopedCache';
 import { requestLocationPermission, requestStoragePermission } from '@/utils/permissions';
@@ -62,6 +64,10 @@ export const useAuth = () => {
   return context;
 };
 
+// Non-throwing variant for providers that may render before/outside AuthProvider
+// (e.g. during HMR or concurrent-render recovery).
+export const useAuthOptional = () => useContext(AuthContext);
+
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -70,6 +76,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [securityProfileName, setSecurityProfileName] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [mustChangePassword, setMustChangePassword] = useState(false);
+  const activeUserIdRef = useRef<string | null>(null);
 
   /**
    * SECURITY: Purge per-user IndexedDB stores when the authenticated user changes.
@@ -252,9 +259,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         
         if (currentUser) {
           await purgeStaleUserDataIfIdentityChanged(currentUser.id);
-          setUserProfile(null);
-          setUserRole(null);
-          setSecurityProfileName(null);
+          const identityChanged = activeUserIdRef.current !== currentUser.id;
+          activeUserIdRef.current = currentUser.id;
+          // Keep the current profile/permissions stable during TOKEN_REFRESHED.
+          // Clearing these values on every refresh caused protected modules to
+          // disappear and redirect before the same profile was fetched again.
+          if (identityChanged) {
+            setUserProfile(null);
+            setUserRole(null);
+            setSecurityProfileName(null);
+          }
           setUser(currentUser);
           setCachedUser(currentUser);
           localStorage.setItem('cached_user_id', currentUser.id);
@@ -312,15 +326,17 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       
       if (session?.user) {
         await purgeStaleUserDataIfIdentityChanged(session.user.id);
-        setUserProfile(null);
-        setUserRole(null);
-        setSecurityProfileName(null);
+        const identityChanged = activeUserIdRef.current !== session.user.id;
+        activeUserIdRef.current = session.user.id;
+        if (identityChanged) {
+          setUserProfile(null);
+          setUserRole(null);
+          setSecurityProfileName(null);
+        }
         setUser(currentUser);
         setCachedUser(session.user);
         localStorage.setItem('cached_user_id', session.user.id);
-      } else {
-        setUser(null);
-        
+
         try {
           const role = await fetchUserRole(session.user.id);
           setUserRole(role);
@@ -355,6 +371,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           setUserProfile(basicProfile);
           localStorage.setItem('cached_profile', JSON.stringify(basicProfile));
         }
+      } else {
+        // Preserve the validated cached user during transient session failures;
+        // explicit SIGNED_OUT is handled by the auth-state listener above.
+        if (!getValidatedCachedUser()) setUser(null);
       }
       
       clearTimeout(loadingTimeout);
@@ -590,7 +610,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     // CRITICAL: Clear Capacitor Preferences but preserve unsynced data
     try {
       if (!hasUnsynced) {
-        await Preferences.clear();
+        if (isReadOnlySession()) {
+          // A read-only test session leaves the offline stores of a normal session
+          // on this browser alone: they may hold records that are still to be sent.
+          await clearDeviceAfterReadOnlySession();
+        } else {
+          await Preferences.clear();
+        }
         devLog('Cleared all Capacitor Preferences on sign out');
       } else {
         // Selectively clear Preferences keys EXCEPT orders and sync queue

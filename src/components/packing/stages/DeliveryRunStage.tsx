@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { format } from 'date-fns';
 import {
   Truck, MapPin, User, FileText, CheckCircle2, Loader2, Send,
@@ -87,7 +88,7 @@ export default function DeliveryRunStage({ packingList, onStatusChange }: Props)
           if (!cancelled) setRun(r);
         }
 
-        const { data: profiles } = await supabase.from('profiles').select('id, full_name').limit(200);
+        const { data: profiles } = await supabase.from('profiles').select('id, full_name').match(ACTIVE_PROFILE).limit(200);
         if (!cancelled) setAgents((profiles || []).filter((p: any) => p.full_name).map((p: any) => ({ id: p.id, full_name: p.full_name })));
       } catch (err: any) {
         toast({ title: 'Error', description: err?.message || 'Failed to load dispatch data', variant: 'destructive' });

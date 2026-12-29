@@ -7,12 +7,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { Loader2, Trash2, Eye, EyeOff, Copy, Key, Check, AlertTriangle, Database, ChevronsUpDown, Search } from 'lucide-react';
+import { Loader2, Eye, EyeOff, Copy, Key, Check, AlertTriangle, ChevronsUpDown, Search } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { UserDeleteDialog } from './UserDeleteDialog';
-import { UserDeleteDataDialog } from './UserDeleteDataDialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 interface User {
@@ -57,8 +55,6 @@ interface EditUserDialogProps {
 
 const EditUserDialog: React.FC<EditUserDialogProps> = ({ user, open, onOpenChange, onSuccess }) => {
   const [loading, setLoading] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [showDeleteDataDialog, setShowDeleteDataDialog] = useState(false);
   const [securityProfiles, setSecurityProfiles] = useState<SecurityProfile[]>([]);
   const [managers, setManagers] = useState<Manager[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
@@ -306,19 +302,15 @@ const EditUserDialog: React.FC<EditUserDialogProps> = ({ user, open, onOpenChang
 
       // Update security profile assignment
       if (selectedProfileId) {
-        // First delete existing assignment
-        await supabase
-          .from('user_profiles')
-          .delete()
-          .eq('user_id', user.id);
-
-        // Then insert new assignment
+        // Replace the assignment in ONE statement. Admin rights are derived from
+        // this very row, so delete-then-insert removed an administrator's own
+        // access mid-save and the insert was then refused by the access policy.
         const { error: upError } = await supabase
           .from('user_profiles')
-          .insert({
-            user_id: user.id,
-            profile_id: selectedProfileId,
-          });
+          .upsert(
+            { user_id: user.id, profile_id: selectedProfileId },
+            { onConflict: 'user_id' },
+          );
 
         if (upError) throw upError;
       }
@@ -332,12 +324,6 @@ const EditUserDialog: React.FC<EditUserDialogProps> = ({ user, open, onOpenChang
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleDeleteSuccess = () => {
-    setShowDeleteConfirm(false);
-    onSuccess();
-    onOpenChange(false);
   };
 
   if (!user) return null;
@@ -610,26 +596,7 @@ const EditUserDialog: React.FC<EditUserDialogProps> = ({ user, open, onOpenChang
           </TabsContent>
         </Tabs>
 
-        <DialogFooter className="mt-6 flex justify-between">
-          <div className="flex gap-2">
-            <Button 
-              variant="outline"
-              onClick={() => setShowDeleteDataDialog(true)}
-              disabled={loading}
-              className="border-orange-500 text-orange-600 hover:bg-orange-50 hover:text-orange-700"
-            >
-              <Database className="h-4 w-4 mr-2" />
-              Delete Data
-            </Button>
-            <Button 
-              variant="destructive" 
-              onClick={() => setShowDeleteConfirm(true)}
-              disabled={loading}
-            >
-              <Trash2 className="h-4 w-4 mr-2" />
-              Delete User
-            </Button>
-          </div>
+        <DialogFooter className="mt-6 flex justify-end">
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
@@ -641,23 +608,6 @@ const EditUserDialog: React.FC<EditUserDialogProps> = ({ user, open, onOpenChang
           </div>
         </DialogFooter>
       </DialogContent>
-
-      <UserDeleteDialog
-        user={user}
-        open={showDeleteConfirm}
-        onOpenChange={setShowDeleteConfirm}
-        onSuccess={handleDeleteSuccess}
-      />
-
-      <UserDeleteDataDialog
-        user={user}
-        open={showDeleteDataDialog}
-        onOpenChange={setShowDeleteDataDialog}
-        onSuccess={() => {
-          setShowDeleteDataDialog(false);
-          onSuccess();
-        }}
-      />
     </Dialog>
   );
 };

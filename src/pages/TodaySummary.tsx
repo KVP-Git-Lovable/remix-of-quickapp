@@ -1,10 +1,13 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Layout } from "@/components/Layout";
 import { useManagedInterval } from "@/utils/intervalManager";
-import { Download, Share, FileText, Clock, MapPin, CalendarIcon, ExternalLink, Users, X, CreditCard, Wallet, Banknote } from "lucide-react";
+import { Download, Share, FileText, Clock, MapPin, CalendarIcon, ExternalLink, Users, X, CreditCard, Wallet, Banknote, ChevronLeft, ChevronRight, FileSpreadsheet, FileDown, BarChart3, WifiOff } from "lucide-react";
+import { Tooltip as UITooltip, TooltipContent as UITooltipContent, TooltipProvider as UITooltipProvider, TooltipTrigger as UITooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -32,13 +35,21 @@ import { useSubordinates } from "@/hooks/useSubordinates";
 import { useActivityTypes } from "@/hooks/useActivityTypes";
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from "recharts";
 import { ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import { RetailersDrilldown, type RawOrder } from "@/components/today-summary/RetailersDrilldown";
+import { useCurrency } from "@/contexts/CurrencyContext";
 
 type DateFilterType = 'today' | 'week' | 'lastWeek' | 'month' | 'custom' | 'dateRange';
 
 export const TodaySummary = () => {
+  const { format: fmtMoney } = useCurrency();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
+  // True when this load fell back to the local offline cache/snapshot for
+  // today's orders (device offline at fetch time) — numbers may not yet
+  // reflect a cancellation/edit that happened server-side, since that
+  // reconciliation only runs once the device is back online.
+  const [isShowingOfflineData, setIsShowingOfflineData] = useState(false);
   const initialLoadDone = useRef(false);
   const { user } = useAuth();
   const { types: activityTypesMaster } = useActivityTypes();
@@ -92,7 +103,7 @@ export const TodaySummary = () => {
     totalOrderValue: 0,
     avgOrderValue: 0,
     totalKgSold: 0,
-    totalKgSoldFormatted: "0 PC",
+    totalKgSoldFormatted: "0 KG",
     visitEfficiency: 0,
     orderConversionRate: 0,
     distanceCovered: 0,
@@ -109,6 +120,8 @@ export const TodaySummary = () => {
   const [topRetailers, setTopRetailers] = useState<Array<{ name: string; orderValue: number; location: string }>>([]);
   const [productSales, setProductSales] = useState<Array<{ name: string; qty: number; unit: string; qtyFormatted: string; revenue: number; kgSold: number; kgFormatted: string }>>([]);
   const [orders, setOrders] = useState<Array<{ retailer: string; amount: number; kgSold: number; kgFormatted: string; creditAmount: number; cashInHand: number; paymentMethod: string }>>([]);
+  const [rawOrders, setRawOrders] = useState<RawOrder[]>([]);
+  const [retailerBeatMap, setRetailerBeatMap] = useState<Map<string, string>>(new Map());
   const [visitsByStatus, setVisitsByStatus] = useState<Record<string, Array<{ retailer: string; note?: string; totalValue?: number; beatName?: string; address?: string; planDate?: string }>>>({});
   const [productGroupedOrders, setProductGroupedOrders] = useState<Array<{ product: string; kgSold: number; kgFormatted: string; value: number; orders: number }>>([]);
   const [showAllProducts, setShowAllProducts] = useState(false);
@@ -317,6 +330,13 @@ export const TodaySummary = () => {
           },
           (payload) => {
             console.log('New points earned:', payload);
+            // Progressive tier awards count for today when they belong to the
+            // current month; a backstop award for a previous month (period_key
+            // differs from the month it was credited in) does not.
+            if (
+              payload.new.reference_type === 'target_tier' &&
+              payload.new.period_key !== String(payload.new.earned_at || '').slice(0, 7)
+            ) return;
             setPointsEarnedToday(prev => prev + (payload.new.points || 0));
           }
         )
@@ -425,13 +445,44 @@ export const TodaySummary = () => {
       if (isTodayFilter && targetUserIds.length === 1 && targetUserIds[0] === authUser.id) {
         // For single user "today" filter, use unified orders source
         console.log('📊 [SUMMARY] Using unified orders source for today');
+        // Reconciliation with the server (dropping cancelled/replaced orders
+        // picked up from the local cache) only happens inside getOrdersForDate
+        // when the device is online — capture that before the call so a stale
+        // local-only result can be flagged to the rep.
+        const wasOffline = !navigator.onLine;
         const ordersResult = await getOrdersForDate(authUser.id, targetDate, {
           includeSnapshot: true,
           forceOfflineFirst: false
         });
         todayOrders = ordersResult.orders;
+        setIsShowingOfflineData(wasOffline && todayOrders.length > 0);
         console.log(`📊 [SUMMARY] Got ${ordersResult.totalCount} orders from unified source`, ordersResult.sourceBreakdown);
+
+        // Reconcile against the live confirmed set when online. The unified
+        // source's offline/snapshot layers can retain entries that never got
+        // cleaned up after being superseded, cancelled, or synced under a
+        // different id — inflating order count/value/qty with orders that no
+        // longer exist as any real row. Only real confirmed orders count.
+        if (navigator.onLine) {
+          try {
+            const { data: liveConfirmed } = await supabase
+              .from('orders')
+              .select('id')
+              .eq('user_id', authUser.id)
+              .eq('order_date', targetDate)
+              .eq('status', 'confirmed');
+            const liveIds = new Set((liveConfirmed || []).map((o: any) => o.id));
+            const beforeCount = todayOrders.length;
+            todayOrders = todayOrders.filter((o: any) => liveIds.has(o.id));
+            if (todayOrders.length !== beforeCount) {
+              console.warn(`[SUMMARY] Dropped ${beforeCount - todayOrders.length} stale/phantom cached order(s) not present as confirmed in the DB`);
+            }
+          } catch (e) {
+            console.warn('[SUMMARY] Live order reconciliation failed (non-fatal)', e);
+          }
+        }
       } else {
+        setIsShowingOfflineData(false);
         // For date ranges or multiple users, fetch from DB directly
         const orderFromDate = new Date(dateRange.from);
         orderFromDate.setHours(0, 0, 0, 0);
@@ -522,6 +573,21 @@ export const TodaySummary = () => {
       // Execute visits query first
       const { data: visits } = await visitsQuery;
 
+      // Distributor visits ride in the same `visits` rows, with retailer_id null
+      // and distributor_id set. Their names come from distributors, not the
+      // retailer map, or they would read as "Unknown".
+      const distributorVisitRows = (visits || []).filter(
+        (v: any) => v.visit_type === 'distributor' && v.distributor_id,
+      );
+      const distributorNameById = new Map<string, string>();
+      if (distributorVisitRows.length) {
+        const { data: distRows } = await supabase
+          .from('distributors')
+          .select('id, name')
+          .in('id', Array.from(new Set(distributorVisitRows.map((v: any) => v.distributor_id))));
+        (distRows || []).forEach((d: any) => distributorNameById.set(d.id, d.name));
+      }
+
       // Note: todayOrders was already populated by unified orders source above
 
       // Fetch beat plans for the date range (moved earlier to get retailer IDs)
@@ -608,17 +674,24 @@ export const TodaySummary = () => {
       
       const { data: pointsData, error: pointsError } = await supabase
         .from('gamification_points')
-        .select('points, earned_at')
+        .select('points, earned_at, reference_type, period_key')
         .in('user_id', targetUserIds)
         .gte('earned_at', pointsFromDate.toISOString())
         .lte('earned_at', pointsToDate.toISOString());
-      
+
       if (pointsError) {
         console.error('Error fetching points:', pointsError);
       }
-      
+
       console.log('Points data fetched:', pointsData);
-      const totalPointsEarned = pointsData?.reduce((sum, item) => sum + item.points, 0) || 0;
+      // Progressive target-tier awards land the moment an order crosses a
+      // threshold, so they count for the day — EXCEPT backstop awards for a
+      // previous month credited later (period_key differs from the month the
+      // row was earned in); those belong to that earlier period, not today.
+      const inOwnPeriod = (item: any) =>
+        item.reference_type !== 'target_tier' ||
+        item.period_key === String(item.earned_at || '').slice(0, 7);
+      const totalPointsEarned = pointsData?.filter(inOwnPeriod).reduce((sum, item) => sum + item.points, 0) || 0;
       console.log('Total points earned:', totalPointsEarned);
       setPointsEarnedToday(totalPointsEarned);
       
@@ -714,8 +787,11 @@ export const TodaySummary = () => {
       );
       
       // All visits filtered by status (for display purposes)
-      const allProductiveVisits = visits?.filter(v => v.status === 'productive') || [];
-      const pendingVisitsFromDb = visits?.filter(v => v.status === 'planned') || [];
+      // retailer_id is the dedupe key below, and a distributor visit has none, so
+      // one would slip into the retailer lists as "Unknown" and be counted as a
+      // retailer visit. They are counted separately, further down.
+      const allProductiveVisits = visits?.filter(v => v.status === 'productive' && v.retailer_id) || [];
+      const pendingVisitsFromDb = visits?.filter(v => v.status === 'planned' && v.retailer_id) || [];
       const allClosedVisits = visits?.filter(v => v.status === 'store_closed') || [];
       const allUnproductiveVisits = visits?.filter(v => v.status === 'unproductive') || [];
       
@@ -814,11 +890,20 @@ export const TodaySummary = () => {
       const actPending = acts.filter(v => !['productive', 'unproductive', 'cancelled'].includes(v.status)).length;
       const actTotal = acts.length;
 
-      const plannedVisitsCount = totalPlanned + actPending;
-      const productiveVisitsCount = productiveCount + actProductive;
-      const unproductiveVisitsCount = unproductiveCount + actUnproductive;
-      const completedVisitsCount = productiveVisits.length + unproductiveVisits.length + closedVisits.length + actProductive + actUnproductive;
-      const totalPlannedWithActivities = totalPlanned + actTotal;
+      // Distributor visits, counted the same way as activities.
+      const dists = distributorVisitRows.filter((v: any) => v.status !== 'cancelled');
+      const distProductive = dists.filter((v: any) => v.status === 'productive').length;
+      const distUnproductive = dists.filter((v: any) => v.status === 'unproductive').length;
+      const distPending = dists.filter(
+        (v: any) => !['productive', 'unproductive', 'cancelled'].includes(v.status),
+      ).length;
+      const distTotal = dists.length;
+
+      const plannedVisitsCount = totalPlanned + actPending + distPending;
+      const productiveVisitsCount = productiveCount + actProductive + distProductive;
+      const unproductiveVisitsCount = unproductiveCount + actUnproductive + distUnproductive;
+      const completedVisitsCount = productiveVisits.length + unproductiveVisits.length + closedVisits.length + actProductive + actUnproductive + distProductive + distUnproductive;
+      const totalPlannedWithActivities = totalPlanned + actTotal + distTotal;
       const totalPendingWithActivities = Math.max(0, totalPlannedWithActivities - productiveVisitsCount - unproductiveVisitsCount);
 
       console.log('🎯 [USER FILTER DEBUG]', {
@@ -936,7 +1021,28 @@ export const TodaySummary = () => {
         return (unit || 'Piece').toString().trim();
       };
 
-      const allOrderItems = (todayOrders || []).flatMap((order: any) => order.order_items || order.items || []);
+      let allOrderItems = (todayOrders || []).flatMap((order: any) => order.order_items || order.items || []);
+      // Orders sourced from the offline/snapshot cache carry header fields
+      // (total_amount, status) but not always their nested line items — that's
+      // enough for order count/value, but leaves qty aggregation with nothing
+      // to sum, which used to silently fall back to a fabricated "0 Piece".
+      // Fetch the real items directly when that happens instead of guessing.
+      if (allOrderItems.length === 0 && (todayOrders || []).length > 0 && navigator.onLine) {
+        try {
+          const orderIdsNeedingItems = (todayOrders || []).map((o: any) => o.id).filter(Boolean);
+          if (orderIdsNeedingItems.length > 0) {
+            const { data: fetchedItems } = await supabase
+              .from('order_items')
+              .select('product_id, product_name, quantity, unit, rate, original_rate, total, order_id')
+              .in('order_id', orderIdsNeedingItems);
+            if (fetchedItems && fetchedItems.length > 0) {
+              allOrderItems = fetchedItems;
+            }
+          }
+        } catch (e) {
+          console.warn('[SUMMARY] Fallback order_items fetch failed', e);
+        }
+      }
       const productMastersById = new Map<string, { unit: string; rate: number }>();
       const productMastersByName = new Map<string, { unit: string; rate: number }>();
       const cleanProductName = (name?: string) => (name || '').replace(/\s*\(FREE\)$/i, '').trim();
@@ -989,9 +1095,15 @@ export const TodaySummary = () => {
         const { qty, unit } = getItemDisplayQtyUnit(item);
         totalByUnit.set(unit, (totalByUnit.get(unit) || 0) + qty);
       });
-      const totalKgSoldFormatted = Array.from(totalByUnit.entries())
+      const perUnitText = Array.from(totalByUnit.entries())
         .map(([unit, qty]) => `${formatQty(qty)} ${unit}`)
-        .join(', ') || '0 Piece';
+        .join(', ');
+      // When the day mixes KG and grams, also show the combined weight so the
+      // card agrees with the Target widget's single KG figure.
+      const weightUnitsPresent = ['KG', 'Grams'].filter((u) => (totalByUnit.get(u) || 0) > 0).length;
+      const combinedKg = (totalByUnit.get('KG') || 0) + (totalByUnit.get('Grams') || 0) / 1000;
+      const totalKgSoldFormatted =
+        (perUnitText && weightUnitsPresent > 1 ? `${perUnitText} = ${formatQty(combinedKg)} KG` : perUnitText) || '0 KG';
       totalItemsCount = Array.from(totalByUnit.values()).reduce((sum, qty) => sum + qty, 0);
 
       // Calculate distance from van_stock (start_km to end_km)
@@ -1221,13 +1333,16 @@ export const TodaySummary = () => {
         } catch (e) {}
         
         const orderQtyByUnit = new Map<string, number>();
-        order.order_items?.forEach((item: any) => {
+        const itemsForOrder = (order.order_items && order.order_items.length > 0)
+          ? order.order_items
+          : allOrderItems.filter((item: any) => item.order_id === order.id);
+        itemsForOrder.forEach((item: any) => {
           const { qty, unit } = getItemDisplayQtyUnit(item);
           orderQtyByUnit.set(unit, (orderQtyByUnit.get(unit) || 0) + qty);
         });
         const qtyFormatted = Array.from(orderQtyByUnit.entries())
           .map(([unit, qty]) => `${formatQty(qty)} ${unit}`)
-          .join(', ') || '0 Piece';
+          .join(', ') || '0 KG';
 
         return {
           retailer: order.retailer_name,
@@ -1241,6 +1356,15 @@ export const TodaySummary = () => {
       }) || [];
 
       setOrders(ordersData);
+      setRawOrders((todayOrders || []) as RawOrder[]);
+      // Build retailer→beat map from beat plan data already loaded
+      const rbMap = new Map<string, string>();
+      beatPlanRetailersByDate.forEach((row: any) => {
+        if (row.retailerId && row.beatName && !rbMap.has(row.retailerId)) {
+          rbMap.set(row.retailerId, row.beatName);
+        }
+      });
+      setRetailerBeatMap(rbMap);
 
       // Calculate payment method breakdown for pie chart
       const paymentMethodMap = new Map<string, { amount: number; count: number }>();
@@ -1402,11 +1526,39 @@ export const TodaySummary = () => {
         })
       ];
       
+      // Distributor visits appear in the same breakdown, named and labelled so
+      // they are never mistaken for a shop.
+      const distRow = (v: any, note: string) => ({
+        retailer: distributorNameById.get(v.distributor_id) || 'Distributor',
+        note,
+        planDate: v.planned_date || 'N/A',
+      });
+
       const visitsByStatusData = {
-        Planned: allBeatPlanRetailers,
-        Productive: productiveVisitsWithValue,
-        Unproductive: unproductiveVisitsForDisplay,
-        Pending: pendingRetailers
+        Planned: [
+          ...allBeatPlanRetailers,
+          ...dists
+            .filter((v: any) => !['productive', 'unproductive'].includes(v.status))
+            .map((v: any) => ({ ...distRow(v, 'Distributor visit'), beatName: 'Distributor' })),
+        ],
+        Productive: [
+          ...productiveVisitsWithValue,
+          ...dists
+            .filter((v: any) => v.status === 'productive')
+            .map((v: any) => distRow(v, 'Distributor visit')),
+        ],
+        Unproductive: [
+          ...unproductiveVisitsForDisplay,
+          ...dists
+            .filter((v: any) => v.status === 'unproductive')
+            .map((v: any) => distRow(v, v.no_order_reason || 'Distributor visit')),
+        ],
+        Pending: [
+          ...pendingRetailers,
+          ...dists
+            .filter((v: any) => v.status === 'planned')
+            .map((v: any) => ({ ...distRow(v, 'Distributor visit'), beatName: 'Distributor' })),
+        ],
       };
 
       setVisitsByStatus(visitsByStatusData);
@@ -2080,24 +2232,31 @@ export const TodaySummary = () => {
 
   return (
     <Layout>
-      <div className="min-h-screen">
-        <div className="container mx-auto p-4 space-y-4">
+      <div className="today-summary min-h-screen">
+        <div className="container mx-auto p-4 space-y-4 max-w-5xl">
+
         {/* Header */}
-        <Card className="shadow-card bg-gradient-primary text-primary-foreground">
-          <CardHeader className="pb-3 space-y-3">
-            <div className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-xl font-bold">
-                  {filterType === 'today' ? "Today's Summary" : 
+        <Card className="shadow-card ts-hero">
+          <CardHeader className="pb-4 pl-6 space-y-3">
+            <div className="flex flex-row items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  <span className="h-1.5 w-1.5 rounded-full bg-primary/70" />
+                  Daily overview
+                </div>
+                <CardTitle className="text-2xl sm:text-[26px] font-bold text-foreground mt-1.5 leading-tight">
+                  {filterType === 'today' ? "Today's Summary" :
                    filterType === 'week' ? "This Week's Summary" :
                    filterType === 'lastWeek' ? "Last Week's Summary" :
                    filterType === 'month' ? "Monthly Summary" :
                    filterType === 'dateRange' ? "Date Range Summary" :
                    "Visit Summary"}
                 </CardTitle>
-                <p className="text-primary-foreground/80">{summaryData.date}</p>
+                <p className="text-sm text-muted-foreground mt-0.5">{summaryData.date}</p>
               </div>
-              <FileText size={24} />
+              <div className="h-10 w-10 rounded-xl bg-primary/5 border border-primary/10 flex items-center justify-center text-primary shrink-0">
+                <FileText size={18} />
+              </div>
             </div>
             {/* User Selector for managers - placed below the heading */}
             {isManager && (
@@ -2106,55 +2265,61 @@ export const TodaySummary = () => {
                 onUserChange={setManagerSelectedUserId}
                 showAllOption={true}
                 allOptionLabel="All Team"
-                variant="onDark"
                 className="w-fit"
               />
             )}
           </CardHeader>
         </Card>
 
-        {/* Date Filter Controls */}
+        {isShowingOfflineData && (
+          <Alert className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <WifiOff className="h-4 w-4" />
+            <AlertDescription className="text-xs sm:text-sm">
+              You're offline — these numbers are from the last saved data on this device and may not include recent cancellations or edits. They'll update automatically once you're back online.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Date Filter + Actions */}
         <Card className="shadow-card">
-          <CardContent className="p-4">
-            <div className="space-y-3">
-              {/* Quick Filter Buttons */}
-              <div className="grid grid-cols-4 gap-2">
-                <Button
-                  variant={filterType === 'today' ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => handleDateFilterChange('today')}
-                  className="text-xs"
+          <CardContent className="p-3 sm:p-4">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              {/* Period dropdown */}
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <Select
+                  value={filterType === 'custom' ? 'today' : filterType === 'lastWeek' ? 'week' : filterType}
+                  onValueChange={(v) => {
+                    if (v === 'dateRange') {
+                      setCalendarOpen(true);
+                    } else {
+                      handleDateFilterChange(v as DateFilterType);
+                    }
+                  }}
                 >
-                  Today
-                </Button>
-                <Button
-                  variant={filterType === 'week' ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => handleDateFilterChange('week')}
-                  className="text-xs"
-                >
-                  Week
-                </Button>
-                <Button
-                  variant={filterType === 'month' ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => handleDateFilterChange('month')}
-                  className="text-xs"
-                >
-                  Month
-                </Button>
+                  <SelectTrigger className="h-9 w-[140px] shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="today">Today</SelectItem>
+                    <SelectItem value="week">This Week</SelectItem>
+                    <SelectItem value="month">This Month</SelectItem>
+                    <SelectItem value="dateRange">Custom Range…</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                {/* Range calendar (hidden trigger, controlled by Select) */}
                 <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
                   <PopoverTrigger asChild>
                     <Button
-                      variant={filterType === 'dateRange' || filterType === 'custom' ? 'default' : 'outline'}
-                      size="sm"
-                      className="text-xs"
+                      variant="outline"
+                      size="icon"
+                      className={cn("h-9 w-9 shrink-0", filterType !== 'dateRange' && "hidden")}
+                      aria-label="Choose range"
                     >
-                      <CalendarIcon className="mr-1 h-3 w-3" />
-                      Range
+                      <CalendarIcon className="h-4 w-4" />
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0" align="end">
+                  <PopoverContent className="w-auto p-0" align="start">
                     <Calendar
                       mode="range"
                       selected={dateRange}
@@ -2164,7 +2329,6 @@ export const TodaySummary = () => {
                             handleDateFilterChange('dateRange', range.from, range.to);
                             setCalendarOpen(false);
                           } else {
-                            // Single date selected - treat as custom single day
                             handleDateFilterChange('custom', range.from);
                           }
                         }
@@ -2174,87 +2338,162 @@ export const TodaySummary = () => {
                     />
                   </PopoverContent>
                 </Popover>
-              </div>
-              
-              {/* Date Display with Navigation */}
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="h-9 w-9"
-                  onClick={() => {
-                    const newDate = new Date(selectedDate);
-                    if (filterType === 'today' || filterType === 'custom') {
-                      newDate.setDate(newDate.getDate() - 1);
-                      handleDateFilterChange('custom', newDate);
-                    } else if (filterType === 'week') {
-                      newDate.setDate(newDate.getDate() - 7);
-                      handleDateFilterChange('week', newDate);
-                    } else if (filterType === 'month') {
-                      newDate.setMonth(newDate.getMonth() - 1);
-                      handleDateFilterChange('month', newDate);
-                    }
-                  }}
-                >
-                  ←
-                </Button>
-                <div className="flex-1 text-center font-medium text-sm">
-                  {filterType === 'today' ? format(selectedDate, 'EEEE, d MMMM yyyy') :
-                   filterType === 'custom' ? format(selectedDate, 'EEEE, d MMMM yyyy') :
-                   filterType === 'week' ? `${format(dateRange.from, 'd MMM')} - ${format(dateRange.to, 'd MMM yyyy')}` :
-                   filterType === 'month' ? format(selectedDate, 'MMMM yyyy') :
-                   filterType === 'dateRange' ? `${format(dateRange.from, 'd MMM')} - ${format(dateRange.to, 'd MMM yyyy')}` :
-                   format(selectedDate, 'd MMM yyyy')}
+
+                {/* Date nav */}
+                <div className="flex items-center gap-1 flex-1 min-w-0 justify-center">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 shrink-0"
+                    onClick={() => {
+                      const newDate = new Date(selectedDate);
+                      if (filterType === 'today' || filterType === 'custom') {
+                        newDate.setDate(newDate.getDate() - 1);
+                        handleDateFilterChange('custom', newDate);
+                      } else if (filterType === 'week') {
+                        newDate.setDate(newDate.getDate() - 7);
+                        handleDateFilterChange('week', newDate);
+                      } else if (filterType === 'month') {
+                        newDate.setMonth(newDate.getMonth() - 1);
+                        handleDateFilterChange('month', newDate);
+                      }
+                    }}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <div className="text-sm font-medium truncate text-center px-1">
+                    {filterType === 'today' ? format(selectedDate, 'EEE, d MMM yyyy') :
+                     filterType === 'custom' ? format(selectedDate, 'EEE, d MMM yyyy') :
+                     filterType === 'week' ? `${format(dateRange.from, 'd MMM')} – ${format(dateRange.to, 'd MMM yyyy')}` :
+                     filterType === 'month' ? format(selectedDate, 'MMMM yyyy') :
+                     filterType === 'dateRange' ? `${format(dateRange.from, 'd MMM')} – ${format(dateRange.to, 'd MMM yyyy')}` :
+                     format(selectedDate, 'd MMM yyyy')}
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 shrink-0"
+                    onClick={() => {
+                      const newDate = new Date(selectedDate);
+                      if (filterType === 'today' || filterType === 'custom') {
+                        newDate.setDate(newDate.getDate() + 1);
+                        handleDateFilterChange('custom', newDate);
+                      } else if (filterType === 'week') {
+                        newDate.setDate(newDate.getDate() + 7);
+                        handleDateFilterChange('week', newDate);
+                      } else if (filterType === 'month') {
+                        newDate.setMonth(newDate.getMonth() + 1);
+                        handleDateFilterChange('month', newDate);
+                      }
+                    }}
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
                 </div>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="h-9 w-9"
-                  onClick={() => {
-                    const newDate = new Date(selectedDate);
-                    if (filterType === 'today' || filterType === 'custom') {
-                      newDate.setDate(newDate.getDate() + 1);
-                      handleDateFilterChange('custom', newDate);
-                    } else if (filterType === 'week') {
-                      newDate.setDate(newDate.getDate() + 7);
-                      handleDateFilterChange('week', newDate);
-                    } else if (filterType === 'month') {
-                      newDate.setMonth(newDate.getMonth() + 1);
-                      handleDateFilterChange('month', newDate);
-                    }
-                  }}
-                >
-                  →
-                </Button>
               </div>
+
+              {/* Action icons */}
+              <UITooltipProvider delayDuration={200}>
+                <div className="flex items-center gap-1.5 justify-end shrink-0 border-l sm:pl-3">
+                  <UITooltip>
+                    <UITooltipTrigger asChild>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-9 w-9"
+                        onClick={handleDownloadPDF}
+                        aria-label="Download PDF"
+                      >
+                        <FileText className="h-4 w-4 text-red-600" />
+                      </Button>
+                    </UITooltipTrigger>
+                    <UITooltipContent>Download PDF</UITooltipContent>
+                  </UITooltip>
+                  <UITooltip>
+                    <UITooltipTrigger asChild>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="h-9 w-9"
+                        aria-label="Export CSV"
+                        onClick={() => {
+                          const dateISO = format(selectedDate, "yyyy-MM-dd");
+                          const esc = (v: any) => {
+                            const s = String(v ?? "");
+                            return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+                          };
+                          const rows: string[] = [
+                            ["Retailer", "Beat", "Payment", "Item", "Qty", "Unit", "Rate", "Amount"].join(","),
+                          ];
+                          const active = (rawOrders || []).filter(
+                            (o) => (o.status || "").toLowerCase() !== "replaced" && !o.replaced_by_order_id,
+                          );
+                          const byRetailer = new Map<string, { name: string; beat: string; payment: string; items: Map<string, { p: string; u: string; q: number; r: number; a: number }> }>();
+                          for (const o of active) {
+                            const key = o.retailer_id || o.retailer_name || "unknown";
+                            const name = o.retailer_name || "Unknown";
+                            const beat = o.beat_name || (o.retailer_id && retailerBeatMap.get(o.retailer_id)) || "—";
+                            const pm = (o.payment_method || "").toLowerCase();
+                            const payment = o.is_credit_order || pm === "credit" ? "Credit" : "Cash";
+                            let agg = byRetailer.get(key);
+                            if (!agg) { agg = { name, beat, payment, items: new Map() }; byRetailer.set(key, agg); }
+                            for (const it of o.order_items || []) {
+                              const p = (it.product_name || "").trim() || "Unknown";
+                              const u = (it.unit || "").trim() || "Pcs";
+                              const k = `${p}|${u.toLowerCase()}`;
+                              const cur = agg.items.get(k) || { p, u, q: 0, r: 0, a: 0 };
+                              cur.q += Number(it.quantity) || 0;
+                              cur.a += Number(it.total) || 0;
+                              cur.r = Number(it.rate) || cur.r;
+                              agg.items.set(k, cur);
+                            }
+                          }
+                          for (const r of byRetailer.values()) {
+                            for (const it of r.items.values()) {
+                              const qty = Number.isInteger(it.q) ? String(it.q) : it.q.toFixed(2).replace(/\.?0+$/, "");
+                              rows.push([r.name, r.beat, r.payment, it.p, qty, it.u, Math.round(it.r), Math.round(it.a)].map(esc).join(","));
+                            }
+                          }
+                          import("@/utils/fileDownloader").then((m) => m.downloadCSV(rows.join("\n"), `today-summary-${dateISO}.csv`));
+                        }}
+                      >
+                        <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                      </Button>
+                    </UITooltipTrigger>
+                    <UITooltipContent>Export CSV</UITooltipContent>
+                  </UITooltip>
+                  <UITooltip>
+                    <UITooltipTrigger asChild>
+                      <div>
+                        <ReportGenerator
+                          data={retailerReportData}
+                          generalReportData={generalReportData}
+                          selectedUserName={isManager ? selectedUserName : undefined}
+                          dateRange={
+                            filterType === 'today' ? format(selectedDate, 'MMM dd, yyyy') :
+                            filterType === 'week' ? `${format(dateRange.from, 'MMM dd')} - ${format(dateRange.to, 'MMM dd, yyyy')}` :
+                            filterType === 'lastWeek' ? `${format(dateRange.from, 'MMM dd')} - ${format(dateRange.to, 'MMM dd, yyyy')}` :
+                            filterType === 'month' ? format(selectedDate, 'MMMM yyyy') :
+                            filterType === 'dateRange' ? `${format(dateRange.from, 'MMM dd')} - ${format(dateRange.to, 'MMM dd, yyyy')}` :
+                            format(selectedDate, 'MMM dd, yyyy')
+                          }
+                          trigger={
+                            <Button variant="outline" size="icon" className="h-9 w-9" aria-label="Generate Report">
+                              <BarChart3 className="h-4 w-4 text-primary" />
+                            </Button>
+                          }
+                        />
+                      </div>
+                    </UITooltipTrigger>
+                    <UITooltipContent>Generate Report</UITooltipContent>
+                  </UITooltip>
+                </div>
+              </UITooltipProvider>
             </div>
           </CardContent>
         </Card>
 
-        {/* Action Buttons */}
-        <div className="grid grid-cols-2 gap-2">
-          <Button 
-            onClick={handleDownloadPDF}
-            className="flex items-center gap-2 text-xs sm:text-sm"
-          >
-            <Download size={16} />
-            <span className="hidden sm:inline">Download PDF</span>
-            <span className="sm:hidden">PDF</span>
-          </Button>
-          <ReportGenerator 
-            data={retailerReportData}
-            generalReportData={generalReportData}
-            selectedUserName={isManager ? selectedUserName : undefined}
-            dateRange={
-              filterType === 'today' ? format(selectedDate, 'MMM dd, yyyy') :
-              filterType === 'week' ? `${format(dateRange.from, 'MMM dd')} - ${format(dateRange.to, 'MMM dd, yyyy')}` :
-              filterType === 'lastWeek' ? `${format(dateRange.from, 'MMM dd')} - ${format(dateRange.to, 'MMM dd, yyyy')}` :
-              filterType === 'month' ? format(selectedDate, 'MMMM yyyy') :
-              filterType === 'dateRange' ? `${format(dateRange.from, 'MMM dd')} - ${format(dateRange.to, 'MMM dd, yyyy')}` :
-              format(selectedDate, 'MMM dd, yyyy')
-            }
-          />
-        </div>
+
 
         {/* Selected Period Information - Beat on top, times below */}
         <Card className="shadow-card">
@@ -2298,7 +2537,7 @@ export const TodaySummary = () => {
                 className="text-center p-4 bg-primary/10 rounded-lg cursor-pointer hover:bg-primary/20 transition overflow-hidden"
               >
                 <div className="text-xl font-bold text-primary break-words">
-                  {loading ? "Loading..." : `₹${Math.round(summaryData.totalOrderValue).toLocaleString('en-IN')}`}
+                  {loading ? "Loading..." : `${fmtMoney(Math.round(summaryData.totalOrderValue))}`}
                 </div>
                 <div className="text-xs text-muted-foreground mt-1">Total Order Value</div>
               </div>
@@ -2327,7 +2566,7 @@ export const TodaySummary = () => {
               </div>
               <div className="text-center p-3 bg-muted rounded-lg">
                 <div className="text-lg font-bold">
-                  {loading ? "Loading..." : `₹${Math.round(summaryData.avgOrderValue).toLocaleString('en-IN')}`}
+                  {loading ? "Loading..." : `${fmtMoney(Math.round(summaryData.avgOrderValue))}`}
                 </div>
                 <div className="text-sm text-muted-foreground">Avg Order Value</div>
               </div>
@@ -2575,7 +2814,7 @@ export const TodaySummary = () => {
                 <div key={retailer.name} className="flex items-center justify-between p-3 bg-muted/50 rounded-lg">
                   <div className="font-semibold">{retailer.name}</div>
                   <div className="text-right">
-                    <div className="font-bold text-success">₹{Math.round(retailer.orderValue).toLocaleString('en-IN')}</div>
+                    <div className="font-bold text-success">{fmtMoney(Math.round(retailer.orderValue))}</div>
                     <div className="text-xs text-muted-foreground">#{index + 1}</div>
                   </div>
                 </div>
@@ -2584,6 +2823,16 @@ export const TodaySummary = () => {
             </div>
           </CardContent>
         </Card>
+
+        {/* Retailers Drill-down */}
+        <RetailersDrilldown
+          orders={rawOrders}
+          loading={loading}
+          dateISO={format(selectedDate, "yyyy-MM-dd")}
+          retailerBeatMap={retailerBeatMap}
+        />
+
+
 
         {/* Joint Sales Highlight Section */}
         {jointSalesData && (
@@ -2618,7 +2867,7 @@ export const TodaySummary = () => {
                 </div>
                 <div className="text-center p-3 bg-green-100 rounded-lg">
                   <div className="text-lg font-bold text-green-700">
-                    ₹{Math.round(jointSalesData.orderIncrease).toLocaleString('en-IN')}
+                    {fmtMoney(Math.round(jointSalesData.orderIncrease))}
                   </div>
                   <div className="text-xs text-green-600">Order Increase</div>
                 </div>
@@ -2662,7 +2911,7 @@ export const TodaySummary = () => {
                       <div className="text-muted-foreground text-xs line-clamp-1">{feedback.impact}</div>
                       {feedback.orderIncrease > 0 && (
                         <div className="text-green-600 font-medium text-xs mt-1">
-                          +₹{Math.round(feedback.orderIncrease).toLocaleString('en-IN')} increase
+                          +{fmtMoney(Math.round(feedback.orderIncrease))} increase
                         </div>
                       )}
                     </div>
@@ -2711,7 +2960,7 @@ export const TodaySummary = () => {
                    <TableRow key={p.name}>
                      <TableCell className="font-medium">{p.name}</TableCell>
                      <TableCell className="text-right">{p.qtyFormatted}</TableCell>
-                     <TableCell className="text-right">₹{Math.round(p.revenue).toLocaleString('en-IN')}</TableCell>
+                     <TableCell className="text-right">{fmtMoney(Math.round(p.revenue))}</TableCell>
                    </TableRow>
                  ))
                )}
@@ -2776,7 +3025,7 @@ export const TodaySummary = () => {
                           ))}
                         </Pie>
                         <Tooltip 
-                          formatter={(value: number) => [`₹${value.toLocaleString('en-IN')}`, 'Amount']}
+                          formatter={(value: number) => [`${fmtMoney(value)}`, 'Amount']}
                           contentStyle={{ 
                             backgroundColor: 'hsl(var(--card))',
                             border: '1px solid hsl(var(--border))',
@@ -2814,7 +3063,7 @@ export const TodaySummary = () => {
                           </div>
                           <div className="text-right">
                             <div className="text-sm font-bold" style={{ color: item.color }}>
-                              ₹{item.amount.toLocaleString('en-IN')}
+                              {fmtMoney(item.amount)}
                             </div>
                             <div className="text-[10px] text-muted-foreground">
                               {item.count} {item.count === 1 ? 'order' : 'orders'}
@@ -2832,10 +3081,9 @@ export const TodaySummary = () => {
                     <div className="text-center p-3 bg-success/10 rounded-lg">
                       <div className="text-xs text-muted-foreground mb-1">Cash in Hand</div>
                       <div className="text-lg font-bold text-success">
-                        ₹{paymentMethodBreakdown
+                        {fmtMoney(paymentMethodBreakdown
                           .filter(p => !['credit'].includes(p.method.toLowerCase()))
-                          .reduce((sum, p) => sum + p.amount, 0)
-                          .toLocaleString('en-IN')}
+                          .reduce((sum, p) => sum + p.amount, 0))}
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">
                         (Cash + UPI + NEFT + Cheque)
@@ -2844,10 +3092,9 @@ export const TodaySummary = () => {
                     <div className="text-center p-3 bg-destructive/10 rounded-lg">
                       <div className="text-xs text-muted-foreground mb-1">Credit (Pending)</div>
                       <div className="text-lg font-bold text-destructive">
-                        ₹{paymentMethodBreakdown
+                        {fmtMoney(paymentMethodBreakdown
                           .filter(p => p.method.toLowerCase() === 'credit')
-                          .reduce((sum, p) => sum + p.amount, 0)
-                          .toLocaleString('en-IN')}
+                          .reduce((sum, p) => sum + p.amount, 0))}
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">
                         To be collected
@@ -2857,7 +3104,7 @@ export const TodaySummary = () => {
                   <div className="mt-3 text-center p-3 bg-primary/10 rounded-lg">
                     <div className="text-xs text-muted-foreground mb-1">Total Order Value</div>
                     <div className="text-xl font-bold text-primary">
-                      ₹{paymentMethodBreakdown.reduce((sum, p) => sum + p.amount, 0).toLocaleString('en-IN')}
+                      {fmtMoney(paymentMethodBreakdown.reduce((sum, p) => sum + p.amount, 0))}
                     </div>
                   </div>
                 </div>
@@ -2909,7 +3156,7 @@ export const TodaySummary = () => {
               {dialogContentType === "products" && (
                 <div className="space-y-3">
                   <div className="text-sm text-muted-foreground">
-                    Total: ₹{Math.round(productGroupedOrders.reduce((sum, p) => sum + p.value, 0)).toLocaleString('en-IN')} • {productGroupedOrders.length} products
+                    Total: {fmtMoney(Math.round(productGroupedOrders.reduce((sum, p) => sum + p.value, 0)))} • {productGroupedOrders.length} products
                   </div>
                   <Table>
                     <TableHeader>
@@ -2925,7 +3172,7 @@ export const TodaySummary = () => {
                           <TableRow key={idx}>
                             <TableCell className="font-medium">{p.product}</TableCell>
                             <TableCell className="text-right">{p.kgFormatted}</TableCell>
-                            <TableCell className="text-right">₹{Math.round(p.value).toLocaleString('en-IN')}</TableCell>
+                            <TableCell className="text-right">{fmtMoney(Math.round(p.value))}</TableCell>
                           </TableRow>
                         ))
                       ) : (
@@ -2943,7 +3190,7 @@ export const TodaySummary = () => {
               {dialogContentType === "orders" && (
                 <div className="space-y-3">
                   <div className="text-sm text-muted-foreground">
-                    Total: ₹{Math.round(orders.reduce((sum, o) => sum + o.amount, 0)).toLocaleString('en-IN')} • {orders.length} orders
+                    Total: {fmtMoney(Math.round(orders.reduce((sum, o) => sum + o.amount, 0)))} • {orders.length} orders
                   </div>
                   <Table>
                     <TableHeader>
@@ -2958,7 +3205,7 @@ export const TodaySummary = () => {
                         <TableRow key={idx}>
                           <TableCell className="font-medium">{o.retailer}</TableCell>
                           <TableCell className="text-right">{o.kgFormatted}</TableCell>
-                          <TableCell className="text-right">₹{Math.round(o.amount).toLocaleString('en-IN')}</TableCell>
+                          <TableCell className="text-right">{fmtMoney(Math.round(o.amount))}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -2971,19 +3218,19 @@ export const TodaySummary = () => {
                   <div className="grid grid-cols-3 gap-3 mb-4">
                     <div className="text-center p-3 bg-primary/10 rounded-lg overflow-hidden">
                       <div className="text-sm font-bold text-primary whitespace-nowrap">
-                        ₹{Math.round(orders.reduce((sum, o) => sum + o.amount, 0)).toLocaleString('en-IN')}
+                        {fmtMoney(Math.round(orders.reduce((sum, o) => sum + o.amount, 0)))}
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">Total</div>
                     </div>
                     <div className="text-center p-3 bg-destructive/10 rounded-lg overflow-hidden">
                       <div className="text-sm font-bold text-destructive whitespace-nowrap">
-                        ₹{Math.round(orders.reduce((sum, o) => sum + o.creditAmount, 0)).toLocaleString('en-IN')}
+                        {fmtMoney(Math.round(orders.reduce((sum, o) => sum + o.creditAmount, 0)))}
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">Credit</div>
                     </div>
                     <div className="text-center p-3 bg-success/10 rounded-lg overflow-hidden">
                       <div className="text-sm font-bold text-success whitespace-nowrap">
-                        ₹{Math.round(orders.reduce((sum, o) => sum + o.cashInHand, 0)).toLocaleString('en-IN')}
+                        {fmtMoney(Math.round(orders.reduce((sum, o) => sum + o.cashInHand, 0)))}
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">Amount Collected</div>
                     </div>
@@ -3004,12 +3251,12 @@ export const TodaySummary = () => {
                           orders.map((o, idx) => (
                             <TableRow key={idx}>
                               <TableCell className="font-medium">{o.retailer}</TableCell>
-                              <TableCell className="text-right">₹{Math.round(o.amount).toLocaleString('en-IN')}</TableCell>
+                              <TableCell className="text-right">{fmtMoney(Math.round(o.amount))}</TableCell>
                               <TableCell className="text-right text-warning">
-                                {o.creditAmount > 0 ? `₹${Math.round(o.creditAmount).toLocaleString('en-IN')}` : '-'}
+                                {o.creditAmount > 0 ? `${fmtMoney(Math.round(o.creditAmount))}` : '-'}
                               </TableCell>
                               <TableCell className="text-right text-success">
-                                ₹{Math.round(o.cashInHand).toLocaleString('en-IN')}
+                                {fmtMoney(Math.round(o.cashInHand))}
                               </TableCell>
                               <TableCell className="text-center">
                                 <Badge variant="outline" className="text-xs">
@@ -3046,7 +3293,7 @@ export const TodaySummary = () => {
                           <TableRow key={idx}>
                             <TableCell className="font-medium">{v.retailer}</TableCell>
                             <TableCell className="text-right text-success font-semibold">
-                              ₹{Math.round(v.totalValue || 0).toLocaleString('en-IN')}
+                              {fmtMoney(Math.round(v.totalValue || 0))}
                             </TableCell>
                           </TableRow>
                         ))}

@@ -152,7 +152,7 @@ export default function NetworkChildDetail() {
   return (
     <div className="p-4 md:p-6 space-y-4">
       {/* Header */}
-      <div className="flex items-center gap-3">
+      <div className="dms-page-header flex items-center gap-3">
         <Button variant="ghost" size="icon" onClick={() => navigate("/distributor-portal/network")}>
           <ArrowLeft className="h-5 w-5" />
         </Button>

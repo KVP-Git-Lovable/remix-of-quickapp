@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -190,7 +191,7 @@ export const CreateNewVisitModal = ({ isOpen, onClose, onVisitCreated, initialDa
     try {
       const { data: profiles, error } = await supabase
         .from('profiles')
-        .select('id, full_name, username')
+        .select('id, full_name, username').match(ACTIVE_PROFILE)
         .neq('id', user?.id || '');
 
       if (error) throw error;

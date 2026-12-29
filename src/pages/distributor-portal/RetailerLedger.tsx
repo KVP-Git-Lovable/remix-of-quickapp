@@ -126,7 +126,7 @@ const RetailerLedger = () => {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="dms-page-header flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold">Retailer Ledger</h1>
           <p className="text-sm text-muted-foreground">Outstanding balances & payment tracking</p>

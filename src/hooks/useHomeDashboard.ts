@@ -296,17 +296,17 @@ export const useHomeDashboard = (userId: string | undefined, selectedDate: Date 
     try {
       // STEP 1: Load from offline storage cache immediately (only for today)
       if (isToday) {
-        // ATTENDANCE LOCK CHECK: Skip cache lookup if attendance already locked
-        let todayAttendance = null;
-        if (attendanceLockedRef.current && lockedAttendanceRef.current) {
-          console.log('[useHomeDashboard] 🔒 Using locked attendance - skipping cache lookup');
-          todayAttendance = lockedAttendanceRef.current;
-        }
-        
+        // ATTENDANCE LOCK CHECK: only a lock that already carries a check-out
+        // is final. A check-in-only lock must still read the cache, or an
+        // offline check-out stored there can never reach the home card.
+        const dayEndedLock =
+          attendanceLockedRef.current && !!lockedAttendanceRef.current?.check_out_time;
+        let todayAttendance = dayEndedLock ? lockedAttendanceRef.current : null;
+
         const [cachedBeatPlans, cachedVisits, cachedAttendance, cachedRetailers] = await Promise.all([
           offlineStorage.getAll<any>(STORES.BEAT_PLANS),
           offlineStorage.getAll<any>(STORES.VISITS),
-          attendanceLockedRef.current ? Promise.resolve([]) : offlineStorage.getAll<any>(STORES.ATTENDANCE),
+          dayEndedLock ? Promise.resolve([]) : offlineStorage.getAll<any>(STORES.ATTENDANCE),
           offlineStorage.getAll<any>(STORES.RETAILERS)
         ]);
 
@@ -317,18 +317,18 @@ export const useHomeDashboard = (userId: string | undefined, selectedDate: Date 
           (v: any) => v.user_id === userId && v.planned_date === dateStr
         );
         
-        // Only look up attendance from cache if not locked
-        if (!attendanceLockedRef.current) {
-          todayAttendance = cachedAttendance.find(
+        // Only look up attendance from cache while the day is still open
+        if (!dayEndedLock) {
+          const cached = cachedAttendance.find(
             (a: any) => a.user_id === userId && a.date === dateStr
           );
-          
-          // Lock if we found valid attendance
+          // An empty cache must not wipe a locked check-in
+          todayAttendance = cached || lockedAttendanceRef.current || null;
+
           if (todayAttendance?.check_in_time) {
             attendanceLockedRef.current = true;
             lockedAttendanceRef.current = todayAttendance;
             setLockedAttendance(todayAttendance);
-            console.log('[useHomeDashboard] 🔒 Attendance locked after cache load');
           }
         }
         const completed = todayVisits.filter((v: any) => v.status === 'completed' || v.status === 'productive').length;
@@ -367,13 +367,22 @@ export const useHomeDashboard = (userId: string | undefined, selectedDate: Date 
         const beatPlanRes: any = await supabase.from('beat_plans').select('*').eq('user_id', userId).eq('plan_date', dateStr);
         const visitsRes: any = await supabase.from('visits').select('*').eq('user_id', userId).eq('planned_date', dateStr);
         
-        // ATTENDANCE LOCK: Skip Supabase query if attendance already locked
+        // ATTENDANCE LOCK: the lock exists so a query that comes back empty
+        // cannot drop the card back to "day not started". It must NOT outlive
+        // the check-out. The snapshot is taken at check-in, when
+        // check_out_time is still null, so skipping the query here left the
+        // home card advertising "End My Day" for the rest of the day even
+        // after the day had been ended. Once the locked record itself carries
+        // a check-out there is nothing left to protect, so serve the lock
+        // only until then, and never let an empty result erase a check-in.
         let attendanceRes: any = { data: null };
-        if (attendanceLockedRef.current && lockedAttendanceRef.current) {
-          console.log('[useHomeDashboard] 🔒 Using locked attendance - skipping Supabase query');
+        if (attendanceLockedRef.current && lockedAttendanceRef.current?.check_out_time) {
           attendanceRes = { data: lockedAttendanceRef.current };
         } else {
           attendanceRes = await supabase.from('attendance').select('*').eq('user_id', userId).eq('date', dateStr).maybeSingle();
+          if (!attendanceRes?.data && lockedAttendanceRef.current) {
+            attendanceRes = { data: lockedAttendanceRef.current };
+          }
         }
         const ordersRes: any = await supabase.from('orders').select('*').eq('user_id', userId).eq('status', 'confirmed')
           .gte('created_at', `${dateStr}T00:00:00.000Z`).lte('created_at', `${dateStr}T23:59:59.999Z`);
@@ -395,12 +404,15 @@ export const useHomeDashboard = (userId: string | undefined, selectedDate: Date 
         const newRetailers = newRetailersRes.data || [];
         const leave = leaveRes.data;
         
-        // Lock attendance if we got valid data from network (and not already locked)
-        if (!attendanceLockedRef.current && attendance?.check_in_time) {
+        // Lock attendance if we got valid data from network. Also re-lock when
+        // the fetched record has ended a day the locked snapshot still thinks
+        // is running -- without this the stale check-in snapshot wins forever.
+        const lockIsStale =
+          !!attendance?.check_out_time && !lockedAttendanceRef.current?.check_out_time;
+        if (attendance?.check_in_time && (!attendanceLockedRef.current || lockIsStale)) {
           attendanceLockedRef.current = true;
           lockedAttendanceRef.current = attendance;
           setLockedAttendance(attendance);
-          console.log('[useHomeDashboard] 🔒 Attendance locked after network fetch');
         }
         
         // CRITICAL: Merge orders from offline sources (snapshot + offline storage) with DB orders
@@ -708,10 +720,14 @@ export const useHomeDashboard = (userId: string | undefined, selectedDate: Date 
     });
 
     setData(prev => {
-      // CRITICAL: Use locked attendance if available, otherwise preserve existing
-      const finalAttendance = attendanceLockedRef.current 
-        ? lockedAttendanceRef.current 
-        : (todayAttendance || prev.todayData.attendance);
+      // Prefer whichever record knows the day has ended; a check-in-only lock
+      // must not override a fresher record that carries the check-out.
+      const lockedAtt = attendanceLockedRef.current ? lockedAttendanceRef.current : null;
+      const freshAtt = todayAttendance || prev.todayData.attendance;
+      const finalAttendance =
+        lockedAtt?.check_out_time ? lockedAtt
+        : freshAtt?.check_out_time ? freshAtt
+        : (lockedAtt || freshAtt);
       
       return {
         ...prev,
@@ -847,6 +863,8 @@ export const useHomeDashboard = (userId: string | undefined, selectedDate: Date 
     // Handle immediate attendance lock when marked
     const handleAttendanceMarked = (event: CustomEvent) => {
       const attendanceRecord = event.detail;
+      // Fires for both ends of the day: the check-out payload carries
+      // check_out_time, which replaces the check-in snapshot in the lock.
       if (attendanceRecord?.check_in_time) {
         attendanceLockedRef.current = true;
         lockedAttendanceRef.current = attendanceRecord;

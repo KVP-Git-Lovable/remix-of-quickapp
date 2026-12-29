@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
+import { filterActiveSubordinateRows } from '@/lib/activeUserFilter';
 
 export interface Subordinate {
   subordinate_user_id: string;
@@ -41,7 +42,10 @@ export const useSubordinates = (): UseSubordinatesReturn => {
         throw error;
       }
 
-      return (data || []) as Subordinate[];
+      // Hide inactive users from downstream "assign new work" pickers. This RPC is
+      // also used inside RLS/report scoping elsewhere, so we filter here at the
+      // consumption layer rather than in the RPC itself.
+      return filterActiveSubordinateRows((data || []) as Subordinate[]);
     },
     enabled: !!user?.id,
     staleTime: 5 * 60 * 1000, // Cache for 5 minutes

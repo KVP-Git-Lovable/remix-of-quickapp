@@ -410,7 +410,7 @@ serve(async (req) => {
     console.error('Error creating user:', error);
     return new Response(
       JSON.stringify({ 
-        error: error.message || 'Failed to create user' 
+        error: error instanceof Error ? error.message || 'Failed to create user' : 'Failed to create user'
       }),
       { 
         status: 500, 

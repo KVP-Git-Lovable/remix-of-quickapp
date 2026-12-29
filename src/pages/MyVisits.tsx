@@ -7,10 +7,12 @@ import { ModuleHelpButton } from "@/components/help/ModuleHelpButton";
 
 import { CompactMultiUserSelector } from "@/components/CompactMultiUserSelector";
 import { PointsDetailsModal } from "@/components/PointsDetailsModal";
+import { CollectTodayDrawer } from "@/components/CollectTodayDrawer";
 import { format, startOfWeek, addDays, isSameDay, startOfMonth, endOfMonth, addWeeks, subWeeks, differenceInDays } from "date-fns";
 import { SearchInput } from "@/components/SearchInput";
 import { VoiceSearchButton } from "@/components/VoiceSearchButton";
 import { VisitCard } from "@/components/VisitCard";
+import { DistributorVisitsTable } from "@/components/distributor/DistributorVisitsTable";
 import { VirtualizedVisitList } from "@/components/VirtualizedVisitList";
 import { CreateNewVisitModal } from "@/components/CreateNewVisitModal";
 import { VisitFilters, FilterOptions } from "@/components/VisitFilters";
@@ -54,19 +56,12 @@ import { ActivityEventsTable } from "@/components/ActivityEventsTable";
 
 import { ActivityVisitDetail } from "@/components/ActivityVisitDetail";
 import { useActivityVisits } from "@/hooks/useActivityVisits";
-import { useChurnRisk, type ChurnRow } from "@/hooks/useChurnRisk";
+import { useRetailerInsights } from "@/hooks/useRetailerInsights";
 import { useVisitOptimizerInsights, type RouteStop } from "@/hooks/useVisitOptimizerInsights";
 import { useSalesCoachInsights, type CoachRow } from "@/hooks/useSalesCoachInsights";
 import { prefetchPitchSuggestions } from "@/utils/pitchSuggestionsCache";
 import { VisitOptimizerRouteCard } from "@/components/VisitOptimizerRouteCard";
 import type { VisitAiInsight } from "@/components/VisitCard";
-
-// UI display bar only: which detected declines are worth surfacing on a
-// visit card. Unrelated to (and must never alter) the Churn Detector's own
-// calculation — tune the single number here.
-const CHURN_INSIGHT_THRESHOLD = 30;
-// Newly created retailers are excluded from churn nudges for this long.
-const CHURN_INSIGHT_MIN_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 
 const inrCompact = (n: number) =>
   `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
@@ -80,18 +75,6 @@ const wordingIndex = (key: string, variants: number) => {
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
   return h % variants;
 };
-
-function churnInsightLine(r: ChurnRow): string {
-  const drop = `${r.dropPct}% (${inrCompact(r.priorValue)} → ${inrCompact(r.recentValue)})`;
-  // Simple, everyday Indian English — short sentences, no idioms. Wording
-  // only; the figures come from the agent unchanged.
-  const variants = [
-    `Orders from this shop have come down ${drop} in the last 30 days. One good visit today can bring them back!`,
-    `This shop is ordering less now — down ${drop} in 30 days. Please visit and ask what they need!`,
-    `Earlier this shop ordered more. Now orders are down ${drop} in 30 days. A visit today will help!`,
-  ];
-  return variants[wordingIndex(r.retailerId, variants.length)];
-}
 
 function routeInsightLine(s: RouteStop): string {
   // Prefer the AI-written line stored on the stop by the Visit Optimiser run.
@@ -297,6 +280,12 @@ export const MyVisits = () => {
   
   const [initialRetailerOrder, setInitialRetailerOrder] = useState<string[]>([]);
   const [pointsEarnedToday, setPointsEarnedToday] = useState(0);
+  /* What this round still has to collect. Read from get_collection_worklist,
+     which sources retailers.pending_amount - the same column the retailer
+     card and the All Pending Payments page read - so the three agree. */
+  const [collectTotal, setCollectTotal] = useState(0);
+  const [collectShops, setCollectShops] = useState(0);
+  const [collectOpen, setCollectOpen] = useState(false);
   const [pointsDetailsList, setPointsDetailsList] = useState<Array<{ retailerName: string; points: number; visitId: string | null }>>([]);
   const [isPointsDialogOpen, setIsPointsDialogOpen] = useState(false);
   const [showClearCacheDialog, setShowClearCacheDialog] = useState(false);
@@ -438,18 +427,14 @@ export const MyVisits = () => {
     items: [],
   });
 
-  // Stored Churn Detector result, consumed AS-IS via useChurnRisk (its own
-  // policy governs any first run — this page never triggers the agent itself).
-  const { result: churnResult } = useChurnRisk();
-  const churnByRetailer = useMemo(() => {
-    const map = new Map<string, ChurnRow>();
-    (churnResult?.rows ?? []).forEach((r) => {
-      if (r.retailerId) map.set(String(r.retailerId), r);
-    });
-    return map;
-  }, [churnResult]);
+  // AI Retailer Insight — from Retailer Overview + Payments figures only.
+  const insightTargets = useMemo(
+    () => (optimizedRetailers ?? []).map((r: any) => ({ id: String(r.id), name: r.name || "This store" })),
+    [optimizedRetailers],
+  );
+  const retailerInsightByRetailer = useRetailerInsights(insightTargets);
 
-  // Visit Optimiser (today's scored stops + newcomer pitch lines) and Sales
+  // Visit Optimiser (today's scored stops) and Sales
   // Coach (per-retailer 30d product mix), consumed from their stored runs
   // (display only — the hooks own any run policy, this page never triggers).
   // When viewing self on today, the FULL displayed retailer set is passed
@@ -463,7 +448,6 @@ export const MyVisits = () => {
     return [...new Set(optimizedRetailers.map((r: any) => String(r.id)).filter(Boolean))].sort();
   }, [isViewingSelf, selectedDate, optimizedRetailers]);
   const {
-    newRetailers: newcomerRows,
     stops: routeStops,
     totalKm: routeTotalKm,
     routeNote,
@@ -489,13 +473,6 @@ export const MyVisits = () => {
       else sessionStorage.removeItem(key);
     } catch { /* ignore */ }
   }, []);
-  const newcomerByRetailer = useMemo(() => {
-    const map = new Map<string, string>();
-    newcomerRows.forEach((n) => {
-      if (n.retailerId && n.line) map.set(String(n.retailerId), n.line);
-    });
-    return map;
-  }, [newcomerRows]);
   const stopByRetailer = useMemo(() => {
     const map = new Map<string, RouteStop>();
     routeStops.forEach((s) => {
@@ -588,29 +565,20 @@ export const MyVisits = () => {
         status = 'planned';
       }
       
-      // Churn nudge (display only): retailer flagged by the stored Churn
-      // Detector run, drop at/above the UI threshold, and not newly created.
-      // One AI insight per card, most specific first: new retailer (AI pitch
-      // line) → churn nudge → today's Visit Optimiser stop → Sales Coach
-      // product-mix tip. All lines derive from the stored agent runs.
+      // One AI insight per card: the Retailer Overview/Payments insight only
+      // (same rules for new and existing retailers — no newcomer pitch line;
+      // stores without a qualifying insight show no banner at all).
       const rid = String(retailer.id);
-      const churnRow = churnByRetailer.get(rid);
-      const isNewRetailer =
-        retailer.created_at &&
-        Date.now() - new Date(retailer.created_at).getTime() < CHURN_INSIGHT_MIN_AGE_MS;
-      const newcomerLine = newcomerByRetailer.get(rid);
+      const retailerInsightLine = retailerInsightByRetailer.get(rid);
       // Stop ranks are day-specific — only meaningful when viewing today.
       const stop = selectedDate === getLocalTodayDate() ? stopByRetailer.get(rid) : undefined;
       const coach = coachByRetailer.get(rid);
-      const aiInsight: VisitAiInsight | undefined = newcomerLine
-        ? { kind: "new", line: newcomerLine }
-        : churnRow && churnRow.dropPct >= CHURN_INSIGHT_THRESHOLD && !isNewRetailer
-          ? { kind: "churn", line: churnInsightLine(churnRow) }
-          : stop
-            ? { kind: "route", line: routeInsightLine(stop) }
-            : coach
-              ? { kind: "coach", line: coachInsightLine(coach) }
-              : undefined;
+      // Route/coach banners intentionally hidden: stores without a qualifying
+      // Retailer Insight show no banner at all.
+      void stop; void coach;
+      const aiInsight: VisitAiInsight | undefined = retailerInsightLine
+        ? { kind: "retailer", line: retailerInsightLine }
+        : undefined;
 
       return {
         id: retailer.id,
@@ -658,7 +626,7 @@ export const MyVisits = () => {
       prevRetailersRef.current = { user: selectedViewUserId, date: selectedDate, items: transformedRetailers };
     });
     return transformedRetailers;
-  }, [optimizedRetailers, optimizedVisits, optimizedOrders, selectedDate, selectedViewUserId, churnByRetailer, newcomerByRetailer, stopByRetailer, coachByRetailer]);
+  }, [optimizedRetailers, optimizedVisits, optimizedOrders, selectedDate, selectedViewUserId, retailerInsightByRetailer, stopByRetailer, coachByRetailer]);
 
   // Warm the AI Pitch Suggestions cache for the day's retailers as soon as
   // they appear in the visits list, so the Order Entry card renders
@@ -1202,7 +1170,7 @@ export const MyVisits = () => {
           address: retailer.address,
           phone: retailer.phone || '',
           contactName: retailer.contact_name || '',
-          retailerCategory: retailer.category || 'Category A',
+          retailerCategory: retailer.category || '',
           priority: retailer.priority || 'medium',
           status,
           visitType,
@@ -1579,6 +1547,28 @@ export const MyVisits = () => {
   const productiveVisits   = progressStats.productive + actProductive;
   const unproductiveVisits = progressStats.unproductive + actUnproductive;
   const totalPlannedVisits = progressStats.totalPlanned + actTotal; // Total planned (doesn't change)
+  const loadCollectTotal = useCallback(async () => {
+    const who = activityViewUserId;
+    if (!who || !selectedDate) { setCollectTotal(0); setCollectShops(0); return; }
+    try {
+      const { data, error } = await (supabase as any).rpc("get_collection_worklist", {
+        p_date: selectedDate,
+        p_user_id: who,
+      });
+      if (error) throw error;
+      const list = (data as any[]) || [];
+      setCollectTotal(list.reduce((s, r) => s + Number(r.pending_amount || 0), 0));
+      setCollectShops(list.length);
+    } catch (e) {
+      // Non-fatal: the rest of the day's progress still works without this tile.
+      console.error("[MyVisits] could not load the collection total", e);
+      setCollectTotal(0);
+      setCollectShops(0);
+    }
+  }, [selectedDate, activityViewUserId]);
+
+  useEffect(() => { loadCollectTotal(); }, [loadCollectTotal]);
+
   const totalOrderValue = progressStats.totalOrderValue;
   // Teammate breakdown (shared beats). Only renders sub-labels when > 0.
   const teamProductive = (progressStats as any).teamProductive || 0;
@@ -1899,9 +1889,36 @@ export const MyVisits = () => {
                  <div className="text-base sm:text-xl font-bold text-amber-600 leading-tight">{pointsEarnedToday}</div>
                  <div className="text-[9px] sm:text-xs text-amber-600/80 font-medium mt-1 leading-tight">{t('visits.pointsEarned')}</div>
                </button>
+
+               {/* Row 4: what this round owes. Full width because it is the one
+                   tile a rep acts on rather than reads - it opens the shops
+                   planned for this day that still owe money. */}
+               <button
+                 onClick={() => setCollectOpen(true)}
+                 disabled={collectShops === 0}
+                 className="col-span-2 flex min-h-[70px] flex-col items-center justify-center rounded-lg border border-destructive/20 bg-gradient-to-r from-destructive/10 to-destructive/5 p-2 text-center transition-all hover:from-destructive/15 hover:to-destructive/10 disabled:cursor-default disabled:opacity-60 disabled:hover:from-destructive/10 sm:min-h-[85px] sm:p-3"
+               >
+                 <div className="text-base font-bold leading-tight text-destructive sm:text-xl">{formatMoney(Math.round(collectTotal))}</div>
+                 <div className="mt-1 text-[9px] font-medium leading-tight text-destructive/80 sm:text-xs">
+                   To Collect Today
+                 </div>
+                 <div className="mt-0.5 text-[9px] leading-tight text-destructive/70 sm:text-[10px]">
+                   {collectShops === 0
+                     ? "nothing outstanding on this round"
+                     : `${collectShops} shop${collectShops === 1 ? "" : "s"} on this round · tap to collect`}
+                 </div>
+               </button>
              </div>
            </CardContent>
         </Card>}
+
+        <CollectTodayDrawer
+          open={collectOpen}
+          onOpenChange={setCollectOpen}
+          date={selectedDate}
+          userId={activityViewUserId}
+          onCollected={loadCollectTotal}
+        />
 
         {/* Insights Panel - Target vs Actual & Priority Retailers */}
         {showInsightsTarget && <InsightsPanel
@@ -2009,6 +2026,7 @@ export const MyVisits = () => {
           {/* Activity Events Table - shown above visit list, ONLY after parent data loads to prevent flicker */}
           {hasLoadedOnce && (isViewingSelf ? user?.id : selectedUserIds[0]) && (
             <ActivityEventsTable
+              canEditEvent={can('action_activity_edit', 'edit')}
               userId={isViewingSelf ? user!.id : selectedUserIds[0]}
               selectedDate={selectedDate}
               onActivitiesLoaded={(count) => setHasActivities(count > 0)}
@@ -2028,6 +2046,17 @@ export const MyVisits = () => {
                 remarks: row.remarks ?? null,
                 plannedDate: row.activity_date,
               })}
+            />
+          )}
+
+          {/* Distributor visits — their own section, because this page's card
+              list is built around retailers, beats and beat points. */}
+          {hasLoadedOnce && (isViewingSelf ? user?.id : selectedUserIds[0]) && (
+            <DistributorVisitsTable
+              userId={isViewingSelf ? user?.id : selectedUserIds[0]}
+              selectedDate={selectedDate}
+              readOnly={!isViewingSelf}
+              onChanged={() => window.dispatchEvent(new CustomEvent('visitDataChanged'))}
             />
           )}
 

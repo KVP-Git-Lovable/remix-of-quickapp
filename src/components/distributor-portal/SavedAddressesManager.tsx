@@ -10,12 +10,20 @@ import { Plus, Pencil, Trash2, MapPin } from 'lucide-react';
 import { toast } from 'sonner';
 import AddressFormFields, { type AddressValue } from '@/components/common/AddressFormFields';
 import LocationCaptureButton from '@/components/common/LocationCaptureButton';
-import { useSavedAddresses, type SavedAddress, type SavedAddressInput } from '@/hooks/useSavedAddresses';
+import { useSavedAddresses, addressMatchesType, type SavedAddress, type SavedAddressInput, type AddressType } from '@/hooks/useSavedAddresses';
 
 interface Props {
   distributorId: string;
   trigger?: React.ReactNode;
   onChanged?: () => void;
+  /**
+   * Which list this manager shows and creates into. Defaults to 'shipping',
+   * so the existing order-flow caller is unchanged. Entries marked 'both'
+   * show in either list.
+   */
+  addressType?: AddressType;
+  /** Render the list inline (for a settings page) instead of behind a dialog. */
+  inline?: boolean;
 }
 
 const emptyAddress: AddressValue = {
@@ -23,8 +31,13 @@ const emptyAddress: AddressValue = {
   landmark: '', contact_person: '', contact_phone: '',
 };
 
-export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Props) => {
-  const { addresses, loading, create, update, remove } = useSavedAddresses(distributorId);
+export const SavedAddressesManager = ({
+  distributorId, trigger, onChanged, addressType = 'shipping', inline = false,
+}: Props) => {
+  const { addresses: allAddresses, loading, create, update, remove } = useSavedAddresses(distributorId);
+  const addresses = allAddresses.filter((a) => addressMatchesType(a, addressType));
+  const [useForBoth, setUseForBoth] = useState(false);
+  const noun = addressType === 'billing' ? 'billing address' : 'shipping address';
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<SavedAddress | null>(null);
   const [label, setLabel] = useState('');
@@ -36,7 +49,7 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
   const [showForm, setShowForm] = useState(false);
 
   const reset = () => {
-    setEditing(null); setLabel(''); setIsDefault(false);
+    setEditing(null); setLabel(''); setIsDefault(false); setUseForBoth(false);
     setAddress(emptyAddress); setLatitude(null); setLongitude(null);
     setShowForm(false);
   };
@@ -51,6 +64,7 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
     setEditing(a);
     setLabel(a.label);
     setIsDefault(a.is_default);
+    setUseForBoth(a.address_type === 'both');
     setAddress({
       address_line1: a.address_line1, address_line2: a.address_line2 || '',
       city: a.city, state: a.state || '', pincode: a.pincode, country: a.country,
@@ -79,6 +93,7 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
       contact_phone: address.contact_phone || null,
       latitude, longitude,
       is_default: isDefault,
+      address_type: useForBoth ? 'both' : addressType,
     };
     setSaving(true);
     try {
@@ -99,25 +114,19 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
     catch (err: any) { toast.error(err.message || 'Failed to delete'); }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) reset(); }}>
-      <DialogTrigger asChild>
-        {trigger || <Button variant="link" size="sm" className="h-auto p-0 text-xs">Manage saved addresses</Button>}
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Saved Addresses</DialogTitle>
-        </DialogHeader>
-
+  const body = (
+    <>
         {!showForm && (
           <div className="space-y-3">
             <div className="flex justify-end">
-              <Button size="sm" onClick={startAdd}><Plus className="w-3.5 h-3.5 mr-1" /> Add address</Button>
+              <Button size="sm" onClick={startAdd}><Plus className="w-3.5 h-3.5 mr-1" /> Add {noun}</Button>
             </div>
             {loading ? (
               <div className="text-center py-6 text-sm text-muted-foreground">Loading...</div>
             ) : addresses.length === 0 ? (
-              <div className="text-center py-8 text-sm text-muted-foreground">No saved addresses yet.</div>
+              <div className="text-center py-8 text-sm text-muted-foreground">
+                No saved {noun}es yet.
+              </div>
             ) : (
               <div className="space-y-2">
                 {addresses.map((a) => (
@@ -126,6 +135,9 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
                       <div className="flex items-center gap-2">
                         <span className="font-medium text-sm">{a.label}</span>
                         {a.is_default && <Badge variant="secondary" className="text-[10px]">Default</Badge>}
+                        {a.address_type === 'both' && (
+                          <Badge variant="outline" className="text-[10px]">Billing + shipping</Badge>
+                        )}
                         {a.latitude !== null && a.longitude !== null && (
                           <MapPin className="w-3 h-3 text-emerald-600" />
                         )}
@@ -152,9 +164,17 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
               <Label className="text-xs">Label <span className="text-destructive">*</span></Label>
               <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Mumbai Branch, Event Site" />
             </div>
-            <div className="flex items-center gap-2">
-              <Checkbox id="saved-default" checked={isDefault} onCheckedChange={(v) => setIsDefault(!!v)} />
-              <Label htmlFor="saved-default" className="cursor-pointer text-sm">Set as default address</Label>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <div className="flex items-center gap-2">
+                <Checkbox id="saved-default" checked={isDefault} onCheckedChange={(v) => setIsDefault(!!v)} />
+                <Label htmlFor="saved-default" className="cursor-pointer text-sm">Default {noun}</Label>
+              </div>
+              <div className="flex items-center gap-2">
+                <Checkbox id="saved-both" checked={useForBoth} onCheckedChange={(v) => setUseForBoth(!!v)} />
+                <Label htmlFor="saved-both" className="cursor-pointer text-sm">
+                  Use for billing and shipping
+                </Label>
+              </div>
             </div>
             <Separator />
             <AddressFormFields value={address} onChange={setAddress} />
@@ -163,12 +183,29 @@ export const SavedAddressesManager = ({ distributorId, trigger, onChanged }: Pro
               longitude={longitude}
               onChange={(lat, lng) => { setLatitude(lat); setLongitude(lng); }}
             />
-            <DialogFooter>
+            <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setShowForm(false)}>Back</Button>
               <Button onClick={save} disabled={saving}>{saving ? 'Saving...' : editing ? 'Update' : 'Save'}</Button>
-            </DialogFooter>
+            </div>
           </div>
         )}
+    </>
+  );
+
+  // The settings page wants the list on the page; the order flow wants it
+  // behind a trigger, over the form it was opened from.
+  if (inline) return <div className="space-y-3">{body}</div>;
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) reset(); }}>
+      <DialogTrigger asChild>
+        {trigger || <Button variant="link" size="sm" className="h-auto p-0 text-xs">Manage saved addresses</Button>}
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Saved {addressType === 'billing' ? 'billing' : 'shipping'} addresses</DialogTitle>
+        </DialogHeader>
+        {body}
       </DialogContent>
     </Dialog>
   );

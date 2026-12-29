@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { Calendar as CalendarIcon } from "lucide-react";
 import { format } from "date-fns";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -45,7 +46,7 @@ export const AddRetailerToVisitModal = ({ isOpen, onClose, retailer, onVisitCrea
       try {
         const { data } = await supabase
           .from('profiles')
-          .select('id, full_name')
+          .select('id, full_name').match(ACTIVE_PROFILE)
           .order('full_name');
         
         setAvailableUsers(data?.map(u => ({ id: u.id, name: u.full_name })) || []);

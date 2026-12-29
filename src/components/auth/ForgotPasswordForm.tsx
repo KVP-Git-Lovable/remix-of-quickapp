@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import { z } from 'zod/v3';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
@@ -54,12 +56,12 @@ export const ForgotPasswordForm = () => {
   const [countryCode, setCountryCode] = useState('+91');
 
   const emailForm = useForm<EmailFormData>({
-    resolver: zodResolver(emailSchema),
+    resolver: zodResolver(emailSchema as any),
     defaultValues: { email: '' },
   });
 
   const phoneForm = useForm<PhoneFormData>({
-    resolver: zodResolver(phoneSchema),
+    resolver: zodResolver(phoneSchema as any),
     defaultValues: { phoneNumber: '' },
   });
 
@@ -170,7 +172,7 @@ export const ForgotPasswordForm = () => {
 
         <TabsContent value="email" className="mt-4">
           <Form {...emailForm}>
-            <form onSubmit={emailForm.handleSubmit(onEmailSubmit)} className="space-y-4">
+            <form noValidate onSubmit={emailForm.handleSubmit(onEmailSubmit)} className="space-y-4">
               <FormField
                 control={emailForm.control}
                 name="email"

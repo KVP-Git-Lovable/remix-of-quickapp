@@ -1,6 +1,7 @@
 // Static imports avoid "Failed to fetch dynamically imported module" errors
 // that surface after deploys when stale chunk hashes are gone from CDN.
 import jsPDF from 'jspdf';
+import { applyInvoiceIdentity } from "@/utils/invoiceIdentity";
 import autoTable from 'jspdf-autotable';
 import { supabase } from "@/integrations/supabase/client";
 import { offlineStorage, STORES } from "@/lib/offlineStorage";
@@ -111,6 +112,9 @@ interface InvoiceData {
   orderDiscount?: number; // Order-level discount from orders.discount_amount
   orderTotal?: number; // Final total from orders.total_amount (includes GST, discounts)
   displaySettings?: DisplaySettingsMap; // Display settings from Invoice Management
+  paymentMode?: string; // orders.payment_method — read straight through, never derived
+  amountPaid?: number;
+  balanceDue?: number;
 }
 
 // Helper function to format amount with 2 decimal places (exact)
@@ -174,12 +178,25 @@ const numberToWords = (num: number): string => {
 const normalizeItemForDisplay = (item: any) => {
   const unit = (item.unit || '').toLowerCase();
   const qty = Number(item.quantity) || 0;
-  // Use stored total from order_items (this is qty × rate before item-level discount)
+  // order_items.total is ALREADY NET of any discount: it is quantity x the
+  // discounted rate that was written at order time. order_items.discount_amount
+  // is the amount SAVED, recorded alongside it for display, not a further
+  // deduction.
+  //
+  // This used to read `storedTotal - discountAmt`, which charged the discount a
+  // second time. On a 50% scheme the two values are equal by definition, so
+  // every line rendered as exactly 0.00 — see the 12 Aug 2026 orders for
+  // Pushpagiri Store and ANEMAHAL SPICES & COFFEE, where a global 50% scheme was
+  // briefly live. At any other percentage it produced a wrong-but-plausible
+  // figure instead, which is why it went unnoticed for so long.
+  //
+  // The Math.max(0, ...) clamp is deliberately gone as well: it turned negative
+  // arithmetic into a clean-looking zero and hid the fault. A future error here
+  // should look obviously wrong.
   const storedTotal = Number(item.total) || 0;
-  // Item-level discount (may be 0 if discount was applied at order level)
+  // Amount saved on this line — display only.
   const discountAmt = Number(item.discount_amount) || 0;
-  // Compute actual line total after any item-level discount
-  const finalLineTotal = Math.max(0, storedTotal - discountAmt);
+  const finalLineTotal = storedTotal;
   
   const originalRate = Number(item.original_rate) || Number(item.rate || item.price) || 0;
   
@@ -240,10 +257,48 @@ const normalizeItemForDisplay = (item: any) => {
 };
 
 /**
- * Generate Template 4 (Green Accent Professional) invoice PDF
- * This is the ONLY template used throughout the application
+ * Generate the invoice PDF.
+ *
+ * SINGLE SOURCE OF TRUTH: this renders the exact same <InvoicePreview />
+ * component the on-screen preview uses, so preview and download are identical.
+ * The legacy hand-drawn jsPDF layout below is kept only as a safety fallback.
  */
 export async function generateTemplate4Invoice(data: InvoiceData): Promise<Blob> {
+  try {
+    const { renderInvoicePreviewToPdfBlob } = await import('./renderInvoicePreviewPdf');
+    let displaySettings = data.displaySettings;
+    if (!displaySettings) {
+      try {
+        displaySettings = await getInvoiceDisplaySettingsMap();
+      } catch {
+        displaySettings = undefined;
+      }
+    }
+    return await renderInvoicePreviewToPdfBlob({
+      company: data.company,
+      retailer: data.retailer,
+      cartItems: data.cartItems,
+      orderId: data.displayInvoiceNumber || data.orderId,
+      beatName: data.beatName,
+      salesmanName: data.salesmanName,
+      invoiceDate: data.displayInvoiceDate,
+      invoiceTime: data.displayInvoiceTime,
+      schemeDetails: data.schemeDetails,
+      displaySettings,
+      paymentMode: data.paymentMode,
+      amountPaid: data.amountPaid,
+      balanceDue: data.balanceDue,
+      orderTotal: data.orderTotal,
+    });
+  } catch (err) {
+    console.error('Preview-based invoice render failed, falling back to legacy layout', err);
+    return generateTemplate4InvoiceLegacy(data);
+  }
+}
+
+/** @deprecated Legacy hand-drawn jsPDF layout — fallback only. */
+async function generateTemplate4InvoiceLegacy(data: InvoiceData): Promise<Blob> {
+
   const { orderId, company, retailer, cartItems, displayInvoiceNumber, displayInvoiceDate, displayInvoiceTime, beatName, salesmanName, schemeDetails, orderDiscount, orderTotal } = data;
   
   // Fetch display settings for customizable invoice fields
@@ -404,9 +459,21 @@ export async function generateTemplate4Invoice(data: InvoiceData): Promise<Blob>
   doc.setFont("helvetica", "bold");
   doc.setTextColor(0, 0, 0);
   doc.text("INVOICE #:", pageWidth - 60, invoiceY);
+  const invLabelWidth = doc.getTextWidth("INVOICE #:");
   doc.setFont("helvetica", "normal");
+  // Same 45mm column as ROUTE/SALESMAN below. A wrapped invoice number would
+  // look broken across two lines, so shrink to fit on one instead — this was
+  // fine at the old 3-digit sequence width but silently overlapped the label
+  // once the sequence passed 4 digits (visually reading as a cut-off number).
+  const invAvailWidth = 45 - invLabelWidth - 2;
+  let invFontSize = 9;
+  while (invFontSize > 6 && doc.getTextWidth(invoiceNum) > invAvailWidth) {
+    invFontSize -= 0.5;
+    doc.setFontSize(invFontSize);
+  }
   doc.text(invoiceNum, pageWidth - 15, invoiceY, { align: "right" });
-  
+  doc.setFontSize(9);
+
   invoiceY += 6;
   doc.setFont("helvetica", "bold");
   doc.text("DATE:", pageWidth - 60, invoiceY);
@@ -647,9 +714,25 @@ export async function generateTemplate4Invoice(data: InvoiceData): Promise<Blob>
     return sum + (item._storedTotal || 0);
   }, 0);
 
-  // Apply order-level discount if provided (from orders.discount_amount)
+  // orders.discount_amount is the sum of the per-line discounts ALREADY reflected
+  // in each line's net total, so it must not be subtracted from itemSubtotal
+  // again — that was the second of the two deductions that drove the subtotal to
+  // zero on a 50% scheme.
   const appliedOrderDiscount = orderDiscount || 0;
-  const subtotal = Math.max(0, itemSubtotal - appliedOrderDiscount);
+
+  // itemSubtotal is net of discount, and it is what tax and the grand total are
+  // computed from. The totals box, though, reads as a normal invoice:
+  //
+  //     SUB-TOTAL   gross (what the goods cost at list price)
+  //     DISCOUNT   -amount saved
+  //     GST         on the net
+  //     TOTAL
+  //
+  // so it needs the GROSS figure to show on the SUB-TOTAL line. Printing the net
+  // there and then also printing a DISCOUNT deduction below it would imply the
+  // discount comes off twice — the very thing this fix removes.
+  const itemSubtotalGross = itemSubtotal + appliedOrderDiscount;
+  const subtotal = itemSubtotal;
 
   // Sum per-line stored tax (CGST/SGST/IGST/CESS) — fallback per line via helper.
   const lineTaxes = cartItems.map((it: any) => _resolveLineTax(it));
@@ -729,8 +812,13 @@ export async function generateTemplate4Invoice(data: InvoiceData): Promise<Blob>
   const totalRowHeight = 7;
   const showIgst = igst > 0;
   const showCess = cess > 0;
-  // Rows: SUB-TOTAL, (DISCOUNT if any), SGST, CGST, (IGST?), (CESS?), then TOTAL bar
-  const numRows = 3 + (hasOrderLevelDiscount ? 1 : 0) + (showIgst ? 1 : 0) + (showCess ? 1 : 0);
+  // The Total bar below shows a whole-rupee amount (formatRounded) while every
+  // line above it is exact-to-the-paisa — that gap must be shown as its own
+  // line, never silently absorbed, so the invoice always foots exactly.
+  const roundOffAmount = Math.round(total) - total;
+  const hasRoundOff = Math.abs(roundOffAmount) >= 0.005;
+  // Rows: SUB-TOTAL, (DISCOUNT if any), SGST, CGST, (IGST?), (CESS?), (ROUND OFF?), then TOTAL bar
+  const numRows = 3 + (hasOrderLevelDiscount ? 1 : 0) + (showIgst ? 1 : 0) + (showCess ? 1 : 0) + (hasRoundOff ? 1 : 0);
   const totalsBoxHeight = (numRows * rowHeight) + totalRowHeight + 4;
   
   // Draw border box
@@ -744,9 +832,9 @@ export async function generateTemplate4Invoice(data: InvoiceData): Promise<Blob>
   doc.setFont("helvetica", "normal");
   doc.setTextColor(0, 0, 0);
   
-  // SUB-TOTAL (sum of item totals, before order-level discount)
+  // SUB-TOTAL at list price, so SUB-TOTAL - DISCOUNT = the taxable net below.
   doc.text("SUB-TOTAL", totalsBoxX + labelOffset, innerY);
-  doc.text(`Rs.${formatExact(itemSubtotal)}`, totalsBoxX + valueOffset, innerY, { align: "right" });
+  doc.text(`Rs.${formatExact(itemSubtotalGross)}`, totalsBoxX + valueOffset, innerY, { align: "right" });
   
   // Show order-level discount if applicable
   if (hasOrderLevelDiscount) {
@@ -776,6 +864,13 @@ export async function generateTemplate4Invoice(data: InvoiceData): Promise<Blob>
     innerY += rowHeight;
     doc.text("CESS", totalsBoxX + labelOffset, innerY);
     doc.text(`Rs.${formatExact(cess)}`, totalsBoxX + valueOffset, innerY, { align: "right" });
+  }
+
+  if (hasRoundOff) {
+    innerY += rowHeight;
+    const sign = roundOffAmount >= 0 ? "+" : "-";
+    doc.text("ROUND OFF", totalsBoxX + labelOffset, innerY);
+    doc.text(`${sign}Rs.${formatExact(Math.abs(roundOffAmount))}`, totalsBoxX + valueOffset, innerY, { align: "right" });
   }
 
 
@@ -964,7 +1059,7 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
     console.log("📝 Using edited invoice data");
     
     // Fetch company details
-    const { data: company } = await supabase
+    let { data: company } = await supabase
       .from("companies")
       .select("*")
       .order('created_at', { ascending: false })
@@ -976,9 +1071,13 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
     // Fetch retailer details and order info from the original order
     const { data: order } = await supabase
       .from("orders")
-      .select("retailer_id, user_id, created_at")
+      .select("retailer_id, retailer_name, user_id, created_at")
       .eq("id", orderId)
       .single();
+
+    // A shop that belongs to a distributor is billed in that distributor's
+    // name, not ours.
+    company = await applyInvoiceIdentity(company as any, order?.retailer_id);
 
     let retailer: any = null;
     let beatName = "";
@@ -1002,7 +1101,11 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
     }
 
     if (!retailer) {
-      retailer = { name: "Customer", address: "", phone: "", gst_number: "", state: "" };
+      // A counter/event sale has no retailer row — retailer_id is null by
+      // design. The order still carries the walk-in's actual name in
+      // retailer_name; falling back to a bare "Customer" printed the same
+      // word on every stall invoice regardless of who bought.
+      retailer = { name: order?.retailer_name || "Customer", address: "", phone: "", gst_number: "", state: "" };
     }
 
     // Fetch salesman name
@@ -1142,6 +1245,11 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
     company = { name: "Invoice", address: "", phone: "", gstin: "", state: "" };
   }
 
+  // A shop that belongs to a distributor is billed in that distributor's name,
+  // not ours. Applied after the offline fallbacks so a cached company header
+  // still gets corrected whenever the lookup can run.
+  company = await applyInvoiceIdentity(company, order.retailer_id);
+
   // Fetch retailer with state and beat_name - try online first, fallback to cache
   let retailer: any = null;
   if (order.retailer_id) {
@@ -1164,7 +1272,9 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
   }
 
   if (!retailer) {
-    retailer = { name: "Customer", address: "", phone: "", gst_number: "", state: "" };
+    // Same reasoning as the edited-invoice branch above: order.retailer_name
+    // is the walk-in's real name for a counter/event sale.
+    retailer = { name: order.retailer_name || "Customer", address: "", phone: "", gst_number: "", state: "" };
   }
 
   // Fetch beat name - try retailer.beat_name first, then lookup from beats table
@@ -1291,8 +1401,22 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
   );
 
   const displayInvoiceNumber = (order as any).invoice_number || `INV-${order.id.substring(0, 8).toUpperCase()}`;
-  const displayInvoiceDate = order.created_at ? new Date(order.created_at).toLocaleDateString("en-GB") : new Date().toLocaleDateString("en-GB");
-  const displayInvoiceTime = order.created_at ? new Date(order.created_at).toLocaleTimeString("en-IN", { hour: '2-digit', minute: '2-digit' }) : new Date().toLocaleTimeString("en-IN", { hour: '2-digit', minute: '2-digit' });
+  // The invoice shows the order's business date (order_date): for a
+  // backdated order that is the day the sale happened, not the day it was
+  // keyed in. The time line is only meaningful when the two fall on the same
+  // day; a backdated invoice shows "—" instead of a misleading entry time.
+  const createdAt = order.created_at ? new Date(order.created_at) : new Date();
+  const orderDateStr: string | null =
+    typeof (order as any).order_date === 'string' && (order as any).order_date
+      ? String((order as any).order_date).slice(0, 10)
+      : null;
+  const localCreatedDate = `${createdAt.getFullYear()}-${String(createdAt.getMonth() + 1).padStart(2, '0')}-${String(createdAt.getDate()).padStart(2, '0')}`;
+  const displayInvoiceDate = orderDateStr
+    ? new Date(orderDateStr + 'T00:00:00').toLocaleDateString("en-GB")
+    : createdAt.toLocaleDateString("en-GB");
+  const displayInvoiceTime = (!orderDateStr || orderDateStr === localCreatedDate)
+    ? createdAt.toLocaleTimeString("en-IN", { hour: '2-digit', minute: '2-digit' })
+    : "—";
   const invoiceNumber = displayInvoiceNumber;
   
   // Get the selected template from company settings (default to template4)
@@ -1326,7 +1450,13 @@ export async function fetchAndGenerateInvoice(orderId: string): Promise<{ blob: 
         schemeDetails,
         // CRITICAL: Pass order-level discount and total for accurate invoice
         orderDiscount: Number(order.discount_amount) || 0,
-        orderTotal: Number(order.total_amount) || undefined
+        orderTotal: Number(order.total_amount) || undefined,
+        // Payment status is read straight off the order — never derived here.
+        paymentMode: order.payment_method || undefined,
+        amountPaid: order.is_credit_order
+          ? Number(order.credit_paid_amount) || 0
+          : Number(order.total_amount) || 0,
+        balanceDue: order.is_credit_order ? Number(order.credit_pending_amount) || 0 : 0,
       });
       break;
   }

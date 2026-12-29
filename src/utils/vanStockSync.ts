@@ -1,287 +1,440 @@
 import { supabase } from '@/integrations/supabase/client';
+import {
+  prefetchAllProductUnits,
+  getCachedProductUnits,
+  type ProductUnit,
+} from '@/lib/uomEngine';
+import {
+  totalOrderedInBase,
+  vanLineUpdate,
+  type OrderLine,
+  type Problem,
+  type VanLine,
+} from '@/lib/vanStockUnits';
+import { settleVanDay, describeRefusal } from '@/lib/vanSettlement';
+
+// Van stock items store, for a variant line, the variant's own id in
+// product_id — never a composite string. order_items keeps product_id
+// (the base product FK) and variant_id as separate columns, so the id
+// that matches a variant's van_stock_items row is order_items.variant_id,
+// falling back to product_id for a simple (non-variant) line.
+//
+// What a quantity means is decided by the product's configured units, the same
+// way opening stock, goods receipt and the returns decide it. This file used to
+// carry its own converter that mapped everything through a hardcoded "grams"
+// intermediate — litres counted as kilos, and any packed unit (box, carton,
+// dozen) passed through unconverted, so ordering 5 boxes debited the van 5.
+// It also carried a fixCorruptedStockUnits() routine to repair the damage that
+// converter had done on earlier runs; that routine rewrote van stock on a
+// heuristic every time an order was placed, and is gone with the cause.
+
+/** Problems raised by the most recent sync, for the UI to surface. */
+export interface VanStockSyncResult {
+  ok: boolean;
+  updated: number;
+  problems: Problem[];
+}
+
+/** The three buckets a return can be split into when the van day closes. */
+export interface ReturnSplit {
+  good: number;
+  damaged: number;
+  expired: number;
+}
+
+/** A credit note line, with the reason it came back. */
+type ReturnLine = OrderLine & { reason?: string | null };
 
 /**
- * Extract the actual product ID that matches van_stock_items.product_id
- * Order items can be in these formats:
- * 1. Simple product: "productId" -> use as-is
- * 2. Variant format: "baseProductId_variant_variantId" -> use variantId (the part AFTER _variant_)
- * 
- * Van stock items store:
- * - For base products: the product ID
- * - For variants: the variant ID directly
+ * Which closing bucket a credit note line belongs in.
+ *
+ * Damage and expiry are the two unusable states inventory tracks separately, so
+ * each gets a bucket. A quality issue joins damaged rather than good: the goods
+ * are physically back but not sellable, and finalize_credit_note already
+ * dispositions them as scrap, so putting them anywhere else would make the van
+ * sheet and the return GRN disagree about the same event.
+ *
+ * Everything else is sellable stock coming back — unsold stock, a customer
+ * return, 'other', and the null that every line written before credit_note_items
+ * had a reason column carries. Reading null as good is deliberate: it is what
+ * those notes already do today, so an older credit note behaves exactly as it
+ * did rather than quietly reclassifying itself.
+ *
+ * Matched on substrings because the stored codes and the words a person would
+ * type do not always agree — 'damaged' and 'damage', 'expired' and 'expiry'.
  */
-function extractMatchingProductId(productId: string): string {
-  if (!productId) return productId;
-  
-  // Check if it's a variant product ID format
-  if (productId.includes('_variant_')) {
-    // Return the VARIANT ID (after _variant_), not the base product ID
-    return productId.split('_variant_')[1];
-  }
-  
-  return productId;
+export function bucketForReason(reason: string | null | undefined): keyof ReturnSplit {
+  const r = (reason || '').toLowerCase();
+  if (r.includes('expir')) return 'expired';
+  if (r.includes('damag') || r.includes('quality')) return 'damaged';
+  return 'good';
 }
 
 /**
- * Extract both base and variant IDs from a product ID
- * Returns { baseId, variantId } - variantId is null if not a variant
+ * How the day's returns divide between good, damaged and expired, per product.
+ *
+ * The Closing GRN uses this to pre-fill its split. The rep said why each line
+ * came back when they recorded the return in Order Entry; without this they
+ * would be asked for the same three figures again hours later, from memory.
+ *
+ * Totalled through the same unit resolution the sync itself uses, so a return
+ * recorded in kilos against a product held in grams lands as grams here too,
+ * and a line whose unit cannot be resolved is reported rather than written at
+ * face value. Keys match van_stock_items.product_id, which carries the variant
+ * id on a variant line.
  */
-function extractProductIds(productId: string): { baseId: string; variantId: string | null } {
-  if (!productId) return { baseId: productId, variantId: null };
-  
-  if (productId.includes('_variant_')) {
-    const parts = productId.split('_variant_');
-    return { baseId: parts[0], variantId: parts[1] };
-  }
-  
-  return { baseId: productId, variantId: null };
-}
+export async function returnBreakdownForVanDay(vanStockId: string): Promise<{
+  byProduct: Record<string, ReturnSplit>;
+  problems: Problem[];
+}> {
+  const problems: Problem[] = [];
+  const byProduct: Record<string, ReturnSplit> = {};
 
-/**
- * Convert quantity from one unit to a target unit
- * Returns quantity in the target unit
- */
-function convertQuantity(quantity: number, fromUnit: string, toUnit: string): number {
-  const from = (fromUnit || '').toLowerCase().trim();
-  const to = (toUnit || '').toLowerCase().trim();
-  
-  // Same unit, no conversion needed
-  if (from === to) return quantity;
-  
-  // Convert to grams first (base unit for weight)
-  let inGrams = quantity;
-  
-  if (from === 'kg' || from === 'kilogram' || from === 'kilograms') {
-    inGrams = quantity * 1000;
-  } else if (from === 'g' || from === 'gram' || from === 'grams') {
-    inGrams = quantity;
-  } else if (from === 'l' || from === 'liter' || from === 'liters' || from === 'litre' || from === 'litres') {
-    inGrams = quantity * 1000; // Treat liters as equivalent to KG for beverages
-  } else if (from === 'ml' || from === 'milliliter' || from === 'milliliters') {
-    inGrams = quantity;
-  } else {
-    // pieces or unknown - no conversion
-    return quantity;
-  }
-  
-  // Now convert from grams to target unit
-  if (to === 'kg' || to === 'kilogram' || to === 'kilograms') {
-    return inGrams / 1000;
-  } else if (to === 'g' || to === 'gram' || to === 'grams') {
-    return inGrams;
-  } else if (to === 'l' || to === 'liter' || to === 'liters' || to === 'litre' || to === 'litres') {
-    return inGrams / 1000;
-  } else if (to === 'ml' || to === 'milliliter' || to === 'milliliters') {
-    return inGrams;
-  }
-  
-  // Default - return as is
-  return quantity;
-}
+  const { data: day, error: dayError } = await supabase
+    .from('van_stock')
+    .select('id, stock_date, user_id')
+    .eq('id', vanStockId)
+    .maybeSingle();
 
-/**
- * Fix corrupted van stock items where unit is 'kg' but ordered_qty contains gram values
- * This is a one-time fix for records corrupted by the previous sync bug
- */
-async function fixCorruptedStockUnits(stockItems: any[]): Promise<void> {
-  for (const item of stockItems) {
-    const unit = (item.unit || '').toLowerCase().trim();
-    const orderedQty = item.ordered_qty || 0;
-    const startQty = item.start_qty || 0;
-    
-    // Detect corruption: unit is 'kg' but ordered_qty is suspiciously large (> 100 times start_qty)
-    // This indicates ordered_qty was stored in grams but unit says kg
-    if ((unit === 'kg' || unit === 'kgs') && orderedQty > 100 && startQty > 0 && orderedQty > startQty * 100) {
-      console.log(`🔧 Fixing corrupted record: ${item.product_name} - unit:${unit}, ordered:${orderedQty}, start:${startQty}`);
-      
-      // Convert unit to grams and adjust start_qty accordingly
-      const newStartQty = startQty * 1000; // Convert kg to grams
-      const newLeftQty = Math.max(0, newStartQty - orderedQty + (item.returned_qty || 0));
-      
-      const { error } = await supabase
-        .from('van_stock_items')
-        .update({
-          unit: 'grams',
-          start_qty: newStartQty,
-          left_qty: newLeftQty
-        })
-        .eq('id', item.id);
-      
-      if (error) {
-        console.error(`Failed to fix corrupted record ${item.id}:`, error);
-      } else {
-        console.log(`✅ Fixed: ${item.product_name} - now unit:grams, start:${newStartQty}, left:${newLeftQty}`);
-      }
+  if (dayError || !day) {
+    if (dayError) console.error('Error loading the van day for its returns:', dayError);
+    return { byProduct, problems };
+  }
+
+  // The same window the sync uses: everything from the day the sheet opened
+  // through today, so a day still open picks up what has happened since.
+  const from = day.stock_date as string;
+  const today = getTodayDateString();
+  const to = from > today ? from : today;
+
+  const { data: creditNotes, error: cnError } = await supabase
+    .from('credit_notes')
+    .select('id')
+    .eq('created_by', day.user_id)
+    .gte('credit_note_date', from)
+    .lte('credit_note_date', to);
+
+  if (cnError) {
+    console.error('Error fetching credit notes for the closing split:', cnError);
+    return { byProduct, problems };
+  }
+
+  const creditNoteIds = (creditNotes || []).map(c => c.id);
+  if (creditNoteIds.length === 0) return { byProduct, problems };
+
+  const { data: items, error: ciError } = await supabase
+    .from('credit_note_items')
+    .select('product_id, variant_id, product_name, quantity, unit, reason')
+    .in('credit_note_id', creditNoteIds);
+
+  if (ciError) {
+    console.error('Error fetching credit note items for the closing split:', ciError);
+    return { byProduct, problems };
+  }
+
+  const lines = (items || []) as ReturnLine[];
+  if (lines.length === 0) return { byProduct, problems };
+
+  const unitsByProduct = await unitsFor(lines.map(l => l.product_id));
+
+  // One pass per bucket rather than per line: totalOrderedInBase resolves units
+  // and keys variants, and every line belongs to exactly one bucket, so no
+  // quantity is counted twice and no problem is reported twice.
+  for (const bucket of ['good', 'damaged', 'expired'] as const) {
+    const subset = lines.filter(l => bucketForReason(l.reason) === bucket);
+    if (subset.length === 0) continue;
+
+    const { byKey, problems: bucketProblems } = totalOrderedInBase(subset, unitsByProduct);
+    problems.push(...bucketProblems);
+
+    for (const [key, qty] of Object.entries(byKey)) {
+      const entry = byProduct[key]
+        || (byProduct[key] = { good: 0, damaged: 0, expired: 0 });
+      entry[bucket] += qty;
     }
   }
+
+  return { byProduct, problems };
+}
+
+async function unitsFor(productIds: string[]): Promise<Record<string, ProductUnit[]>> {
+  await prefetchAllProductUnits();
+  const map: Record<string, ProductUnit[]> = {};
+  for (const id of new Set(productIds)) {
+    const units = getCachedProductUnits(id);
+    if (units && units.length > 0) map[id] = units;
+  }
+  return map;
+}
+
+export async function syncOrdersToVanStock(
+  stockDate: string,
+  userId?: string,
+): Promise<boolean> {
+  const result = await syncOrdersToVanStockDetailed(stockDate, userId);
+  return result.ok;
 }
 
 /**
- * Calculate and update van stock ordered quantities based on orders placed
- * This syncs order quantities to van_stock_items for the given date
- * IMPORTANT: Quantities are stored in the van stock item's native unit, not always in grams
+ * The same sync, with the problems it hit.
+ *
+ * A line whose unit cannot be resolved is left alone rather than written at
+ * face value, and reported. The sync as a whole still succeeds for the lines
+ * that are sound, in the same way a multi-line return does.
  */
-export async function syncOrdersToVanStock(stockDate: string, userId?: string): Promise<boolean> {
+export async function syncOrdersToVanStockDetailed(
+  stockDate: string,
+  userId?: string,
+): Promise<VanStockSyncResult> {
+  const problems: Problem[] = [];
+
   try {
-    // Get current user if not provided
     let currentUserId = userId;
     if (!currentUserId) {
       const { data: session } = await supabase.auth.getSession();
       currentUserId = session.session?.user?.id;
     }
-    
+
     if (!currentUserId) {
       console.log('No user ID available for van stock sync');
-      return false;
+      return { ok: false, updated: 0, problems };
     }
 
-    console.log(`🔄 Syncing orders to van stock for date: ${stockDate}, user: ${currentUserId}`);
-
-    // Get ALL van stocks for the date (user may have multiple vans)
-    const { data: vanStocks, error: stockError } = await supabase
+    // A van day belongs to a person and a date. Normally that is today's, and
+    // everything matches on the date.
+    const { data: sameDay, error: stockError } = await supabase
       .from('van_stock')
-      .select('id, van_id, van_stock_items(*)')
+      .select('id, van_id, stock_date, status, van_stock_items(*)')
       .eq('stock_date', stockDate)
       .eq('user_id', currentUserId);
 
     if (stockError) {
       console.error('Error fetching van stock:', stockError);
-      return false;
+      return { ok: false, updated: 0, problems };
     }
 
-    if (!vanStocks || vanStocks.length === 0) {
-      console.log('No van stock found for this date — nothing to sync (no-op success)');
-      return true;
+    let vanStocks = sameDay ?? [];
+
+    // Nothing opened today. The goods are still physically on whichever van is
+    // open, so a sale or a return made now belongs to that day — a rep who
+    // records yesterday's return this morning should not have it vanish. Only a
+    // day that has not been closed can take them: once it is sealed its figures
+    // are the counted ones and must not move.
+    if (vanStocks.length === 0) {
+      const { data: openDay, error: openError } = await supabase
+        .from('van_stock')
+        .select('id, van_id, stock_date, status, van_stock_items(*)')
+        .eq('user_id', currentUserId)
+        .neq('status', 'closing_verified')
+        .lte('stock_date', stockDate)
+        .order('stock_date', { ascending: false })
+        .limit(1);
+
+      if (openError) {
+        console.error('Error fetching the open van day:', openError);
+        return { ok: false, updated: 0, problems };
+      }
+      vanStocks = openDay ?? [];
     }
 
-    // Get all orders for today by this user using order_date (DATE column) for reliable filtering
+    if (vanStocks.length === 0) {
+      return { ok: true, updated: 0, problems };
+    }
+
+    // Everything from the day the sheet opened counts towards it. With a van
+    // day opened today this is the same as matching the date exactly; with an
+    // older one still open it catches what has happened since, which is the
+    // point of falling back to it.
+    const fromDate = vanStocks
+      .map(v => v.stock_date as string)
+      .sort()[0] ?? stockDate;
+
     const { data: orders, error: ordersError } = await supabase
       .from('orders')
       .select('id, status')
       .eq('user_id', currentUserId)
-      .eq('order_date', stockDate)
+      .gte('order_date', fromDate)
+      .lte('order_date', stockDate)
       .in('status', ['confirmed', 'pending', 'delivered']);
 
     if (ordersError) {
       console.error('Error fetching orders:', ordersError);
-      return false;
+      return { ok: false, updated: 0, problems };
     }
 
     const orderIds = orders?.map(o => o.id) || [];
-    
-    // Get all order items for these orders with their units
-    let orderQuantitiesInGrams: { [productId: string]: number } = {};
-    
+    let orderLines: OrderLine[] = [];
+
     if (orderIds.length > 0) {
       const { data: orderItems, error: itemsError } = await supabase
         .from('order_items')
-        .select('product_id, quantity, unit')
+        .select('product_id, variant_id, product_name, quantity, unit')
         .in('order_id', orderIds);
 
       if (itemsError) {
         console.error('Error fetching order items:', itemsError);
-        return false;
+        return { ok: false, updated: 0, problems };
       }
-
-      // Sum quantities by the matching product ID (variant ID if variant, else product ID)
-      // Van stock items store variant IDs directly, so we need to match on variant ID
-      orderItems?.forEach(item => {
-        // Extract the ID that will match van_stock_items.product_id
-        // For variants like "baseId_variant_variantId", use variantId
-        // For simple products, use the product_id as-is
-        const matchingProductId = extractMatchingProductId(item.product_id);
-        const orderUnit = item.unit || 'piece';
-        
-        // Convert to grams as intermediate unit for consistency
-        const qtyInGrams = convertQuantity(item.quantity, orderUnit, 'g');
-        orderQuantitiesInGrams[matchingProductId] = (orderQuantitiesInGrams[matchingProductId] || 0) + qtyInGrams;
-        
-        console.log(`📋 Order item: ${item.product_id} -> matching ID: ${matchingProductId}, qty: ${item.quantity} ${orderUnit} = ${qtyInGrams}g`);
-      });
+      orderLines = (orderItems || []) as OrderLine[];
     }
 
-    console.log('📦 Order quantities by matching product ID (in grams):', orderQuantitiesInGrams);
+    // Goods handed back by retailers during the day. A return recorded in
+    // Order Entry writes a credit note; the goods themselves go back onto the
+    // van, so the van has to hear about them or the rep ends up entering the
+    // same physical event twice — once for the money, once at close — with
+    // nothing cross-checking the two.
+    //
+    // Read from the credit notes rather than added as they happen, for the same
+    // reason orders are: recomputing from the source is idempotent, so a repeat
+    // or a retry cannot double the quantity.
+    let returnLines: OrderLine[] = [];
+    const { data: creditNotes, error: cnError } = await supabase
+      .from('credit_notes')
+      .select('id')
+      .eq('created_by', currentUserId)
+      .gte('credit_note_date', fromDate)
+      .lte('credit_note_date', stockDate);
 
-    // Process ALL van stocks for the user on this date
-    let totalUpdateCount = 0;
-    
-    for (const vanStock of vanStocks) {
-      if (!vanStock.van_stock_items || vanStock.van_stock_items.length === 0) {
-        continue;
+    if (cnError) {
+      console.error('Error fetching credit notes:', cnError);
+      return { ok: false, updated: 0, problems };
+    }
+
+    const creditNoteIds = (creditNotes || []).map(c => c.id);
+    if (creditNoteIds.length > 0) {
+      const { data: creditItems, error: ciError } = await supabase
+        .from('credit_note_items')
+        .select('product_id, variant_id, product_name, quantity, unit')
+        .in('credit_note_id', creditNoteIds);
+
+      if (ciError) {
+        console.error('Error fetching credit note items:', ciError);
+        return { ok: false, updated: 0, problems };
       }
+      returnLines = (creditItems || []) as OrderLine[];
+    }
 
-      // First, fix any corrupted records from previous sync bug
-      await fixCorruptedStockUnits(vanStock.van_stock_items as any[]);
+    // Every product referenced, from either side.
+    const vanLines = vanStocks.flatMap(
+      vs => (vs.van_stock_items || []) as unknown as VanLine[],
+    );
+    const unitsByProduct = await unitsFor([
+      ...orderLines.map(l => l.product_id),
+      ...returnLines.map(l => l.product_id),
+      ...vanLines.map(l => l.product_id),
+    ]);
 
-      // Update each van stock item with calculated ordered quantity
-      // CRITICAL: Convert the order quantity to match the van stock item's unit
-      for (const stockItem of vanStock.van_stock_items as any[]) {
-        const stockItemUnit = (stockItem.unit || 'g').toLowerCase().trim();
-        const orderedGrams = orderQuantitiesInGrams[stockItem.product_id] || 0;
-        
-        // Convert ordered quantity from grams to the van stock item's native unit
-        const orderedQtyInStockUnit = convertQuantity(orderedGrams, 'g', stockItemUnit);
-        
-        // Calculate left quantity in the stock item's native unit
-        // Formula: left = start - ordered + returned (all in same unit)
-        const startQty = stockItem.start_qty || 0;
-        const returnedQty = stockItem.returned_qty || 0;
-        const leftQty = Math.max(0, startQty - orderedQtyInStockUnit + returnedQty);
+    const { byKey, productIdByKey, problems: orderProblems } =
+      totalOrderedInBase(orderLines, unitsByProduct);
+    problems.push(...orderProblems);
 
-        console.log(`📊 Product ${stockItem.product_name}: unit=${stockItemUnit}, orderedGrams=${orderedGrams}, orderedInUnit=${orderedQtyInStockUnit.toFixed(3)}, start=${startQty}, returned=${returnedQty}, left=${leftQty.toFixed(3)}`);
+    // Returns are totalled exactly as orders are — same keying, same unit
+    // resolution, same refusal when a line cannot be converted.
+    const {
+      byKey: returnedByKey,
+      productIdByKey: returnProductIdByKey,
+      problems: returnProblems,
+    } = totalOrderedInBase(returnLines, unitsByProduct);
+    problems.push(...returnProblems);
 
-        // Only update if values changed (with small tolerance for floating point)
-        const orderedChanged = Math.abs((stockItem.ordered_qty || 0) - orderedQtyInStockUnit) > 0.001;
-        const leftChanged = Math.abs((stockItem.left_qty || 0) - leftQty) > 0.001;
-        
-        if (orderedChanged || leftChanged) {
-          const { error: updateError } = await supabase
-            .from('van_stock_items')
-            .update({
-              ordered_qty: orderedQtyInStockUnit,
-              left_qty: leftQty
-            })
-            .eq('id', stockItem.id);
+    let totalUpdateCount = 0;
 
-          if (updateError) {
-            console.error('Error updating van stock item:', updateError);
-          } else {
-            totalUpdateCount++;
-            console.log(`✅ Updated stock item ${stockItem.product_name}: ordered=${orderedQtyInStockUnit.toFixed(3)} ${stockItemUnit}, left=${leftQty.toFixed(3)} ${stockItemUnit}`);
+    for (const vanStock of vanStocks) {
+      const items = (vanStock.van_stock_items || []) as unknown as VanLine[];
+
+      for (const stockItem of items) {
+        const orderedBase = byKey[stockItem.product_id] || 0;
+        const returnedBase = returnedByKey[stockItem.product_id] || 0;
+
+        // A variant line carries the variant id; its units live on the product.
+        const governingProductId =
+          productIdByKey[stockItem.product_id]
+          || returnProductIdByKey[stockItem.product_id]
+          || stockItem.product_id;
+
+        const next = vanLineUpdate(
+          stockItem, orderedBase, unitsByProduct, governingProductId, returnedBase,
+        );
+        if (!next.ok) {
+          problems.push({
+            productName: stockItem.product_name || 'This product',
+            message: next.message,
+          });
+          continue;
+        }
+
+        if (next.overSold) {
+          problems.push({
+            productName: stockItem.product_name || 'This product',
+            message:
+              `${stockItem.product_name}: more was sold than the van was loaded ` +
+              `with. Van stock has been held at zero — check the day's figures.`,
+          });
+        }
+
+        if (!next.changed) continue;
+
+        const { error: updateError } = await supabase
+          .from('van_stock_items')
+          .update({
+            ordered_qty: next.orderedQty,
+            returned_qty: next.returnedQty,
+            left_qty: next.leftQty,
+          })
+          .eq('id', stockItem.id);
+
+        if (updateError) {
+          console.error('Error updating van stock item:', updateError);
+          problems.push({
+            productName: stockItem.product_name || 'This product',
+            message: updateError.message,
+          });
+        } else {
+          totalUpdateCount++;
+        }
+      }
+    }
+
+    // Selling off a van changes what it holds, so DMS inventory has to hear
+    // about it too — otherwise the On Vans figure keeps saying what was loaded
+    // this morning rather than what is still on board. Only days that actually
+    // changed are posted; settlement is delta-based, so a day whose figures did
+    // not move reports 'already_settled' and writes nothing.
+    if (totalUpdateCount > 0) {
+      for (const vanStock of vanStocks) {
+        const settled = await settleVanDay(vanStock.id);
+        if (!settled.ok) {
+          problems.push({
+            productName: 'Van stock',
+            message: `Van stock was updated but inventory was not: ${settled.message}`,
+          });
+        } else {
+          for (const line of settled.refused) {
+            problems.push({ productName: line.productName, message: describeRefusal(line) });
           }
         }
       }
     }
 
-    console.log(`✅ Updated ${totalUpdateCount} van stock items with order quantities`);
-    
-    // Dispatch event to notify UI components
-    window.dispatchEvent(new CustomEvent('vanStockUpdated', { 
-      detail: { stockDate, updateCount: totalUpdateCount } 
+    window.dispatchEvent(new CustomEvent('vanStockUpdated', {
+      detail: { stockDate, updateCount: totalUpdateCount, problems },
     }));
-    
-    return true;
+
+    return { ok: true, updated: totalUpdateCount, problems };
   } catch (error) {
     console.error('Error syncing orders to van stock:', error);
-    return false;
+    return { ok: false, updated: 0, problems };
   }
 }
 
 /**
- * Force recalculate ALL van stock items for a given date
- * This fixes any corrupted data from previous sync issues
+ * Recalculate every van stock line for a date.
  */
 export async function recalculateVanStock(stockDate: string): Promise<boolean> {
-  console.log(`🔧 Force recalculating van stock for date: ${stockDate}`);
-  
-  // The syncOrdersToVanStock now properly recalculates everything
-  // Force it to run by calling it directly
   return await syncOrdersToVanStock(stockDate);
 }
 
-/**
- * Get today's date in YYYY-MM-DD format
- */
+/** Today in YYYY-MM-DD. */
 export function getTodayDateString(): string {
   return new Date().toISOString().split('T')[0];
 }

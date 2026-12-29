@@ -18,6 +18,7 @@ import {
   ClipboardCheck
 } from 'lucide-react';
 import OrderTrackingTimeline from '@/components/distributor-portal/OrderTrackingTimeline';
+import { OnBehalfOrderReviewPanel } from '@/components/distributor/OnBehalfOrderReviewPanel';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 
@@ -38,6 +39,7 @@ const PrimaryOrderDetail = () => {
   const [order, setOrder] = useState<any>(null);
   const [items, setItems] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [placedByName, setPlacedByName] = useState<string | null>(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -82,6 +84,9 @@ const PrimaryOrderDetail = () => {
           transporter_name,
           vehicle_number,
           dispatched_at,
+          entry_source,
+          review_status,
+          placed_on_behalf_by,
           primary_order_items(
             id,
             product_name,
@@ -102,6 +107,16 @@ const PrimaryOrderDetail = () => {
       if (!isMountedRef.current) return;
       setOrder(data);
       setItems(((data as any)?.primary_order_items || []) as OrderItem[]);
+
+      // Who entered it, when the company placed it for us.
+      const placedBy = (data as any)?.placed_on_behalf_by;
+      if (placedBy) {
+        const { data: who } = await supabase
+          .from('profiles').select('full_name').eq('id', placedBy).maybeSingle();
+        if (isMountedRef.current) setPlacedByName((who as any)?.full_name ?? null);
+      } else {
+        setPlacedByName(null);
+      }
     } catch (error) {
       console.error('Error loading order:', error);
       toast.error('Failed to load order details');
@@ -153,7 +168,7 @@ const PrimaryOrderDetail = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     );
@@ -161,17 +176,17 @@ const PrimaryOrderDetail = () => {
 
   if (!order) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
+      <div className="min-h-[60vh] flex items-center justify-center">
         <p>Order not found</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background standalone-page">
+    <div>
       {/* Header */}
       <header className="sticky-header-safe z-50 bg-card border-b shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 py-3">
+        <div className="dms-page-header w-full px-4 py-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Button variant="ghost" size="icon" onClick={() => navigate('/distributor-portal/primary-orders')}>
@@ -191,7 +206,19 @@ const PrimaryOrderDetail = () => {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+      <main className="w-full px-4 py-6 space-y-6">
+        {/* An order the company entered for us, which we may review or dispute
+            but cannot edit. */}
+        {(order as any).entry_source === 'on_behalf' && (
+          <OnBehalfOrderReviewPanel
+            orderId={order.id}
+            reviewStatus={(order as any).review_status ?? null}
+            placedByName={placedByName}
+            viewerSide="distributor"
+            onChanged={() => loadOrderDetails(order.id)}
+          />
+        )}
+
         {/* Order Tracking Timeline */}
         <OrderTrackingTimeline orderId={order.id} currentStatus={order.status} />
 

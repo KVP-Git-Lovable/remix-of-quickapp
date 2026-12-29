@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { Eye, EyeOff, Lock, Key, Loader2 } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
-import { supabase } from '@/integrations/supabase/client';
+// v3 on purpose: the installed zodResolver cannot read v4 errors, and throws
+// them away instead of showing them under the boxes.
+import { z } from 'zod/v3';
+import { changePassword } from '@/lib/changePassword';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -29,7 +31,7 @@ export const PasswordChangeSection = () => {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const form = useForm<ChangePasswordFormData>({
-    resolver: zodResolver(changePasswordSchema),
+    resolver: zodResolver(changePasswordSchema as any),
     defaultValues: {
       currentPassword: '',
       newPassword: '',
@@ -40,29 +42,10 @@ export const PasswordChangeSection = () => {
   const onSubmit = async (data: ChangePasswordFormData) => {
     setIsLoading(true);
     try {
-      // First verify the current password by re-authenticating
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user?.email) {
-        throw new Error('Unable to verify current session');
-      }
-
-      // Try to sign in with current password to verify it
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: user.email,
-        password: data.currentPassword,
-      });
-
-      if (signInError) {
-        throw new Error('Current password is incorrect');
-      }
-
-      // Now update to the new password
-      const { error: updateError } = await supabase.auth.updateUser({
-        password: data.newPassword,
-      });
-
-      if (updateError) {
-        throw updateError;
+      const result = await changePassword(data.currentPassword, data.newPassword);
+      if (result.ok === false) {
+        if (result.wrongCurrent) form.setError('currentPassword', { message: result.message });
+        throw new Error(result.message);
       }
 
       toast.success('Password changed successfully!');
@@ -78,29 +61,27 @@ export const PasswordChangeSection = () => {
 
   if (!isExpanded) {
     return (
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-primary/10 rounded-full flex items-center justify-center">
-                <Key className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <CardTitle className="text-lg">Password & Security</CardTitle>
-                <CardDescription className="text-sm">
-                  Change your account password
-                </CardDescription>
-              </div>
+      <Card className="rounded-2xl border-border/60 shadow-sm">
+        <CardContent className="p-4">
+          <div className="flex items-start gap-3">
+            <div className="h-10 w-10 shrink-0 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-500 text-white shadow-sm shadow-emerald-500/30 flex items-center justify-center">
+              <Key className="h-5 w-5" />
             </div>
-            <Button 
-              variant="outline" 
-              size="sm"
-              onClick={() => setIsExpanded(true)}
-            >
-              Change Password
-            </Button>
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold text-sm text-foreground">Password &amp; Security</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">Change your account password</p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3 w-full rounded-full sm:w-auto"
+                onClick={() => setIsExpanded(true)}
+              >
+                Change Password
+              </Button>
+            </div>
           </div>
-        </CardHeader>
+        </CardContent>
+
       </Card>
     );
   }

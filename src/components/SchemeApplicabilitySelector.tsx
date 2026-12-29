@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ACTIVE_PROFILE } from '@/lib/activeUserFilter';
 import { supabase } from '@/integrations/supabase/client';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
@@ -33,8 +34,9 @@ export interface ApplicabilityRule {
 
 
 interface SchemeApplicabilitySelectorProps {
-  applicabilityType: 'global' | 'targeted' | 'hybrid';
-  setApplicabilityType: (type: 'global' | 'targeted' | 'hybrid') => void;
+  /** '' until the author has chosen; neither card is pre-selected. */
+  applicabilityType: '' | 'global' | 'targeted' | 'hybrid';
+  setApplicabilityType: (type: '' | 'global' | 'targeted' | 'hybrid') => void;
   applicabilityRules: ApplicabilityRule[];
   setApplicabilityRules: (rules: ApplicabilityRule[]) => void;
 }
@@ -81,12 +83,19 @@ export const SchemeApplicabilitySelector = ({
   const [loading, setLoading] = useState(true);
   
   // Expanded sections
+  /**
+   * All open to begin with.
+   *
+   * Collapsed, each row was a title and a chevron, which reads as a link to
+   * another page rather than a list that unfolds here. They still collapse
+   * when a long one is in the way.
+   */
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
-    territory: false,
-    beat: false,
-    retailer: false,
-    salesperson: false,
-    distributor: false
+    territory: true,
+    beat: true,
+    retailer: true,
+    salesperson: true,
+    distributor: true
   });
   
   // Search filters
@@ -123,7 +132,7 @@ export const SchemeApplicabilitySelector = ({
       }
       
       // Fetch salespersons
-      const salespersonsRes = await supabase.from('profiles').select('id, full_name').order('full_name');
+      const salespersonsRes = await supabase.from('profiles').select('id, full_name').match(ACTIVE_PROFILE).order('full_name');
       if (salespersonsRes.data) setSalespersons(salespersonsRes.data as unknown as Salesperson[]);
 
       // Fetch distributors
@@ -238,7 +247,10 @@ export const SchemeApplicabilitySelector = ({
         </p>
       </div>
 
-      {/* Applicability Type Selection */}
+      {/* Applicability Type Selection.
+          Cards rather than a radio in a plain bordered row: the dot was the
+          only thing that changed on selection, so "Global" never looked
+          chosen. */}
       <RadioGroup
         value={applicabilityType}
         onValueChange={(value) => {
@@ -247,30 +259,49 @@ export const SchemeApplicabilitySelector = ({
             setApplicabilityRules([]);
           }
         }}
-        className="space-y-2"
+        className="grid gap-3 sm:grid-cols-2"
       >
-        <div className="flex items-center space-x-3 p-3 border rounded-lg hover:bg-muted/50 transition-colors">
-          <RadioGroupItem value="global" id="global" />
-          <div className="flex items-center gap-2 flex-1">
-            <Globe className="h-5 w-5 text-primary" />
-            <div>
-              <Label htmlFor="global" className="font-medium cursor-pointer">Global</Label>
-              <p className="text-xs text-muted-foreground">Available to everyone</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center space-x-3 p-3 border rounded-lg hover:bg-muted/50 transition-colors">
-          <RadioGroupItem value="targeted" id="targeted" />
-          <div className="flex items-center gap-2 flex-1">
-            <MapPin className="h-5 w-5 text-primary" />
-            <div>
-              <Label htmlFor="targeted" className="font-medium cursor-pointer">Targeted</Label>
-              <p className="text-xs text-muted-foreground">Specific territories, beats, retailers, or salespersons</p>
-            </div>
-          </div>
-        </div>
+        {([
+          { v: 'global', icon: Globe, t: 'Everyone',
+            d: 'Any retailer or distributor who qualifies' },
+          { v: 'targeted', icon: MapPin, t: 'Only who I choose',
+            d: 'Pick territories, beats, retailers, distributors or salespeople' },
+        ] as const).map((o) => {
+          const chosen = applicabilityType === o.v;
+          return (
+            <label
+              key={o.v}
+              htmlFor={o.v}
+              className={cn(
+                'flex items-start gap-3 rounded-xl border p-4 cursor-pointer transition-colors',
+                chosen ? 'border-primary border-2 bg-primary/5' : 'hover:bg-muted/50',
+              )}
+            >
+              <RadioGroupItem value={o.v} id={o.v} className="mt-0.5" />
+              <span className="min-w-0">
+                <span className="flex items-center gap-2">
+                  <o.icon className={cn('h-4 w-4', chosen ? 'text-primary' : 'text-muted-foreground')} />
+                  <span className="font-medium text-sm">{o.t}</span>
+                </span>
+                <span className="block text-xs text-muted-foreground mt-0.5">{o.d}</span>
+              </span>
+            </label>
+          );
+        })}
       </RadioGroup>
+
+      {/* Chosen Everyone, say so, rather than leaving an empty space that
+          looks like something failed to load. */}
+      {applicabilityType === 'global' && (
+        <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2.5 text-xs">
+          <Globe className="h-4 w-4 shrink-0 text-muted-foreground mt-px" />
+          <span className="text-muted-foreground">
+            This scheme is open to everyone who meets its conditions. Nothing
+            further to choose — switch to <b>Only who I choose</b> to narrow it
+            to particular territories, beats or customers.
+          </span>
+        </div>
+      )}
 
       {/* Targeting Options - Only show when targeted is selected */}
       {applicabilityType === 'targeted' && (

@@ -5,6 +5,11 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
+// Account types that belong to a separate product (distributor portal, customer
+// portal, ...). They get an auth login, so handle_new_user() gives them a
+// profiles row, but they are NOT staff and must not appear in User Management.
+const STAFF_ACCOUNT_TYPE = 'internal'
+
 Deno.serve(async (req) => {
   // Handle CORS preflight requests
   if (req.method === 'OPTIONS') {
@@ -18,6 +23,15 @@ Deno.serve(async (req) => {
         JSON.stringify({ error: 'Missing authorization header' }),
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
+    }
+
+    // Opt-in only: without this flag the caller gets staff alone.
+    let includePortalUsers = false
+    try {
+      const body = await req.json()
+      includePortalUsers = body?.includePortalUsers === true
+    } catch {
+      // No body, or not JSON. Default stands.
     }
 
     // Validate JWT using anon client + getUser
@@ -77,9 +91,18 @@ Deno.serve(async (req) => {
     }
 
     // Fetch profiles directly (avoids Supabase auth.admin.listUsers bug with NULL confirmation_token)
-    const { data: profiles, error: profilesError } = await supabaseAdmin
+    let profilesQuery = supabaseAdmin
       .from('profiles')
-      .select('id, username, full_name, phone_number, recovery_email, created_at, profile_picture_url, user_status')
+      .select('id, username, full_name, phone_number, recovery_email, created_at, profile_picture_url, user_status, account_type')
+
+    // Staff only, unless the caller explicitly asked for everyone. A profile
+    // whose account_type is somehow null is treated as staff, so a person can
+    // never be hidden from User Management by a missing value.
+    if (!includePortalUsers) {
+      profilesQuery = profilesQuery.or(`account_type.eq.${STAFF_ACCOUNT_TYPE},account_type.is.null`)
+    }
+
+    const { data: profiles, error: profilesError } = await profilesQuery
 
     if (profilesError) {
       console.error('Error fetching profiles:', profilesError)
@@ -98,31 +121,60 @@ Deno.serve(async (req) => {
       console.error('Error fetching user roles:', rolesError)
     }
 
-    // Fetch actual emails from auth.users via admin API (paginated)
+    // Fetch auth identity details (email / verification / last sign-in).
+    //
+    // PRIMARY: a service-role-only SECURITY DEFINER RPC that reads auth.users
+    // directly. The GoTrue admin API (auth.admin.listUsers) answers
+    // 500 "Database error finding users" whenever a single auth.users row holds
+    // a value its Go driver cannot scan -- e.g. banned_until = 'infinity', which
+    // is what the Supabase Dashboard writes when a user is banned permanently.
+    // One such row blanks the email, status and last-login of EVERY user here,
+    // so the admin API is kept only as a fallback.
     const emailMap = new Map<string, { email: string | null; email_confirmed_at: string | null; last_sign_in_at: string | null; phone: string | null }>()
-    try {
-      let page = 1
-      const perPage = 1000
-      while (true) {
-        const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.listUsers({ page, perPage })
-        if (authErr) {
-          console.error('Error listing auth users (page ' + page + '):', authErr)
-          break
-        }
-        const users = authData?.users || []
-        for (const u of users) {
-          emailMap.set(u.id, {
-            email: u.email ?? null,
-            email_confirmed_at: u.email_confirmed_at ?? null,
-            last_sign_in_at: u.last_sign_in_at ?? null,
-            phone: u.phone ?? null,
-          })
-        }
-        if (users.length < perPage) break
-        page += 1
+
+    const { data: authDetails, error: authDetailsError } = await supabaseAdmin
+      .rpc('admin_list_auth_user_details')
+
+    if (authDetailsError) {
+      console.error('admin_list_auth_user_details failed:', authDetailsError)
+    } else {
+      for (const u of (authDetails ?? []) as any[]) {
+        emailMap.set(u.id, {
+          email: u.email ?? null,
+          email_confirmed_at: u.email_confirmed_at ?? null,
+          last_sign_in_at: u.last_sign_in_at ?? null,
+          phone: u.phone ?? null,
+        })
       }
-    } catch (e) {
-      console.error('Exception fetching auth users:', e)
+    }
+
+    // FALLBACK: only when the RPC is unavailable or returned nothing.
+    if (emailMap.size === 0) {
+      console.warn('admin_list_auth_user_details returned no rows; falling back to auth.admin.listUsers')
+      try {
+        let page = 1
+        const perPage = 1000
+        while (true) {
+          const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.listUsers({ page, perPage })
+          if (authErr) {
+            console.error('Error listing auth users (page ' + page + '):', authErr)
+            break
+          }
+          const users = authData?.users || []
+          for (const u of users) {
+            emailMap.set(u.id, {
+              email: u.email ?? null,
+              email_confirmed_at: u.email_confirmed_at ?? null,
+              last_sign_in_at: u.last_sign_in_at ?? null,
+              phone: u.phone ?? null,
+            })
+          }
+          if (users.length < perPage) break
+          page += 1
+        }
+      } catch (e) {
+        console.error('Exception fetching auth users:', e)
+      }
     }
 
     // Combine all data
@@ -130,13 +182,22 @@ Deno.serve(async (req) => {
       const roleData = userRoles?.find(r => r.user_id === profile.id)
       const authInfo = emailMap.get(profile.id)
 
+      // Never fall back to profiles.username: in this app that column holds a
+      // display name, and using it here is what made the Email column show
+      // names. Only a real address (or an explicit 'No email') may appear.
+      const recoveryEmail = (profile.recovery_email || '').trim()
+      const resolvedEmail = authInfo?.email
+        || (recoveryEmail.includes('@') ? recoveryEmail : null)
+        || 'No email'
+
       return {
         id: profile.id,
-        email: authInfo?.email || profile.recovery_email || profile.username || 'No email',
+        email: resolvedEmail,
         username: profile.username || 'N/A',
         full_name: profile.full_name || 'N/A',
         phone_number: profile.phone_number || 'N/A',
         recovery_email: profile.recovery_email || 'N/A',
+        account_type: profile.account_type || STAFF_ACCOUNT_TYPE,
         role: roleData?.role || 'user',
         assigned_at: roleData?.assigned_at || profile.created_at,
         created_at: profile.created_at,
@@ -152,11 +213,12 @@ Deno.serve(async (req) => {
           full_name: profile.full_name || 'N/A',
           created_at: profile.created_at,
           profile_picture_url: profile.profile_picture_url,
-          user_status: profile.user_status || 'active'
+          user_status: profile.user_status || 'active',
+          account_type: profile.account_type || STAFF_ACCOUNT_TYPE
         }
       }
     })
-    console.log(`Successfully fetched ${usersWithDetails.length} users`)
+    console.log(`Successfully fetched ${usersWithDetails.length} users (includePortalUsers=${includePortalUsers})`)
 
     return new Response(
       JSON.stringify({ users: usersWithDetails }),

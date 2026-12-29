@@ -10,7 +10,21 @@ interface BusinessSummary {
   totalPieces: number;
   totalRevenue: number;
   pendingPayments: number;
+  /** Retailers first created inside the selected window — onboarding, not billing. */
+  newRetailers: number;
   quantityByUnit: { [unit: string]: number }; // Track quantities by actual unit
+  /** Visits planned vs productive in the window — field quality. */
+  visitsPlanned: number;
+  visitsProductive: number;
+  /** Reps who logged any visit in the window, against the active roster. */
+  repsActive: number;
+  repsTotal: number;
+  /** Cash actually collected in the window (can exceed billed when old dues clear). */
+  collectedInPeriod: number;
+  /** Same-length window immediately before this one, for direction. */
+  prevPeriodRevenue: number;
+  /** Open credit balances bucketed by age of the order. */
+  ageing: { d0_30: number; d31_60: number; d60plus: number };
 }
 
 interface BeatDetail {
@@ -44,6 +58,17 @@ interface ProductDetail {
   revenue: number;
 }
 
+export interface NewRetailerDetail {
+  id: string;
+  name: string;
+  beat_name: string;
+  added_by: string;
+  created_at: string;
+  verified: boolean;
+  orders_count: number;
+  revenue: number;
+}
+
 interface PendingPaymentDetail {
   retailer_name: string;
   order_date: string;
@@ -53,10 +78,23 @@ interface PendingPaymentDetail {
   user_name?: string;
 }
 
-const getKgQuantity = (quantity: unknown, _unit?: unknown) => {
-  // Single unit (Piece) — sum quantity as-is regardless of legacy unit label.
+/**
+ * Weight of one order line expressed in KG.
+ *
+ * Returns 0 for non-weight units (PIECE etc.) — they belong to a different UOM
+ * category and cannot be added to kilograms. The old version summed every unit
+ * as-is, so 5 PIECE + 79 KG was reported as "84 KG"; a gram line would have been
+ * 1000x out. Non-weight quantities are surfaced separately via quantityByUnit.
+ */
+const getKgQuantity = (quantity: unknown, unit?: unknown) => {
   const qty = Number(quantity || 0);
-  return Number.isFinite(qty) ? qty : 0;
+  if (!Number.isFinite(qty)) return 0;
+  const u = String(unit ?? '').trim().toLowerCase();
+  if (u === 'kg' || u === 'kgs' || u === 'kilogram' || u === 'kilograms') return qty;
+  if (u === 'g' || u === 'gm' || u === 'gram' || u === 'grams') return qty / 1000;
+  if (u === 'l' || u === 'litre' || u === 'liter') return qty;
+  if (u === 'ml') return qty / 1000;
+  return 0;
 };
 
 const getDisplayQuantity = (quantity: unknown, _unit?: unknown) => {
@@ -73,7 +111,15 @@ export const useBusinessMetrics = () => {
     totalPieces: 0,
     totalRevenue: 0,
     pendingPayments: 0,
-    quantityByUnit: {}
+    newRetailers: 0,
+    quantityByUnit: {},
+    visitsPlanned: 0,
+    visitsProductive: 0,
+    repsActive: 0,
+    repsTotal: 0,
+    collectedInPeriod: 0,
+    prevPeriodRevenue: 0,
+    ageing: { d0_30: 0, d31_60: 0, d60plus: 0 }
   });
   const [isLoading, setIsLoading] = useState(false);
   
@@ -87,6 +133,13 @@ export const useBusinessMetrics = () => {
   const [orderDetails, setOrderDetails] = useState<OrderDetail[]>([]);
   const [productDetails, setProductDetails] = useState<ProductDetail[]>([]);
   const [pendingPaymentDetails, setPendingPaymentDetails] = useState<PendingPaymentDetail[]>([]);
+  // One generic drilldown feeds the management cards, so each new metric needs
+  // a query rather than its own state, dialog and export path.
+  const [metricRows, setMetricRows] = useState<Record<string, any>[]>([]);
+  const [metricMeta, setMetricMeta] = useState<{ title: string; columns: { key: string; label: string }[] }>(
+    { title: '', columns: [] },
+  );
+  const [newRetailerDetails, setNewRetailerDetails] = useState<NewRetailerDetail[]>([]);
   const [detailsLoading, setDetailsLoading] = useState(false);
 
   const fetchSummary = useCallback(async (userIds: string[], dateRange: { from: Date; to: Date }, userNames?: string[]) => {
@@ -195,12 +248,105 @@ export const useBusinessMetrics = () => {
       const quantityByUnit: { [unit: string]: number } = {};
 
       orderItems.forEach((item: any) => {
-        const unit = (item.unit || 'Unknown').trim();
+        const unit = (item.unit || 'Unknown').trim().toUpperCase();
         const qty = Number(item.quantity || 0);
         quantityByUnit[unit] = (quantityByUnit[unit] || 0) + qty;
-        totalKg += getKgQuantity(qty, unit);
+        const kg = getKgQuantity(qty, unit);
+        totalKg += kg;
+        // A line that converts to 0 kg is not weightless — it is a different UOM
+        // category (PIECE, BOX...). Keep it separate rather than folding it in.
+        if (kg === 0 && qty > 0) totalPieces += qty;
       });
-      totalPieces = Math.round(totalKg * 100) / 100;
+      totalKg = Math.round(totalKg * 1000) / 1000;
+      totalPieces = Math.round(totalPieces * 1000) / 1000;
+
+      // Newly onboarded retailers. Deliberately independent of the order query:
+      // "Total Retailers" counts who was BILLED in the window, this counts who was
+      // ADDED in it, so a retailer onboarded but not yet sold to still shows up.
+      // created_by is the rep who added them; older rows only carry user_id.
+      let newRetailersQuery = supabase
+        .from('retailers')
+        .select('id', { count: 'exact', head: true })
+        .gte('created_at', `${fromDate}T00:00:00`)
+        .lte('created_at', `${toDate}T23:59:59.999`);
+      if (userIds.length > 0) {
+        const list = userIds.join(',');
+        newRetailersQuery = newRetailersQuery.or(`created_by.in.(${list}),user_id.in.(${list})`);
+      }
+      const { count: newRetailersCount } = await newRetailersQuery;
+
+      // ---- Management metrics -------------------------------------------
+      // Field quality: how many planned visits actually produced an order.
+      let visitsQuery = supabase
+        .from('visits')
+        .select('user_id, status')
+        .gte('planned_date', fromDate)
+        .lte('planned_date', toDate);
+      if (userIds.length > 0) visitsQuery = visitsQuery.in('user_id', userIds);
+      const { data: visitRows } = await visitsQuery;
+      const visitsPlanned = visitRows?.length || 0;
+      const visitsProductive = (visitRows || []).filter((v: any) => v.status === 'productive').length;
+      const repsActive = new Set((visitRows || []).map((v: any) => v.user_id).filter(Boolean)).size;
+
+      // Roster size: the scope being viewed, or every active profile.
+      let repsTotal = userIds.length;
+      if (repsTotal === 0) {
+        const { count } = await supabase
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('is_active', true);
+        repsTotal = count || 0;
+      }
+
+      // Cash in. Above 100% of billed means older invoices are being cleared.
+      let collectionsQuery = supabase
+        .from('retailer_payment_collections')
+        .select('amount, collected_by_user_id')
+        .gte('collected_at', `${fromDate}T00:00:00`)
+        .lte('collected_at', `${toDate}T23:59:59.999`);
+      if (userIds.length > 0) collectionsQuery = collectionsQuery.in('collected_by_user_id', userIds);
+      const { data: collectionRows } = await collectionsQuery;
+      const collectedInPeriod = (collectionRows || [])
+        .reduce((sum: number, c: any) => sum + Number(c.amount || 0), 0);
+
+      // Direction: the same number of days immediately before this window.
+      const spanDays = Math.max(
+        1,
+        Math.round((dateRange.to.getTime() - dateRange.from.getTime()) / 86400000) + 1,
+      );
+      const prevTo = new Date(dateRange.from); prevTo.setDate(prevTo.getDate() - 1);
+      const prevFrom = new Date(prevTo); prevFrom.setDate(prevFrom.getDate() - (spanDays - 1));
+      let prevQuery = supabase
+        .from('orders')
+        .select('total_amount')
+        .eq('status', 'confirmed')
+        .gte('order_date', format(prevFrom, 'yyyy-MM-dd'))
+        .lte('order_date', format(prevTo, 'yyyy-MM-dd'));
+      if (userIds.length > 0) prevQuery = prevQuery.in('user_id', userIds);
+      const { data: prevRows } = await prevQuery;
+      const prevPeriodRevenue = (prevRows || [])
+        .reduce((sum: number, r: any) => sum + Number(r.total_amount || 0), 0);
+
+      // Ageing deliberately ignores the date filter: what is owed is owed
+      // regardless of the window being viewed, and only its age matters.
+      let ageingQuery = supabase
+        .from('orders')
+        .select('order_date, credit_pending_amount')
+        .eq('is_credit_order', true)
+        .gt('credit_pending_amount', 0)
+        .not('status', 'in', '(cancelled,replaced)');
+      if (userIds.length > 0) ageingQuery = ageingQuery.in('user_id', userIds);
+      const { data: ageingRows } = await ageingQuery;
+      const ageing = { d0_30: 0, d31_60: 0, d60plus: 0 };
+      const today = new Date();
+      (ageingRows || []).forEach((r: any) => {
+        const amt = Number(r.credit_pending_amount || 0);
+        if (amt <= 0) return;
+        const days = Math.floor((today.getTime() - new Date(r.order_date).getTime()) / 86400000);
+        if (days <= 30) ageing.d0_30 += amt;
+        else if (days <= 60) ageing.d31_60 += amt;
+        else ageing.d60plus += amt;
+      });
 
       setSummary({
         totalBeats: totalBeatsCount,
@@ -210,7 +356,15 @@ export const useBusinessMetrics = () => {
         totalPieces,
         totalRevenue,
         pendingPayments,
-        quantityByUnit
+        newRetailers: newRetailersCount || 0,
+        quantityByUnit,
+        visitsPlanned,
+        visitsProductive,
+        repsActive,
+        repsTotal,
+        collectedInPeriod,
+        prevPeriodRevenue,
+        ageing
       });
     } catch (error) {
       console.error('Error fetching business summary:', error);
@@ -509,6 +663,137 @@ export const useBusinessMetrics = () => {
     }
   }, []);
 
+  const fetchMetricDrilldown = useCallback(async (
+    kind: 'strike' | 'reps' | 'collected' | 'overdue',
+    userIds: string[],
+    dateRange: { from: Date; to: Date },
+  ) => {
+    setDetailsLoading(true);
+    try {
+      const fromDate = format(dateRange.from, 'yyyy-MM-dd');
+      const toDate = format(dateRange.to, 'yyyy-MM-dd');
+
+      // profiles are resolved separately throughout this hook: there is no FK
+      // from orders.user_id / visits.user_id to profiles for PostgREST to embed.
+      const namesFor = async (ids: string[]) => {
+        const clean = [...new Set(ids.filter(Boolean))];
+        if (!clean.length) return {} as Record<string, string>;
+        const { data } = await supabase.from('profiles').select('id, full_name').in('id', clean);
+        return (data || []).reduce((a: Record<string, string>, p: any) => {
+          a[p.id] = p.full_name || 'Unknown'; return a;
+        }, {});
+      };
+      const retailersFor = async (ids: string[]) => {
+        const clean = [...new Set(ids.filter(Boolean))];
+        if (!clean.length) return {} as Record<string, string>;
+        const { data } = await supabase.from('retailers').select('id, name').in('id', clean);
+        return (data || []).reduce((a: Record<string, string>, r: any) => {
+          a[r.id] = r.name || 'Unknown'; return a;
+        }, {});
+      };
+
+      if (kind === 'strike') {
+        let q = supabase.from('visits')
+          .select('user_id, retailer_id, planned_date, status')
+          .gte('planned_date', fromDate).lte('planned_date', toDate)
+          .order('planned_date', { ascending: false });
+        if (userIds.length > 0) q = q.in('user_id', userIds);
+        const { data } = await q;
+        const names = await namesFor((data || []).map((v: any) => v.user_id));
+        const rets = await retailersFor((data || []).map((v: any) => v.retailer_id));
+        setMetricRows((data || []).map((v: any) => ({
+          date: v.planned_date,
+          rep: names[v.user_id] || 'Unknown',
+          retailer: rets[v.retailer_id] || (v.retailer_id ? 'Unknown' : '(activity)'),
+          status: v.status || 'planned',
+        })));
+        setMetricMeta({ title: 'Visits — planned vs productive', columns: [
+          { key: 'date', label: 'Date' }, { key: 'rep', label: 'Rep' },
+          { key: 'retailer', label: 'Retailer' }, { key: 'status', label: 'Outcome' }] });
+
+      } else if (kind === 'reps') {
+        let vq = supabase.from('visits').select('user_id, status, planned_date')
+          .gte('planned_date', fromDate).lte('planned_date', toDate);
+        if (userIds.length > 0) vq = vq.in('user_id', userIds);
+        const { data: vis } = await vq;
+        let ids = userIds;
+        if (!ids.length) {
+          const { data: all } = await supabase.from('profiles').select('id').eq('is_active', true);
+          ids = (all || []).map((p: any) => p.id);
+        }
+        const names = await namesFor(ids);
+        setMetricRows(ids.map((id) => {
+          const mine = (vis || []).filter((v: any) => v.user_id === id);
+          const last = mine.map((v: any) => v.planned_date).sort().pop();
+          return {
+            rep: names[id] || 'Unknown',
+            visits: mine.length,
+            productive: mine.filter((v: any) => v.status === 'productive').length,
+            last_activity: last || '— none —',
+          };
+        }).sort((a, b) => Number(a.visits) - Number(b.visits)));
+        setMetricMeta({ title: 'Rep activity in this period', columns: [
+          { key: 'rep', label: 'Rep' }, { key: 'visits', label: 'Visits' },
+          { key: 'productive', label: 'Productive' }, { key: 'last_activity', label: 'Last visit' }] });
+
+      } else if (kind === 'collected') {
+        let q = supabase.from('retailer_payment_collections')
+          .select('collected_at, amount, payment_method, retailer_id, collected_by_user_id')
+          .gte('collected_at', `${fromDate}T00:00:00`).lte('collected_at', `${toDate}T23:59:59.999`)
+          .order('collected_at', { ascending: false });
+        if (userIds.length > 0) q = q.in('collected_by_user_id', userIds);
+        const { data } = await q;
+        const names = await namesFor((data || []).map((c: any) => c.collected_by_user_id));
+        const rets = await retailersFor((data || []).map((c: any) => c.retailer_id));
+        setMetricRows((data || []).map((c: any) => ({
+          date: format(new Date(c.collected_at), 'dd MMM yyyy'),
+          retailer: rets[c.retailer_id] || 'Unknown',
+          amount: Number(c.amount || 0),
+          method: c.payment_method || '—',
+          collected_by: names[c.collected_by_user_id] || 'Unknown',
+        })));
+        setMetricMeta({ title: 'Payments collected in this period', columns: [
+          { key: 'date', label: 'Date' }, { key: 'retailer', label: 'Retailer' },
+          { key: 'amount', label: 'Amount' }, { key: 'method', label: 'Method' },
+          { key: 'collected_by', label: 'Collected by' }] });
+
+      } else {
+        // Overdue ignores the window on purpose — age is what matters.
+        let q = supabase.from('orders')
+          .select('invoice_number, order_date, credit_pending_amount, retailer_id, user_id')
+          .eq('is_credit_order', true).gt('credit_pending_amount', 0)
+          .not('status', 'in', '(cancelled,replaced)')
+          .order('order_date', { ascending: true });
+        if (userIds.length > 0) q = q.in('user_id', userIds);
+        const { data } = await q;
+        const today = new Date();
+        const aged = (data || []).map((r: any) => ({
+          ...r,
+          days: Math.floor((today.getTime() - new Date(r.order_date).getTime()) / 86400000),
+        })).filter((r: any) => r.days > 60);
+        const names = await namesFor(aged.map((r: any) => r.user_id));
+        const rets = await retailersFor(aged.map((r: any) => r.retailer_id));
+        setMetricRows(aged.map((r: any) => ({
+          invoice: r.invoice_number || '—',
+          retailer: rets[r.retailer_id] || 'Unknown',
+          order_date: r.order_date,
+          days: r.days,
+          pending: Number(r.credit_pending_amount || 0),
+          rep: names[r.user_id] || 'Unknown',
+        })));
+        setMetricMeta({ title: 'Balances over 60 days old', columns: [
+          { key: 'invoice', label: 'Invoice' }, { key: 'retailer', label: 'Retailer' },
+          { key: 'order_date', label: 'Order date' }, { key: 'days', label: 'Days old' },
+          { key: 'pending', label: 'Outstanding' }, { key: 'rep', label: 'Rep' }] });
+      }
+    } catch (e) {
+      console.error('Error fetching metric drilldown:', e);
+      setMetricRows([]);
+    } finally {
+      setDetailsLoading(false);
+    }
+  }, []);
+
   const fetchPendingPaymentDetails = useCallback(async (userIds: string[], dateRange: { from: Date; to: Date }) => {
     setDetailsLoading(true);
     try {
@@ -568,10 +853,84 @@ export const useBusinessMetrics = () => {
     }
   }, []);
 
+  /**
+   * The retailers behind the "New Retailers" card, with whoever added them and
+   * whether they have actually started ordering yet — an onboarded retailer with
+   * zero orders is the number worth chasing.
+   */
+  const fetchNewRetailerDetails = useCallback(async (userIds: string[], dateRange: { from: Date; to: Date }) => {
+    setDetailsLoading(true);
+    try {
+      const fromDate = format(dateRange.from, 'yyyy-MM-dd');
+      const toDate = format(dateRange.to, 'yyyy-MM-dd');
+
+      let query = supabase
+        .from('retailers')
+        .select('id, name, beat_name, created_at, created_by, user_id, verified')
+        .gte('created_at', `${fromDate}T00:00:00`)
+        .lte('created_at', `${toDate}T23:59:59.999`)
+        .order('created_at', { ascending: false });
+      if (userIds.length > 0) {
+        const list = userIds.join(',');
+        query = query.or(`created_by.in.(${list}),user_id.in.(${list})`);
+      }
+      const { data: retailers, error } = await query;
+      if (error) throw error;
+
+      const rows = retailers || [];
+      const ids = rows.map(r => r.id);
+
+      // Name the adder, and count lifetime orders so "added but never ordered" is visible.
+      const adderIds = [...new Set(rows.map(r => r.created_by || r.user_id).filter(Boolean))] as string[];
+      const nameById = new Map<string, string>();
+      if (adderIds.length > 0) {
+        const { data: people } = await supabase
+          .from('profiles').select('id, full_name, username').in('id', adderIds);
+        (people || []).forEach((p: any) => nameById.set(p.id, p.full_name || p.username || 'Unknown'));
+      }
+
+      const stats = new Map<string, { orders: number; revenue: number }>();
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data: ord } = await supabase
+          .from('orders')
+          .select('retailer_id, total_amount')
+          .eq('status', 'confirmed')
+          .in('retailer_id', ids.slice(i, i + 200));
+        (ord || []).forEach((o: any) => {
+          const s = stats.get(o.retailer_id) || { orders: 0, revenue: 0 };
+          s.orders += 1;
+          s.revenue += Number(o.total_amount || 0);
+          stats.set(o.retailer_id, s);
+        });
+      }
+
+      setNewRetailerDetails(rows.map((r: any) => {
+        const s = stats.get(r.id) || { orders: 0, revenue: 0 };
+        return {
+          id: r.id,
+          name: r.name || 'Unnamed',
+          beat_name: r.beat_name || '',
+          added_by: nameById.get(r.created_by || r.user_id) || 'Unknown',
+          created_at: r.created_at,
+          verified: !!r.verified,
+          orders_count: s.orders,
+          revenue: s.revenue,
+        };
+      }));
+    } catch (error) {
+      console.error('Error fetching new retailer details:', error);
+      setNewRetailerDetails([]);
+    } finally {
+      setDetailsLoading(false);
+    }
+  }, []);
+
   return {
     summary,
     isLoading,
     fetchSummary,
+    newRetailerDetails,
+    fetchNewRetailerDetails,
     beatDetails,
     retailerDetails,
     orderDetails,
@@ -582,6 +941,9 @@ export const useBusinessMetrics = () => {
     fetchRetailerDetails,
     fetchOrderDetails,
     fetchProductDetails,
-    fetchPendingPaymentDetails
+    fetchPendingPaymentDetails,
+    metricRows,
+    metricMeta,
+    fetchMetricDrilldown
   };
 };

@@ -457,9 +457,22 @@ export const EditBeatModal = ({ isOpen, onClose, beat, onBeatUpdated }: EditBeat
                       <Input
                         id="beatName"
                         placeholder="Enter beat name"
+                        maxLength={25}
                         value={beatName}
                         onChange={(e) => setBeatName(e.target.value)}
                       />
+                      <div className="flex items-start justify-between gap-2">
+                        <p className={`text-xs ${beatName.length >= 25 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                          {beatName.length > 25
+                            ? 'This name is over the 25-character limit. Shorten it before saving.'
+                            : beatName.length === 25
+                              ? 'Limit reached. Beat names are 25 characters at most, including spaces and punctuation.'
+                              : 'Up to 25 characters, including spaces and punctuation.'}
+                        </p>
+                        <span className={`shrink-0 text-xs tabular-nums ${beatName.length >= 25 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                          {beatName.length}/25
+                        </span>
+                      </div>
                     </div>
                     
                     <div className="space-y-2">

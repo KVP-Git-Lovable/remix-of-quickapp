@@ -6,25 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2, RefreshCw, Users } from "lucide-react";
-import { format, subMonths, startOfMonth } from "date-fns";
+import { format, subMonths, startOfMonth, parseISO } from "date-fns";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TeamCompetencyTable } from "@/components/competency/TeamCompetencyTable";
 import { CoachingNotesDialog } from "@/components/competency/CoachingNotesDialog";
-import { useCompetencyTemplates } from "@/hooks/useCompetencyScores";
-
-const getMonthOptions = () => {
-  const options = [];
-  for (let i = 0; i < 6; i++) {
-    const date = startOfMonth(subMonths(new Date(), i));
-    options.push({
-      value: format(date, 'yyyy-MM-dd'),
-      label: format(date, 'MMMM yyyy'),
-    });
-  }
-  return options;
-};
+import { useCompetencyTemplates, getCompetencyMonthOptions, defaultCompetencyMonth, canCalculateCompetencyMonth } from "@/hooks/useCompetencyScores";
 
 interface TeamScorecard {
   user_id: string;
@@ -40,7 +28,7 @@ export default function TeamCompetency() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [selectedMonth, setSelectedMonth] = useState(format(startOfMonth(new Date()), 'yyyy-MM-dd'));
+  const [selectedMonth, setSelectedMonth] = useState(defaultCompetencyMonth());
   const [coachingDialogOpen, setCoachingDialogOpen] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState<string>("");
   const [selectedMemberName, setSelectedMemberName] = useState<string>("");
@@ -73,7 +61,7 @@ export default function TeamCompetency() {
   });
 
   // Fetch previous month scores for trends
-  const previousMonth = format(startOfMonth(subMonths(new Date(selectedMonth), 1)), 'yyyy-MM-dd');
+  const previousMonth = format(startOfMonth(subMonths(parseISO(selectedMonth), 1)), 'yyyy-MM-dd');
   const { data: previousScorecards } = useQuery({
     queryKey: ['team-scorecards-prev', previousMonth, subordinateIds],
     queryFn: async () => {
@@ -181,12 +169,15 @@ export default function TeamCompetency() {
     
     setIsCalculating(true);
     try {
+      let failed = 0;
       for (const userId of subordinateIds) {
-        await supabase.functions.invoke('calculate-competency-scores', {
-          body: { userId, monthYear: selectedMonth }
+        const { error } = await supabase.functions.invoke('calculate-competency-scores', {
+          body: { mode: 'user', userId, monthYear: selectedMonth }
         });
+        if (error) failed++;
       }
-      toast.success(`Calculated scores for ${subordinateIds.length} team members`);
+      if (failed) toast.warning(`Calculated ${subordinateIds.length - failed} of ${subordinateIds.length} team members`);
+      else toast.success(`Calculated scores for ${subordinateIds.length} team members`);
       queryClient.invalidateQueries({ queryKey: ['team-scorecards'] });
       queryClient.invalidateQueries({ queryKey: ['team-competency-scores'] });
     } catch (error: any) {
@@ -196,7 +187,8 @@ export default function TeamCompetency() {
     }
   };
 
-  const monthOptions = getMonthOptions();
+  const monthOptions = getCompetencyMonthOptions();
+  const canCalculate = canCalculateCompetencyMonth(selectedMonth);
   const isLoading = subordinatesLoading || scorecardsLoading;
 
   if (!isManager && !subordinatesLoading) {
@@ -261,10 +253,16 @@ export default function TeamCompetency() {
         )}
 
         {/* Action Button */}
-        <Button onClick={handleCalculateAll} disabled={isCalculating} className="w-full">
-          {isCalculating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-          Calculate All Team Scores
-        </Button>
+        {canCalculate ? (
+          <Button onClick={handleCalculateAll} disabled={isCalculating} className="w-full">
+            {isCalculating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
+            Calculate All Team Scores
+          </Button>
+        ) : (
+          <p className="text-xs text-muted-foreground text-center">
+            Scores are calculated automatically on the 1st of each month for the month that just ended.
+          </p>
+        )}
 
         {/* Team Table */}
         <Card>

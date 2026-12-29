@@ -75,7 +75,7 @@ export const HierarchyTargetBuilder: React.FC<HierarchyTargetBuilderProps> = ({
       const userIds = subordinatesData.map((s: any) => s.subordinate_user_id);
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, full_name, profile_picture_url')
+        .select('id, full_name, profile_picture_url, is_active')
         .in('id', userIds);
       if (error) throw error;
       return data || [];
@@ -110,9 +110,14 @@ export const HierarchyTargetBuilder: React.FC<HierarchyTargetBuilderProps> = ({
     const nodeMap = new Map<string, HierarchyNodeData>();
     
     subordinatesData.forEach((sub: any) => {
-      const profile = profileMap.get(sub.subordinate_user_id);
+      const profile: any = profileMap.get(sub.subordinate_user_id);
+      // Hide inactive users from this "assign new work" target builder, but always
+      // keep the root user itself even if they were deactivated.
+      if (sub.subordinate_user_id !== rootUserId && profile?.is_active === false) {
+        return;
+      }
       const managerId = managerMap.get(sub.subordinate_user_id);
-      
+
       nodeMap.set(sub.subordinate_user_id, {
         userId: sub.subordinate_user_id,
         fullName: profile?.full_name || sub.full_name || 'Unknown',

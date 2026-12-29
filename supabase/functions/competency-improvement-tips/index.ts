@@ -1,73 +1,102 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { z } from "npm:zod@3.23.8";
+import { canViewCompetency, GatewayError, generateJson, getCaller } from "../_shared/competencyAccess.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+type Resource = { title: string; url: string; type: 'video' | 'article' };
 
-// Learning resources by competency
-const learningResources: Record<string, { title: string; url: string; type: 'video' | 'article' }[]> = {
-  FSE_TERRITORY_COVERAGE: [
-    { title: "Route Planning Mastery for Sales Reps", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", type: 'video' },
-    { title: "Territory Management Best Practices", url: "https://www.salesforce.com/resources/articles/territory-management/", type: 'article' },
-    { title: "Beat Planning Strategy in FMCG", url: "https://www.youtube.com/watch?v=abc123", type: 'video' }
+// Real YouTube searches (never placeholder links) for each competency.
+const yt = (q: string) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+const learningResources: Record<string, Resource[]> = {
+  visit_discipline: [
+    { title: "Beat planning and store visit routine for FMCG sales", url: yt("FMCG beat planning store visit routine sales representative"), type: 'video' },
+    { title: "Time management for field sales", url: yt("time management field sales executive"), type: 'video' },
   ],
-  FSE_SALES_GROWTH: [
-    { title: "SPIN Selling Technique", url: "https://www.youtube.com/watch?v=xyz789", type: 'video' },
-    { title: "How to Close More Sales", url: "https://hbr.org/2020/03/how-to-sell", type: 'article' },
-    { title: "Building Retailer Relationships", url: "https://www.youtube.com/watch?v=rel123", type: 'video' }
+  order_conversion: [
+    { title: "How to convert a retailer visit into an order", url: yt("how to take more orders from retailers FMCG sales"), type: 'video' },
+    { title: "Objection handling with kirana retailers", url: yt("objection handling retailer kirana sales"), type: 'video' },
   ],
-  FSE_RETAILER_DEV: [
-    { title: "New Account Acquisition Strategies", url: "https://www.youtube.com/watch?v=new123", type: 'video' },
-    { title: "Retailer Onboarding Best Practices", url: "https://www.hubspot.com/customer-onboarding", type: 'article' },
-    { title: "Market Mapping for Sales Growth", url: "https://www.youtube.com/watch?v=map456", type: 'video' }
+  productivity: [
+    { title: "Increase productive calls per day", url: yt("increase productive calls per day FMCG sales"), type: 'video' },
+    { title: "Route planning for sales reps", url: yt("route planning sales representative"), type: 'video' },
   ],
-  FSE_PRODUCT_MIX: [
-    { title: "Cross-Selling and Upselling Techniques", url: "https://www.youtube.com/watch?v=cross123", type: 'video' },
-    { title: "Understanding SKU Productivity", url: "https://www.retaildive.com/sku-optimization/", type: 'article' },
-    { title: "Product Knowledge Training", url: "https://www.youtube.com/watch?v=prod789", type: 'video' }
+  coverage: [
+    { title: "Territory and outlet coverage in FMCG", url: yt("FMCG outlet coverage territory management"), type: 'video' },
+    { title: "Beat planning strategy", url: yt("beat planning strategy FMCG distribution"), type: 'video' },
   ],
-  FSE_COLLECTION: [
-    { title: "Effective Collection Strategies", url: "https://www.youtube.com/watch?v=coll123", type: 'video' },
-    { title: "Managing Credit in Retail", url: "https://www.forbes.com/credit-management/", type: 'article' },
-    { title: "Building Payment Discipline with Retailers", url: "https://www.youtube.com/watch?v=pay456", type: 'video' }
+  attendance: [
+    { title: "Daily habits of successful field sales reps", url: yt("daily routine successful field sales representative"), type: 'video' },
   ],
-  FSE_DISCIPLINE: [
-    { title: "Time Management for Field Sales", url: "https://www.youtube.com/watch?v=time123", type: 'video' },
-    { title: "Building Professional Habits", url: "https://hbr.org/2019/10/habits-of-successful-salespeople", type: 'article' },
-    { title: "Attendance and Productivity", url: "https://www.youtube.com/watch?v=att789", type: 'video' }
+  collection_efficiency: [
+    { title: "Collecting payments from retailers politely", url: yt("how to collect payment from retailers sales"), type: 'video' },
+    { title: "Managing retailer credit", url: yt("retailer credit management FMCG distributor"), type: 'video' },
   ],
 };
+const ALIASES: Record<string, string> = { FSE_DISCIPLINE: 'visit_discipline', FSE_PRODUCTIVITY: 'order_conversion', FSE_TERRITORY_COVERAGE: 'coverage', FSE_COLLECTION: 'collection_efficiency' };
+const resourcesFor = (code: string): Resource[] => learningResources[code] ?? learningResources[ALIASES[code] ?? ''] ?? [
+  { title: "FMCG field sales skills", url: yt("FMCG field sales skills training"), type: 'video' },
+];
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
-  }
+const Body = z.object({
+  userId: z.string().uuid(),
+  competencyId: z.string().uuid(),
+  monthYear: z.string().regex(/^\d{4}-\d{2}-\d{2}/),
+  language: z.string().max(5).optional(),
+}).passthrough();
 
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+
+const str = { type: "string" };
+const SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "actionItems", "retailerInsights", "productInsights"],
+  properties: {
+    summary: str,
+    actionItems: { type: "array", items: str },
+    retailerInsights: { type: "array", items: str },
+    productInsights: { type: "array", items: str },
+  },
+};
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const lovableApiKey = Deno.env.get("LOVABLE_API_KEY");
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const parsed = Body.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) return json({ error: parsed.error.flatten().fieldErrors }, 400);
+    const { userId, competencyId } = parsed.data;
+    const language = parsed.data.language ?? 'en';
+    const monthYear = `${parsed.data.monthYear.slice(0, 7)}-01`;
 
-    const { userId, competencyId, monthYear, competencyCode, competencyName, rawMetrics, score, language } = await req.json();
-    
-    if (!userId || !competencyCode) {
-      throw new Error("Missing required parameters");
-    }
+    const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const caller = await getCaller(supabase, req);
+    if (!caller) return json({ error: "Please sign in again" }, 401);
+    if (!(await canViewCompetency(supabase, caller, userId))) return json({ error: "You can only view tips for yourself or your team" }, 403);
 
-    console.log(`Generating improvement tips for user ${userId}, competency ${competencyCode}`);
+    const apiKey = Deno.env.get("LOVABLE_API_KEY");
+    if (!apiKey) return json({ error: "AI is not configured for this app" }, 500);
+
+    // Always read the stored score server-side instead of trusting the browser.
+    const { data: row } = await supabase.from('user_competency_monthly_scores')
+      .select('score, raw_metrics, competency_templates(competency_name, competency_code)')
+      .eq('user_id', userId).eq('competency_template_id', competencyId).eq('month_year', monthYear).maybeSingle();
+    if (!row) return json({ error: "No score for this competency in this month" }, 404);
+    const tpl: any = (row as any).competency_templates ?? {};
+    const code = String(tpl.competency_code ?? '');
+    const raw: any = (row as any).raw_metrics ?? {};
+    const parts = (raw.components ?? []).filter((c: any) => c.applicable)
+      .map((c: any) => ({ part: c.label, result: c.value, points: `${c.earned}/${c.max}`, lost: Math.round((c.max - c.earned) * 10) / 10 }))
+      .sort((a: any, b: any) => b.lost - a.lost);
 
     // Fetch user's retailer data
     const { data: retailers } = await supabase
       .from('retailers')
-      .select('id, retailer_name, monthly_potential, orders(total_amount)')
+      .select('id, retailer_name, monthly_potential')
       .eq('user_id', userId)
       .order('monthly_potential', { ascending: false })
       .limit(10);
 
-    // Fetch user's order patterns
     const { data: orders } = await supabase
       .from('orders')
       .select('retailer_id, total_amount, items:order_items!order_items_order_id_fkey(product_id, quantity)')
@@ -75,93 +104,41 @@ serve(async (req) => {
       .gte('created_at', new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString())
       .limit(50);
 
-    // Fetch colleague's top products (for comparison)
     const { data: topProducts } = await supabase
       .from('order_items')
       .select('product_id, products(name)')
       .limit(20);
 
-    // Analyze retailer performance
     const retailerInsights = analyzeRetailers(retailers || [], orders || []);
-    
-    // Analyze product opportunities
     const productInsights = analyzeProducts(orders || [], topProducts || []);
 
-    // Generate AI recommendations
-    let recommendations;
-    
-    if (lovableApiKey) {
-      const prompt = buildAIPrompt(competencyCode, competencyName, score, rawMetrics, retailerInsights, productInsights, language);
-      
-      const aiResponse = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${lovableApiKey}`,
-        },
-        body: JSON.stringify({
-          model: "google/gemini-2.5-flash",
-          messages: [
-            { 
-              role: "system", 
-              content: `You are a sales coach providing personalized improvement recommendations. ${language !== 'en' ? `Respond in ${getLanguageName(language)} language.` : ''} Be specific, actionable, and encouraging.` 
-            },
-            { role: "user", content: prompt }
-          ],
-        }),
-      });
+    const langName = getLanguageName(language);
+    const system = `You are a practical FMCG field sales coach in India.
+Rules:
+- Use ONLY the facts given; quote numbers exactly as given. Never invent stores, products or figures.
+- Focus on the parts that lost the most points.
+- summary: 2 short sentences. actionItems: 4 concrete actions a rep can do on their beat this month, each under 20 words.
+- retailerInsights and productInsights: up to 2 each, rewritten from the given analysis lines only; return an empty list when none are given.
+- ${language !== 'en' ? `Write everything in ${langName}.` : 'Write in simple English.'} No markdown.`;
 
-      if (!aiResponse.ok) {
-        if (aiResponse.status === 429) {
-          return new Response(
-            JSON.stringify({ error: "Rate limit exceeded. Please try again later." }),
-            { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-        throw new Error("Failed to generate recommendations");
-      }
+    const ai = await generateJson<{ summary: string; actionItems: string[]; retailerInsights: string[]; productInsights: string[] }>({
+      apiKey,
+      system,
+      user: `Competency: ${tpl.competency_name}
+Score: ${Math.round(Number(row.score))}%
+Parts of the score (json, biggest loss first): ${JSON.stringify(parts)}
+Retailer analysis: ${JSON.stringify(retailerInsights)}
+Product analysis: ${JSON.stringify(productInsights)}`,
+      name: "improvement_tips",
+      schema: SCHEMA,
+      signal: req.signal,
+    });
 
-      const aiResult = await aiResponse.json();
-      const content = aiResult.choices?.[0]?.message?.content;
-      
-      try {
-        let jsonStr = content;
-        const jsonMatch = content.match(/```json\s*([\s\S]*?)\s*```/);
-        if (jsonMatch) {
-          jsonStr = jsonMatch[1];
-        }
-        recommendations = JSON.parse(jsonStr);
-      } catch {
-        // If JSON parsing fails, create structured response from text
-        recommendations = {
-          summary: content.substring(0, 300),
-          actionItems: extractBulletPoints(content),
-          retailerInsights: retailerInsights.slice(0, 3),
-          productInsights: productInsights.slice(0, 3),
-          resources: learningResources[competencyCode] || learningResources.FSE_SALES_GROWTH
-        };
-      }
-    } else {
-      // Fallback without AI
-      recommendations = generateFallbackRecommendations(competencyCode, competencyName, score, retailerInsights, productInsights);
-    }
-
-    // Ensure resources are included
-    if (!recommendations.resources || recommendations.resources.length === 0) {
-      recommendations.resources = learningResources[competencyCode] || learningResources.FSE_SALES_GROWTH;
-    }
-
-    return new Response(
-      JSON.stringify({ success: true, recommendations }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-
-  } catch (error) {
-    console.error("Error generating improvement tips:", error);
-    return new Response(
-      JSON.stringify({ error: error.message }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    return json({ success: true, recommendations: { ...ai, resources: resourcesFor(code) } });
+  } catch (e) {
+    if (e instanceof GatewayError) return json({ error: e.message }, e.status === 401 ? 500 : e.status);
+    console.error("[competency-improvement-tips]", e);
+    return json({ error: (e as Error)?.message ?? "Failed to generate tips" }, 500);
   }
 });
 
@@ -186,7 +163,7 @@ function analyzeRetailers(retailers: any[], orders: any[]): string[] {
   });
 
   if (insights.length === 0) {
-    insights.push("Great job! Your retailer coverage is strong. Look for new retailers to add to your portfolio.");
+    // no retailer flags
   }
 
   return insights.slice(0, 5);
@@ -215,37 +192,10 @@ function analyzeProducts(orders: any[], topProducts: any[]): string[] {
   }
 
   if (insights.length === 0) {
-    insights.push("You have a good product mix. Consider introducing new SKUs to retailers.");
+    // no product flags
   }
 
   return insights.slice(0, 5);
-}
-
-function buildAIPrompt(code: string, name: string, score: number, metrics: any, retailerInsights: string[], productInsights: string[], language: string): string {
-  return `Generate personalized improvement recommendations for a field sales executive.
-
-Competency: ${name} (${code})
-Current Score: ${score.toFixed(1)}%
-Metrics: ${JSON.stringify(metrics)}
-
-Retailer Analysis:
-${retailerInsights.join('\n')}
-
-Product Analysis:
-${productInsights.join('\n')}
-
-${language !== 'en' ? `IMPORTANT: Respond in ${getLanguageName(language)} language.` : ''}
-
-Respond with JSON in this exact format:
-{
-  "summary": "A brief 2-3 sentence personalized assessment",
-  "actionItems": ["Specific action 1", "Specific action 2", "Specific action 3", "Specific action 4"],
-  "retailerInsights": ["Retailer-specific tip 1", "Retailer-specific tip 2"],
-  "productInsights": ["Product-specific tip 1", "Product-specific tip 2"],
-  "resources": []
-}
-
-Be very specific and reference the actual data provided. Make recommendations actionable and achievable within 2-4 weeks.`;
 }
 
 function getLanguageName(code: string): string {
@@ -261,29 +211,3 @@ function getLanguageName(code: string): string {
   return names[code] || 'English';
 }
 
-function extractBulletPoints(text: string): string[] {
-  const lines = text.split('\n');
-  const bullets: string[] = [];
-  lines.forEach(line => {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('-') || trimmed.startsWith('•') || trimmed.match(/^\d+\./)) {
-      bullets.push(trimmed.replace(/^[-•\d.]+\s*/, ''));
-    }
-  });
-  return bullets.slice(0, 5);
-}
-
-function generateFallbackRecommendations(code: string, name: string, score: number, retailerInsights: string[], productInsights: string[]) {
-  return {
-    summary: `Your ${name} score is ${score.toFixed(1)}%. ${score >= 70 ? 'You\'re doing well!' : 'There\'s room for improvement.'} Focus on the action items below to boost your performance.`,
-    actionItems: [
-      `Review your ${name.toLowerCase()} metrics daily`,
-      "Set specific weekly targets for this competency",
-      "Track progress and adjust your approach",
-      "Discuss improvement strategies with your manager"
-    ],
-    retailerInsights,
-    productInsights,
-    resources: learningResources[code] || learningResources.FSE_SALES_GROWTH
-  };
-}

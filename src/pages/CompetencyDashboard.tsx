@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/hooks/useAuth";
-import { useCompetencyScores, useMonthlyScorecard, useCompetencyHistory, useCalculateCompetencyScores, useGenerateCompetencyInsights } from "@/hooks/useCompetencyScores";
+import { useCompetencyScores, useMonthlyScorecard, useCompetencyHistory, useCalculateCompetencyScores, useGenerateCompetencyInsights, getCompetencyMonthOptions, defaultCompetencyMonth, canCalculateCompetencyMonth } from "@/hooks/useCompetencyScores";
 import { useSubordinates } from "@/hooks/useSubordinates";
 import { EmployeeRecognitionBanner } from "@/components/competency/EmployeeRecognitionBanner";
 import { CompetencyHistoryChart } from "@/components/competency/CompetencyHistoryChart";
@@ -14,27 +14,15 @@ import { CompetencyScoreCard } from "@/components/competency/CompetencyScoreCard
 import { ImprovementPlanCard } from "@/components/competency/ImprovementPlanCard";
 import { CompetencyFrameworkDialog } from "@/components/competency/CompetencyFrameworkDialog";
 import { Layout } from "@/components/Layout";
-import { Sparkles, RefreshCw, Users, Loader2 } from "lucide-react";
-import { format, subMonths, startOfMonth } from "date-fns";
+import { Sparkles, RefreshCw, Users, Loader2, CalendarClock } from "lucide-react";
 import { toast } from "sonner";
-
-const getMonthOptions = () => {
-  const options = [];
-  for (let i = 0; i < 6; i++) {
-    const date = startOfMonth(subMonths(new Date(), i));
-    options.push({
-      value: format(date, 'yyyy-MM-dd'),
-      label: format(date, 'MMMM yyyy'),
-    });
-  }
-  return options;
-};
 
 export default function CompetencyDashboard() {
   const { user, userProfile } = useAuth();
   const navigate = useNavigate();
-  const [selectedMonth, setSelectedMonth] = useState(format(startOfMonth(new Date()), 'yyyy-MM-dd'));
-  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const [selectedMonth, setSelectedMonth] = useState(defaultCompetencyMonth());
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(searchParams.get('userId'));
   
   const { subordinates, isManager, isLoading: subordinatesLoading } = useSubordinates();
   
@@ -51,8 +39,9 @@ export default function CompetencyDashboard() {
   const handleCalculateScores = async () => {
     if (!viewingUserId) return;
     try {
-      await calculateScores.mutateAsync({ userId: viewingUserId, monthYear: selectedMonth });
-      toast.success("Competency scores calculated successfully!");
+      const res: any = await calculateScores.mutateAsync({ userId: viewingUserId, monthYear: selectedMonth });
+      if (res?.skipped) toast.info(res.message || "No field activity was recorded for this month.");
+      else toast.success("Competency scores calculated successfully!");
     } catch (error: any) {
       toast.error(error.message || "Failed to calculate scores");
     }
@@ -68,7 +57,8 @@ export default function CompetencyDashboard() {
     }
   };
 
-  const monthOptions = getMonthOptions();
+  const monthOptions = getCompetencyMonthOptions();
+  const canCalculate = canCalculateCompetencyMonth(selectedMonth);
   const isLoading = scoresLoading || scorecardLoading || subordinatesLoading;
   const hasScores = scores && scores.length > 0;
   
@@ -135,10 +125,12 @@ export default function CompetencyDashboard() {
 
         {/* Action Buttons */}
         <div className="flex gap-2">
-          <Button onClick={handleCalculateScores} disabled={calculateScores.isPending} className="flex-1">
-            {calculateScores.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
-            Calculate Scores
-          </Button>
+          {canCalculate && (
+            <Button onClick={handleCalculateScores} disabled={calculateScores.isPending} className="flex-1">
+              {calculateScores.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-2" />}
+              Calculate Scores
+            </Button>
+          )}
           <Button onClick={handleGenerateInsights} disabled={generateInsights.isPending || !hasScores} variant="outline" className="flex-1">
             {generateInsights.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
             AI Insights
@@ -152,9 +144,16 @@ export default function CompetencyDashboard() {
         ) : !hasScores ? (
           <div className="text-center py-12">
             <p className="text-muted-foreground mb-4">No competency scores for this month yet.</p>
-            <Button onClick={handleCalculateScores} disabled={calculateScores.isPending}>
-              Calculate Now
-            </Button>
+            {canCalculate ? (
+              <Button onClick={handleCalculateScores} disabled={calculateScores.isPending}>
+                Calculate Now
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground inline-flex items-center gap-1">
+                <CalendarClock className="h-3.5 w-3.5" />
+                Scores are calculated automatically on the 1st of each month for the month that just ended.
+              </p>
+            )}
           </div>
         ) : (
           <>
@@ -184,7 +183,7 @@ export default function CompetencyDashboard() {
               <h2 className="text-base font-semibold mb-3">Competency Breakdown</h2>
               <div className="grid gap-4 sm:grid-cols-2">
                 {scores.map(score => (
-                  <CompetencyScoreCard key={score.id} score={score} onClick={() => navigate(`/competency/${score.competency_templates?.id}`)} />
+                  <CompetencyScoreCard key={score.id} score={score} onClick={() => navigate(`/competency/${score.competency_templates?.id}?month=${selectedMonth}${selectedUserId ? `&userId=${selectedUserId}` : ''}`)} />
                 ))}
               </div>
             </div>

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useCurrency } from '@/contexts/CurrencyContext';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -48,6 +49,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { fetchAllPaginated } from "@/utils/fetchAllPaginated";
 import { useAuth } from "@/hooks/useAuth";
+import { invalidateUserTargetProgressCache } from "@/hooks/useUserTargetProgress";
 import { useHierarchyTargetAllocation } from "@/hooks/useHierarchyTargetAllocation";
 
 const QUANTITY_UNITS = ['Units', 'Kg', 'Liters', 'Pcs', 'Boxes', 'Cartons', 'Tonnes', 'Quintals'];
@@ -226,6 +228,8 @@ export function UserFYPlanTarget({
   fyConfig,
   preselectedYear 
 }: UserFYPlanTargetProps = {}) {
+  const { format: fmtMoney } = useCurrency();
+  const currencySymbol = fmtMoney(0).replace(/[\d.,\s]/g, '') || '';
   const { user } = useAuth();
   // Use targetUserId if provided, otherwise use current user's id
   const effectiveUserId = targetUserId || user?.id;
@@ -348,7 +352,14 @@ export function UserFYPlanTarget({
     if (selectedPlan) {
       loadExistingTargets();
     }
-  }, [selectedPlan]);
+    // Deliberately keyed on the plan's identity, not the whole selectedPlan
+    // object. Editing Qty/Revenue Target (top card or per-month) replaces
+    // selectedPlan with a new object on every keystroke via setSelectedPlan —
+    // depending on the object itself re-ran this DB reload on every edit,
+    // overwriting in-progress unsaved changes with what's still in the
+    // database and flipping "Equally divide" back on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPlan?.id]);
 
   const loadPlans = async () => {
     if (!effectiveUserId) return;
@@ -488,25 +499,29 @@ export function UserFYPlanTarget({
     const { data: productData } = await supabase
       .from('user_business_plan_products')
       .select('*')
-      .eq('business_plan_id', selectedPlan.id);
+      .eq('business_plan_id', selectedPlan.id)
+      .eq('is_active', true);
 
     // Load retailer targets
     const { data: retailerData } = await supabase
       .from('user_business_plan_retailers')
       .select('*')
-      .eq('business_plan_id', selectedPlan.id);
+      .eq('business_plan_id', selectedPlan.id)
+      .eq('is_active', true);
 
     // Load monthly targets
     const { data: monthData } = await supabase
       .from('user_business_plan_months')
       .select('*')
-      .eq('business_plan_id', selectedPlan.id);
+      .eq('business_plan_id', selectedPlan.id)
+      .eq('is_active', true);
 
     // Load monthly product targets
     const { data: monthProductData } = await supabase
       .from('user_business_plan_month_products')
       .select('*')
-      .eq('business_plan_id', selectedPlan.id);
+      .eq('business_plan_id', selectedPlan.id)
+      .eq('is_active', true);
 
     // Check if we have existing product data
     const hasExistingProductData = productData && productData.length > 0;
@@ -666,14 +681,34 @@ export function UserFYPlanTarget({
     }
 
     // Initialize monthly targets with product breakdown
-    const hasExistingMonthData = monthData && monthData.length > 0;
     const hasExistingMonthProductData = monthProductData && monthProductData.length > 0;
-    
+
+    // Carry forward each month's SHARE of the total, not its raw saved
+    // quantity/revenue. A saved month row reflects whatever the annual
+    // target was the last time it was saved — using it verbatim meant every
+    // month kept showing that stale absolute number forever, even after the
+    // Qty/Revenue Target fields above were changed and saved. Deriving a
+    // percentage from what was saved, then applying it to the CURRENT
+    // selectedPlan totals, keeps the breakdown reconciled with the top
+    // card while still preserving an intentionally uneven split.
+    const savedMonthlyQtyTotal = (monthData || []).reduce((s, md) => s + (md.quantity_target || 0), 0);
+    const savedMonthlyRevTotal = (monthData || []).reduce((s, md) => s + (md.revenue_target || 0), 0);
+
     const newMonthTargets: MonthTarget[] = FY_MONTHS.map(m => {
       const existing = monthData?.find(md => md.month_number === m.number);
-      const monthQty = existing?.quantity_target || (hasExistingMonthData ? 0 : (selectedPlan.quantity_target || 0) / 12);
-      const monthRev = existing?.revenue_target || (hasExistingMonthData ? 0 : (selectedPlan.revenue_target || 0) / 12);
-      
+
+      let monthPct = 100 / 12;
+      if (existing) {
+        if (savedMonthlyRevTotal > 0) {
+          monthPct = ((existing.revenue_target || 0) / savedMonthlyRevTotal) * 100;
+        } else if (savedMonthlyQtyTotal > 0) {
+          monthPct = ((existing.quantity_target || 0) / savedMonthlyQtyTotal) * 100;
+        }
+      }
+
+      const monthQty = (monthPct / 100) * (selectedPlan.quantity_target || 0);
+      const monthRev = (monthPct / 100) * (selectedPlan.revenue_target || 0);
+
       // Get month-specific product targets or use global percentages
       const monthProducts: MonthProductTarget[] = allProducts.map(p => {
         const existingMonthProduct = monthProductData?.find(
@@ -712,7 +747,7 @@ export function UserFYPlanTarget({
       return {
         monthNumber: m.number,
         monthName: m.name,
-        percentage: 100 / 12,
+        percentage: monthPct,
         quantityTarget: monthQty,
         revenueTarget: monthRev,
         useProductPercentages: !hasExistingMonthProductData,
@@ -723,15 +758,14 @@ export function UserFYPlanTarget({
 
     const totalMonthlyQty = newMonthTargets.reduce((sum, m) => sum + m.quantityTarget, 0);
     const totalMonthlyRev = newMonthTargets.reduce((sum, m) => sum + m.revenueTarget, 0);
-    
-    if (totalMonthlyRev > 0 && hasExistingMonthData) {
-      newMonthTargets.forEach(m => {
-        m.percentage = (m.revenueTarget / totalMonthlyRev) * 100;
-      });
-      setMonthEqualDivide(false);
-    } else {
-      setMonthEqualDivide(true);
-    }
+
+    // Equal-divide is the actual state, not an assumption: true whenever every
+    // month's derived share is (within rounding) an even 1/12, regardless of
+    // whether that's because nothing was saved yet or because a prior equal
+    // split was saved. A real custom split — e.g. more in Q4 — correctly
+    // leaves this false so the per-month percentage inputs stay visible.
+    const isEqualSplit = newMonthTargets.every(m => Math.abs(m.percentage - 100 / 12) < 0.05);
+    setMonthEqualDivide(isEqualSplit);
     setMonthTotalQuantity(totalMonthlyQty);
     setMonthTotalRevenue(totalMonthlyRev);
     setMonthTargets(newMonthTargets);
@@ -740,7 +774,8 @@ export function UserFYPlanTarget({
     const { data: distributorData } = await supabase
       .from('user_business_plan_distributors')
       .select('*')
-      .eq('business_plan_id', selectedPlan.id);
+      .eq('business_plan_id', selectedPlan.id)
+      .eq('is_active', true);
 
     // Initialize distributor targets
     const hasExistingDistributorData = distributorData && distributorData.length > 0;
@@ -792,7 +827,11 @@ export function UserFYPlanTarget({
     if (productCategories.length > 0 && selectedPlan) {
       loadExistingTargets();
     }
-  }, [productCategories, retailerCategories, distributors, selectedPlan]);
+    // Same reasoning as the other loadExistingTargets effect above: key off
+    // the plan's identity, not the object reference, so editing Qty/Revenue
+    // Target doesn't itself trigger a reload that overwrites the edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productCategories, retailerCategories, distributors, selectedPlan?.id]);
 
   const handleCreatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -813,6 +852,7 @@ export function UserFYPlanTarget({
         .single();
 
       if (error) throw error;
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("FY Plan created");
       setDialogOpen(false);
       setPlanForm({
@@ -852,6 +892,7 @@ export function UserFYPlanTarget({
         .eq('id', selectedPlan.id);
 
       if (error) throw error;
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("FY Plan updated");
       setEditDialogOpen(false);
       loadPlans();
@@ -875,6 +916,7 @@ export function UserFYPlanTarget({
         .eq('id', selectedPlan.id);
 
       if (error) throw error;
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("FY Plan deleted");
       setDeleteDialogOpen(false);
       setSelectedPlan(null);
@@ -1283,11 +1325,13 @@ export function UserFYPlanTarget({
     if (!selectedPlan) return;
     
     try {
-      // Delete existing
+      // Deactivate the current set rather than deleting it, so past targets
+      // stay queryable as history instead of being silently overwritten.
       await supabase
         .from('user_business_plan_distributors')
-        .delete()
-        .eq('business_plan_id', selectedPlan.id);
+        .update({ is_active: false, deactivated_at: new Date().toISOString() })
+        .eq('business_plan_id', selectedPlan.id)
+        .eq('is_active', true);
 
       // Insert new
       const distributorsToInsert = distributorTargets.filter(d => d.quantityTarget > 0 || d.revenueTarget > 0).map(d => ({
@@ -1305,6 +1349,7 @@ export function UserFYPlanTarget({
         if (error) throw error;
       }
 
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("Distributor targets saved");
     } catch (error: any) {
       toast.error("Failed to save: " + error.message);
@@ -1315,14 +1360,16 @@ export function UserFYPlanTarget({
     if (!selectedPlan) return;
     
     try {
-      // Delete existing
+      // Deactivate the current set rather than deleting it, so past targets
+      // stay queryable as history instead of being silently overwritten.
       await supabase
         .from('user_business_plan_products')
-        .delete()
-        .eq('business_plan_id', selectedPlan.id);
+        .update({ is_active: false, deactivated_at: new Date().toISOString() })
+        .eq('business_plan_id', selectedPlan.id)
+        .eq('is_active', true);
 
       // Insert new
-      const productsToInsert = categoryTargets.flatMap(cat => 
+      const productsToInsert = categoryTargets.flatMap(cat =>
         cat.products.filter(p => p.quantityTarget > 0 || p.revenueTarget > 0).map(p => ({
           business_plan_id: selectedPlan.id,
           product_id: p.productId,
@@ -1339,6 +1386,7 @@ export function UserFYPlanTarget({
         if (error) throw error;
       }
 
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("Product targets saved");
     } catch (error: any) {
       toast.error("Failed to save: " + error.message);
@@ -1349,14 +1397,16 @@ export function UserFYPlanTarget({
     if (!selectedPlan) return;
     
     try {
-      // Delete existing
+      // Deactivate the current set rather than deleting it, so past targets
+      // stay queryable as history instead of being silently overwritten.
       await supabase
         .from('user_business_plan_retailers')
-        .delete()
-        .eq('business_plan_id', selectedPlan.id);
+        .update({ is_active: false, deactivated_at: new Date().toISOString() })
+        .eq('business_plan_id', selectedPlan.id)
+        .eq('is_active', true);
 
       // Insert new
-      const retailersToInsert = retailerCategoryTargets.flatMap(cat => 
+      const retailersToInsert = retailerCategoryTargets.flatMap(cat =>
         cat.retailers.filter(r => r.quantityTarget > 0 || r.revenueTarget > 0).map(r => ({
           business_plan_id: selectedPlan.id,
           retailer_id: r.retailerId,
@@ -1375,6 +1425,7 @@ export function UserFYPlanTarget({
         if (error) throw error;
       }
 
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("Retailer targets saved");
     } catch (error: any) {
       toast.error("Failed to save: " + error.message);
@@ -1480,6 +1531,10 @@ export function UserFYPlanTarget({
       const newTotalRev = newTargets.reduce((sum, m) => sum + m.revenueTarget, 0);
       setMonthTotalQuantity(newTotalQty);
       setMonthTotalRevenue(newTotalRev);
+      // Editing a month directly is how the user builds up the annual number
+      // from the ground up — the FY Overview card above should show that sum
+      // live, not the last value typed into it (or saved) independently.
+      setSelectedPlan(prevPlan => prevPlan ? { ...prevPlan, quantity_target: newTotalQty, revenue_target: newTotalRev } : prevPlan);
       return newTargets.map(m => ({
         ...m,
         percentage: newTotalRev > 0 ? (m.revenueTarget / newTotalRev) * 100 : 100 / 12
@@ -1549,17 +1604,19 @@ export function UserFYPlanTarget({
     if (!selectedPlan) return;
     
     try {
-      // Delete existing month targets
+      // Deactivate the current set rather than deleting it, so past targets
+      // stay queryable as history instead of being silently overwritten.
       await supabase
         .from('user_business_plan_months')
-        .delete()
-        .eq('business_plan_id', selectedPlan.id);
+        .update({ is_active: false, deactivated_at: new Date().toISOString() })
+        .eq('business_plan_id', selectedPlan.id)
+        .eq('is_active', true);
 
-      // Delete existing month product targets
       await supabase
         .from('user_business_plan_month_products')
-        .delete()
-        .eq('business_plan_id', selectedPlan.id);
+        .update({ is_active: false, deactivated_at: new Date().toISOString() })
+        .eq('business_plan_id', selectedPlan.id)
+        .eq('is_active', true);
 
       // Insert month targets
       const monthsToInsert = monthTargets.filter(m => m.quantityTarget > 0 || m.revenueTarget > 0).map(m => ({
@@ -1599,6 +1656,7 @@ export function UserFYPlanTarget({
         if (error) throw error;
       }
 
+      invalidateUserTargetProgressCache(effectiveUserId);
       toast.success("Monthly targets saved");
     } catch (error: any) {
       toast.error("Failed to save: " + error.message);
@@ -1705,7 +1763,7 @@ export function UserFYPlanTarget({
                     Hierarchy target available for FY {planForm.year}: {' '}
                     <span className="font-medium">
                       {Math.round(dialogHierarchyAllocation.quantity_target).toLocaleString()} {dialogHierarchyAllocation.hierarchy_target?.quantity_unit || 'Units'} | 
-                      ₹{Math.round(dialogHierarchyAllocation.revenue_target).toLocaleString()}
+                      {fmtMoney(Math.round(dialogHierarchyAllocation.revenue_target))}
                     </span>
                     {' '}(auto-filled below)
                   </AlertDescription>
@@ -1742,7 +1800,7 @@ export function UserFYPlanTarget({
                     </div>
                   </div>
                   <div>
-                    <Label>Revenue Target (₹)</Label>
+                    <Label>Revenue Target ({currencySymbol})</Label>
                     <Input
                       type="number"
                       value={planForm.revenue_target}
@@ -1800,7 +1858,7 @@ export function UserFYPlanTarget({
                   <AlertDescription className="text-xs">
                     <span className="font-medium">Targets set via Hierarchy:</span>{" "}
                     {Math.round(hierarchyAllocation.quantity_target).toLocaleString()} {hierarchyAllocation.hierarchy_target?.quantity_unit || 'Units'} | 
-                    ₹{Math.round(hierarchyAllocation.revenue_target).toLocaleString()} 
+                    {fmtMoney(Math.round(hierarchyAllocation.revenue_target))} 
                     <span className="text-muted-foreground ml-1">
                       ({hierarchyAllocation.allocation_percentage?.toFixed(1)}% allocation)
                     </span>
@@ -1901,7 +1959,7 @@ export function UserFYPlanTarget({
                         />
                       </div>
                       <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-green-500/10 border border-green-500/20">
-                        <Label className="text-xs font-semibold whitespace-nowrap text-green-600 dark:text-green-400">Revenue Target (₹)</Label>
+                        <Label className="text-xs font-semibold whitespace-nowrap text-green-600 dark:text-green-400">Revenue Target ({currencySymbol})</Label>
                         <Input
                           type="number"
                           value={selectedPlan.revenue_target || ''}
@@ -1935,6 +1993,7 @@ export function UserFYPlanTarget({
                           await saveMonthTargets();
                           await saveDistributorTargets();
 
+                          invalidateUserTargetProgressCache(effectiveUserId);
                           toast.success("All targets saved successfully");
                           loadPlans();
                         } catch (error: any) {
@@ -2012,7 +2071,7 @@ export function UserFYPlanTarget({
                           </div>
                         </div>
                         <div>
-                          <Label>Revenue Target (₹)</Label>
+                          <Label>Revenue Target ({currencySymbol})</Label>
                           <Input
                             type="number"
                             value={planForm.revenue_target}
@@ -2128,7 +2187,7 @@ export function UserFYPlanTarget({
                                       value={cat.revenueTarget || ''}
                                       onChange={(e) => handleCategoryTargetChange(cat.categoryId, cat.quantityTarget, parseFloat(e.target.value) || 0)}
                                       className="w-24 h-8 text-right text-sm"
-                                      placeholder="₹"
+                                      placeholder={currencySymbol}
                                     />
                                     <Button
                                       variant="ghost"
@@ -2176,7 +2235,7 @@ export function UserFYPlanTarget({
                                           {Math.round(p.quantityTarget).toLocaleString()}
                                         </span>
                                         <span className="text-sm font-medium w-20 text-right">
-                                          ₹{Math.round(p.revenueTarget).toLocaleString()}
+                                          {fmtMoney(Math.round(p.revenueTarget))}
                                         </span>
                                         <Button
                                           variant="ghost"
@@ -2207,7 +2266,7 @@ export function UserFYPlanTarget({
                         <div className="text-right">
                           <span className="text-sm font-bold">{Math.round(totalProductQuantity).toLocaleString()} {quantityUnit}</span>
                           <span className="mx-2 text-muted-foreground">|</span>
-                          <span className="text-sm font-bold">₹{Math.round(totalProductRevenue).toLocaleString()}</span>
+                          <span className="text-sm font-bold">{fmtMoney(Math.round(totalProductRevenue))}</span>
                         </div>
                       </div>
                     </CardContent>
@@ -2273,7 +2332,7 @@ export function UserFYPlanTarget({
                                         value={cat.revenueTarget || ''}
                                         onChange={(e) => handleRetailerCategoryTargetChange(cat.category, cat.quantityTarget, parseFloat(e.target.value) || 0)}
                                         className="w-24 h-8 text-right text-sm"
-                                        placeholder="₹"
+                                        placeholder={currencySymbol}
                                       />
                                       <Button
                                         variant="ghost"
@@ -2321,7 +2380,7 @@ export function UserFYPlanTarget({
                                             {Math.round(r.quantityTarget).toLocaleString()}
                                           </span>
                                           <span className="text-sm font-medium w-20 text-right">
-                                            ₹{Math.round(r.revenueTarget).toLocaleString()}
+                                            {fmtMoney(Math.round(r.revenueTarget))}
                                           </span>
                                           <Button
                                             variant="ghost"
@@ -2352,7 +2411,7 @@ export function UserFYPlanTarget({
                         <div className="text-right">
                           <span className="text-sm font-bold">{Math.round(totalRetailerQuantity).toLocaleString()} {quantityUnit}</span>
                           <span className="mx-2 text-muted-foreground">|</span>
-                          <span className="text-sm font-bold">₹{Math.round(totalRetailerRevenue).toLocaleString()}</span>
+                          <span className="text-sm font-bold">{fmtMoney(Math.round(totalRetailerRevenue))}</span>
                         </div>
                       </div>
                     </CardContent>
@@ -2421,7 +2480,7 @@ export function UserFYPlanTarget({
                                     value={Math.round(d.revenueTarget) || ''}
                                     onChange={(e) => handleDistributorTargetChange(d.distributorId, d.quantityTarget, parseFloat(e.target.value) || 0)}
                                     className="w-24 h-8 text-right text-sm"
-                                    placeholder="₹"
+                                    placeholder={currencySymbol}
                                   />
                                   <Button
                                     variant="ghost"
@@ -2448,7 +2507,7 @@ export function UserFYPlanTarget({
                         <div className="text-right">
                           <span className="text-sm font-bold">{Math.round(totalDistributorQuantity).toLocaleString()} {quantityUnit}</span>
                           <span className="mx-2 text-muted-foreground">|</span>
-                          <span className="text-sm font-bold">₹{Math.round(totalDistributorRevenue).toLocaleString()}</span>
+                          <span className="text-sm font-bold">{fmtMoney(Math.round(totalDistributorRevenue))}</span>
                         </div>
                       </div>
                     </CardContent>
@@ -2525,7 +2584,7 @@ export function UserFYPlanTarget({
                                         value={Math.round(m.revenueTarget) || ''}
                                         onChange={(e) => handleMonthTargetChange(m.monthNumber, m.quantityTarget, parseFloat(e.target.value) || 0)}
                                         className="w-20 sm:w-24 h-7 text-right text-xs sm:text-sm"
-                                        placeholder="₹"
+                                        placeholder={currencySymbol}
                                       />
                                     </div>
                                   </div>
@@ -2596,11 +2655,11 @@ export function UserFYPlanTarget({
                                             <div>
                                               <span className="text-sm font-medium">Avg Revenue / Day</span>
                                               <p className="text-xs text-muted-foreground">
-                                                ₹{Math.round(m.revenueTarget).toLocaleString()} ÷ {m.workingDays} days
+                                                {fmtMoney(Math.round(m.revenueTarget))} ÷ {m.workingDays} days
                                               </p>
                                             </div>
                                             <span className="text-lg font-bold text-primary">
-                                              ₹{Math.round(avgRevPerDay).toLocaleString()}
+                                              {fmtMoney(Math.round(avgRevPerDay))}
                                             </span>
                                           </div>
                                         </div>
@@ -2661,7 +2720,7 @@ export function UserFYPlanTarget({
                                                       <div className="flex items-center gap-1 sm:gap-2 text-xs flex-shrink-0">
                                                         <span className="w-10 sm:w-14 text-center">{catPct.toFixed(1)}%</span>
                                                         <span className="w-12 sm:w-16 text-right">{Math.round(catQty).toLocaleString()}</span>
-                                                        <span className="w-14 sm:w-20 text-right font-medium">₹{Math.round(catRev).toLocaleString()}</span>
+                                                        <span className="w-14 sm:w-20 text-right font-medium">{fmtMoney(Math.round(catRev))}</span>
                                                       </div>
                                                     </div>
                                                   </CollapsibleTrigger>
@@ -2685,7 +2744,7 @@ export function UserFYPlanTarget({
                                                               {Math.round(p.quantityTarget).toLocaleString()}
                                                             </span>
                                                             <span className="text-xs font-medium w-14 sm:w-20 text-right">
-                                                              ₹{Math.round(p.revenueTarget).toLocaleString()}
+                                                              {fmtMoney(Math.round(p.revenueTarget))}
                                                             </span>
                                                           </div>
                                                         </div>
@@ -2704,7 +2763,7 @@ export function UserFYPlanTarget({
                                           <div className="flex items-center gap-1 sm:gap-2">
                                             <span className="w-10 sm:w-14 text-center">{m.products.reduce((s, p) => s + p.percentage, 0).toFixed(1)}%</span>
                                             <span className="w-12 sm:w-16 text-right">{Math.round(m.products.reduce((s, p) => s + p.quantityTarget, 0)).toLocaleString()}</span>
-                                            <span className="w-14 sm:w-20 text-right font-medium">₹{Math.round(m.products.reduce((s, p) => s + p.revenueTarget, 0)).toLocaleString()}</span>
+                                            <span className="w-14 sm:w-20 text-right font-medium">{fmtMoney(Math.round(m.products.reduce((s, p) => s + p.revenueTarget, 0)))}</span>
                                           </div>
                                         </div>
                                       </>
@@ -2727,7 +2786,7 @@ export function UserFYPlanTarget({
                         <div className="text-right">
                           <span className="text-sm font-bold">{Math.round(totalMonthQuantityComputed).toLocaleString()} {quantityUnit}</span>
                           <span className="mx-2 text-muted-foreground">|</span>
-                          <span className="text-sm font-bold">₹{Math.round(totalMonthRevenueComputed).toLocaleString()}</span>
+                          <span className="text-sm font-bold">{fmtMoney(Math.round(totalMonthRevenueComputed))}</span>
                         </div>
                       </div>
                     </CardContent>

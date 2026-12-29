@@ -81,6 +81,7 @@ export const QA_MIRRORED_TABLES: ReadonlySet<string> = new Set([
  */
 export const QA_SAFE_RPCS: ReadonlySet<string> = new Set([
   // add read-only / QA-aware RPCs here as they get audited
+  'get_retailer_rocr_30d', // read-only, own/subordinate-scoped — see its own access check
 ]);
 
 /**

@@ -73,6 +73,25 @@ interface DistributorUser {
   is_impersonated?: boolean;
 }
 
+/**
+ * How an order reaches the retailer. Worked out by dms_order_routes, because an
+ * order does not carry its van: a van sale is one taken by a rep who has a van
+ * day on the order's date.
+ */
+type OrderRoute = 'van' | 'packing_list' | 'none';
+
+interface RouteInfo {
+  route: OrderRoute;
+  vanRegistration: string | null;
+  packingListNumber: string | null;
+}
+
+// Statuses where the order is still waiting to be delivered.
+const OPEN_STATUSES = ['confirmed', 'pending', 'dispatched'];
+const CLOSED_STATUSES = ['delivered', 'partial_delivery', 'cancelled'];
+
+type RouteTab = 'all' | 'van' | 'packing_list' | 'closed';
+
 interface SecondaryOrder {
   id: string;
   retailer_id: string;
@@ -81,6 +100,7 @@ interface SecondaryOrder {
   created_at: string;
   total_amount: number;
   status: string;
+  routeInfo?: RouteInfo;
   credit_paid_amount?: number;
   retailer?: {
     address: string;
@@ -125,6 +145,27 @@ interface ProductGroup {
   retailers: { retailerName: string; quantity: number; total: number }[];
 }
 
+const RouteBadge = ({ info }: { info?: RouteInfo }) => {
+  if (!info) return null;
+  if (info.route === 'van') {
+    return (
+      <Badge className="bg-amber-100 text-amber-800 flex items-center gap-1">
+        <Truck className="w-3 h-3" />
+        {info.vanRegistration ? `Van · ${info.vanRegistration}` : 'Van'}
+      </Badge>
+    );
+  }
+  if (info.route === 'packing_list') {
+    return (
+      <Badge className="bg-blue-100 text-blue-700 flex items-center gap-1">
+        <Package className="w-3 h-3" />
+        {info.packingListNumber ? `Packing list · ${info.packingListNumber}` : 'Packing list'}
+      </Badge>
+    );
+  }
+  return null;
+};
+
 const SecondarySales = () => {
   const navigate = useNavigate();
   const [user, setUser] = useState<DistributorUser | null>(null);
@@ -143,6 +184,8 @@ const SecondarySales = () => {
   const [expandedDates, setExpandedDates] = useState<Set<string>>(new Set());
   const [showFilters, setShowFilters] = useState(false);
   const [dateFilter, setDateFilter] = useState('');
+  const [routeTab, setRouteTab] = useState<RouteTab>('all');
+  const [bulkDay, setBulkDay] = useState<DateGroup | null>(null);
 
   useEffect(() => {
     const storedUser = localStorage.getItem('distributor_user');
@@ -276,6 +319,37 @@ const SecondarySales = () => {
       // Sort by date
       allOrders.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
+      // Van or packing list. If this lookup fails the page still works, just
+      // without route labels, so it must never fail the whole load.
+      if (allOrders.length > 0) {
+        const { data: routeRows, error: routeError } = await supabase.rpc('dms_order_routes', {
+          p_order_ids: allOrders.map(o => o.id),
+        });
+        if (routeError) {
+          console.error('Error loading order routes:', routeError);
+        } else {
+          const routeById = new Map<string, RouteInfo>(
+            (routeRows || []).map(r => [
+              r.order_id,
+              {
+                route: (r.route as OrderRoute) || 'none',
+                vanRegistration: r.van_registration || null,
+                packingListNumber: r.packing_list_number || null,
+              },
+            ]),
+          );
+          allOrders = allOrders.map(o => ({ ...o, routeInfo: routeById.get(o.id) }));
+        }
+      }
+
+      // Open the last week so the page shows orders on arrival; older days stay closed.
+      const weekAgo = format(subDays(new Date(), 6), 'yyyy-MM-dd');
+      setExpandedDates(new Set(
+        allOrders
+          .map(o => o.order_date || o.created_at.split('T')[0])
+          .filter(d => d >= weekAgo),
+      ));
+
       setOrders(allOrders);
     } catch (error) {
       console.error('Error loading orders:', error);
@@ -285,8 +359,21 @@ const SecondarySales = () => {
     }
   };
 
-  const filteredOrders = orders.filter(order => {
-    const matchesSearch = 
+  const matchesRouteTab = (o: SecondaryOrder, tab: RouteTab) => {
+    switch (tab) {
+      // The route tabs hold orders still in flight; once delivered or cancelled
+      // an order moves to Closed, so the tabs do not overlap.
+      case 'van': return o.routeInfo?.route === 'van' && OPEN_STATUSES.includes(o.status);
+      case 'packing_list': return o.routeInfo?.route === 'packing_list' && OPEN_STATUSES.includes(o.status);
+      case 'closed': return CLOSED_STATUSES.includes(o.status);
+      default: return true;
+    }
+  };
+
+  // Everything the search and filters allow. The route tabs sit on top of this,
+  // and their counts are taken from it so a tab never promises more than it shows.
+  const baseOrders = orders.filter(order => {
+    const matchesSearch =
       order.retailer_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       order.retailer?.address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       order.items?.some(item => item.product_name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -303,6 +390,16 @@ const SecondarySales = () => {
     
     return matchesSearch && matchesBeat && matchesStatus && matchesDate;
   });
+
+  const filteredOrders = baseOrders.filter(o => matchesRouteTab(o, routeTab));
+
+  const hasRoutes = orders.some(o => o.routeInfo);
+  const tabCounts: Record<RouteTab, number> = {
+    all: baseOrders.length,
+    van: baseOrders.filter(o => matchesRouteTab(o, 'van')).length,
+    packing_list: baseOrders.filter(o => matchesRouteTab(o, 'packing_list')).length,
+    closed: baseOrders.filter(o => matchesRouteTab(o, 'closed')).length,
+  };
 
   // Group orders by date
   const groupedByDate: DateGroup[] = (() => {
@@ -623,9 +720,14 @@ const SecondarySales = () => {
 
     setUpdating(true);
     try {
+      // A van sale is paid for and handed over at the door, and its stock leaves
+      // the van, not the warehouse (the van day posts that to DMS inventory). So
+      // changing its status must not take stock off the warehouse a second time,
+      // and must not overwrite the payment recorded when the order was placed.
+      const isVanSale = selectedOrder.routeInfo?.route === 'van';
       const updates: any = { status: deliveryStatus };
       
-      if (deliveryStatus === 'delivered' || deliveryStatus === 'partial_delivery') {
+      if (!isVanSale && (deliveryStatus === 'delivered' || deliveryStatus === 'partial_delivery')) {
         updates.credit_paid_amount = parseFloat(amountCollected) || 0;
       }
 
@@ -637,7 +739,7 @@ const SecondarySales = () => {
       if (error) throw error;
 
       // Deduct inventory AND create ledger entry when delivered (not for cancelled)
-      if ((deliveryStatus === 'delivered' || deliveryStatus === 'partial_delivery') && 
+      if (!isVanSale && (deliveryStatus === 'delivered' || deliveryStatus === 'partial_delivery') && 
           selectedOrder.status === 'confirmed' && selectedOrder.items) {
         await deductInventoryWithLedger(
           selectedOrder.items,
@@ -654,12 +756,46 @@ const SecondarySales = () => {
           : o
       ));
 
-      toast.success('Delivery confirmed, inventory deducted & ledger updated');
+      toast.success(isVanSale
+        ? 'Status updated (van sale: warehouse stock not changed)'
+        : 'Delivery confirmed, inventory deducted & ledger updated');
       setShowDeliveryDialog(false);
       resetDeliveryForm();
     } catch (error) {
       console.error('Error updating delivery:', error);
       toast.error('Failed to update delivery status');
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  // Van orders still waiting at "confirmed" on a day. Their stock leaves the van
+  // and the payment is taken at order time, so marking them delivered is a status
+  // change only, like the single-order path for a van sale.
+  const pendingVanOrders = (group: DateGroup) =>
+    group.orders.filter(o => o.routeInfo?.route === 'van' && o.status === 'confirmed');
+
+  const handleMarkDayDelivered = async () => {
+    if (!bulkDay) return;
+    const ids = pendingVanOrders(bulkDay).map(o => o.id);
+    if (ids.length === 0) { setBulkDay(null); return; }
+
+    setUpdating(true);
+    try {
+      const { error } = await supabase
+        .from('orders')
+        .update({ status: 'delivered' })
+        .in('id', ids)
+        .eq('status', 'confirmed');
+      if (error) throw error;
+
+      const done = new Set(ids);
+      setOrders(prev => prev.map(o => (done.has(o.id) ? { ...o, status: 'delivered' } : o)));
+      toast.success(`${ids.length} van order${ids.length !== 1 ? 's' : ''} marked delivered`);
+      setBulkDay(null);
+    } catch (error) {
+      console.error('Error marking van orders delivered:', error);
+      toast.error('Failed to mark van orders delivered');
     } finally {
       setUpdating(false);
     }
@@ -674,7 +810,8 @@ const SecondarySales = () => {
 
   const openDeliveryDialog = (order: SecondaryOrder) => {
     setSelectedOrder(order);
-    setDeliveryStatus(order.status);
+    // A van sale is handed over when it is taken, so offer Delivered first.
+    setDeliveryStatus(order.routeInfo?.route === 'van' && order.status === 'confirmed' ? 'delivered' : order.status);
     setAmountCollected(order.credit_paid_amount?.toString() || order.total_amount?.toString() || '');
     setShowDeliveryDialog(true);
   };
@@ -723,7 +860,16 @@ const SecondarySales = () => {
   // Summary stats
   const totalAmount = filteredOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
   const pendingCount = filteredOrders.filter(o => o.status === 'confirmed').length;
-  const deliveredCount = filteredOrders.filter(o => o.status === 'delivered').length;
+
+  const sumValue = (list: SecondaryOrder[]) => list.reduce((sum, o) => sum + (o.total_amount || 0), 0);
+  const formatValue = (n: number) => (n >= 1000 ? `₹${(n / 1000).toFixed(1)}K` : `₹${Math.round(n).toLocaleString('en-IN')}`);
+  const routeTiles = (() => {
+    return [
+      { tab: 'van' as RouteTab, label: 'On a van', list: baseOrders.filter(o => matchesRouteTab(o, 'van')) },
+      { tab: 'packing_list' as RouteTab, label: 'In a packing list', list: baseOrders.filter(o => matchesRouteTab(o, 'packing_list')) },
+      { tab: 'closed' as RouteTab, label: 'Closed', list: baseOrders.filter(o => matchesRouteTab(o, 'closed')) },
+    ];
+  })();
 
   if (loading) {
     return (
@@ -736,14 +882,40 @@ const SecondarySales = () => {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="flex items-center justify-between">
+      <div className="dms-page-header flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Secondary Sales</h1>
           <p className="text-muted-foreground">Orders from field sales visits</p>
         </div>
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary: where the work is. Each tile opens its tab. */}
+      {hasRoutes && (
+        <div className="grid grid-cols-3 gap-3">
+          {routeTiles.map(tile => (
+            <Card
+              key={tile.tab}
+              role="button"
+              tabIndex={0}
+              onClick={() => setRouteTab(tile.tab)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setRouteTab(tile.tab); }}
+              className={`cursor-pointer transition-colors hover:bg-muted/50 ${
+                routeTab === tile.tab ? 'ring-2 ring-primary' : ''
+              }`}
+            >
+              <CardContent className="p-3">
+                <p className="text-2xl font-bold">{tile.list.length}</p>
+                <p className="text-xs text-muted-foreground">
+                  {tile.label} · {formatValue(sumValue(tile.list))}
+                </p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* Summary Cards (shown when route labels could not be loaded) */}
+      {!hasRoutes && (
       <div className="grid grid-cols-3 gap-3">
         <Card>
           <CardContent className="p-3 text-center">
@@ -764,6 +936,7 @@ const SecondarySales = () => {
           </CardContent>
         </Card>
       </div>
+      )}
 
         {/* Search and Filters */}
         <Card>
@@ -793,6 +966,32 @@ const SecondarySales = () => {
                 </Button>
               </div>
             </div>
+
+            {/* Route tabs */}
+            {hasRoutes && (
+              <div className="flex gap-1 mt-3 border-b overflow-x-auto">
+                {([
+                  ['all', 'All'],
+                  ['van', 'Van sales'],
+                  ['packing_list', 'Packing list'],
+                  ['closed', 'Closed'],
+                ] as [RouteTab, string][]).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setRouteTab(value)}
+                    className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 -mb-px transition-colors ${
+                      routeTab === value
+                        ? 'border-primary font-semibold text-foreground'
+                        : 'border-transparent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                    <span className="ml-1.5 text-xs text-muted-foreground">{tabCounts[value]}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Search Bar */}
             <div className="relative mt-3">
@@ -868,12 +1067,34 @@ const SecondarySales = () => {
                           )}
                           <div>
                             <p className="font-medium text-sm">{dateGroup.formattedDate}</p>
-                            <p className="text-xs text-muted-foreground">
-                              {dateGroup.orderCount} order{dateGroup.orderCount !== 1 ? 's' : ''}
+                            <p className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
+                              <span>{dateGroup.orderCount} order{dateGroup.orderCount !== 1 ? 's' : ''}</span>
+                              {(['van', 'packing_list'] as OrderRoute[]).map(route => {
+                                const n = dateGroup.orders.filter(o => o.routeInfo?.route === route).length;
+                                if (n === 0) return null;
+                                const label = route === 'van' ? 'van' : 'packing list';
+                                const color = route === 'van' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-700';
+                                return (
+                                  <span key={route} className={`px-1.5 py-0.5 rounded-full ${color}`}>
+                                    {n} {label}
+                                  </span>
+                                );
+                              })}
                             </p>
                           </div>
                         </div>
-                        <div className="text-right">
+                        <div className="flex items-center gap-3">
+                          {pendingVanOrders(dateGroup).length > 0 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={(e) => { e.stopPropagation(); setBulkDay(dateGroup); }}
+                            >
+                              <CheckCircle2 className="w-3 h-3 mr-1" />
+                              Mark {pendingVanOrders(dateGroup).length} van delivered
+                            </Button>
+                          )}
                           <p className="font-semibold text-sm flex items-center gap-1">
                             <IndianRupee className="h-3 w-3" />
                             {dateGroup.totalValue.toLocaleString('en-IN')}
@@ -904,6 +1125,7 @@ const SecondarySales = () => {
                                     <Store className="h-4 w-4 text-primary" />
                                     <span className="font-medium text-sm">{retailer.retailerName}</span>
                                     {retailer.orders[0] && getStatusBadge(retailer.orders[0].status)}
+                                    <RouteBadge info={retailer.orders[0]?.routeInfo} />
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <span className="font-semibold text-sm">
@@ -917,10 +1139,11 @@ const SecondarySales = () => {
                                         onClick={() => openDeliveryDialog(retailer.orders[0])}
                                       >
                                         <Truck className="w-3 h-3 mr-1" />
-                                        Deliver
+                                        {retailer.orders[0]?.routeInfo?.route === 'van' ? 'Mark delivered' : 'Deliver'}
                                       </Button>
                                     )}
-                                    {(retailer.orders[0]?.status === 'delivered' || retailer.orders[0]?.status === 'partial_delivery') && (
+                                    {(retailer.orders[0]?.status === 'delivered' || retailer.orders[0]?.status === 'partial_delivery') &&
+                                      retailer.orders[0]?.routeInfo?.route !== 'van' && (
                                       <Button
                                         size="sm"
                                         variant="ghost"
@@ -998,6 +1221,27 @@ const SecondarySales = () => {
           </CardContent>
         </Card>
 
+      {/* Mark a day's van orders delivered */}
+      <Dialog open={!!bulkDay} onOpenChange={(open) => { if (!open) setBulkDay(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Mark van orders delivered</DialogTitle>
+            <DialogDescription>
+              {bulkDay && `${pendingVanOrders(bulkDay).length} van order${pendingVanOrders(bulkDay).length !== 1 ? 's' : ''} on ${bulkDay.formattedDate}, ₹${pendingVanOrders(bulkDay).reduce((sum, o) => sum + (o.total_amount || 0), 0).toLocaleString('en-IN')}`}
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Van stock is already accounted for by the van day, and payment was taken when each order was placed, so only the status changes. Warehouse stock and paid amounts are not touched. You can change any order back from its own Update button.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBulkDay(null)}>Cancel</Button>
+            <Button onClick={handleMarkDayDelivered} disabled={updating}>
+              {updating ? 'Updating...' : 'Mark delivered'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Delivery Status Dialog */}
       <Dialog open={showDeliveryDialog} onOpenChange={setShowDeliveryDialog}>
         <DialogContent>
@@ -1024,7 +1268,13 @@ const SecondarySales = () => {
               </Select>
             </div>
 
-            {(deliveryStatus === 'delivered' || deliveryStatus === 'partial_delivery') && (
+            {selectedOrder?.routeInfo?.route === 'van' && (
+              <p className="text-xs text-muted-foreground rounded-md bg-muted/50 p-2">
+                Van sale: stock comes off the van, so warehouse inventory is not deducted, and the payment taken when the order was placed is kept.
+              </p>
+            )}
+
+            {selectedOrder?.routeInfo?.route !== 'van' && (deliveryStatus === 'delivered' || deliveryStatus === 'partial_delivery') && (
               <div className="space-y-2">
                 <label className="text-sm font-medium">Amount Collected (₹)</label>
                 <Input

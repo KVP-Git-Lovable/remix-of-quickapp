@@ -14,6 +14,7 @@ import { Search, Download, Users, Clock, MapPin, UserCheck, User, Calendar, Tren
 import { format } from 'date-fns';
 import { downloadCSV } from '@/utils/fileDownloader';
 import { AttendanceDetailsDialog } from './attendance/AttendanceDetailsDialog';
+import { getSignedStorageUrls } from '@/utils/storageUtils';
 
 interface User {
   id: string;
@@ -75,6 +76,38 @@ const LiveAttendanceMonitoring = () => {
   const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
   const [attendanceData, setAttendanceData] = useState<AttendanceData[]>([]);
   const [filteredData, setFilteredData] = useState<AttendanceData[]>([]);
+  // attendance-photos is a PRIVATE bucket and the column holds a bare object
+  // path, so a public URL always 400s -- every photo rendered as a broken
+  // image. Paths are signed on demand and kept, keyed by path.
+  const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
+
+  // Sign only what is on screen and not already signed, in one batch.
+  useEffect(() => {
+    const pending = Array.from(new Set(
+      filteredData
+        .map((r) => r.check_in_photo_url)
+        .filter((p): p is string => Boolean(p))
+    )).filter((p) => !photoUrls[p]);
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const signed = await getSignedStorageUrls(pending, 'attendance-photos');
+      if (cancelled) return;
+      setPhotoUrls((prev) => {
+        const next = { ...prev };
+        let added = false;
+        pending.forEach((p, i) => {
+          const url = signed[i];
+          if (url && !next[p]) { next[p] = url; added = true; }
+        });
+        // Returning prev when a path could not be signed stops the effect
+        // re-running against a new object forever.
+        return added ? next : prev;
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [filteredData, photoUrls]);
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [startDateFilter, setStartDateFilter] = useState('');
@@ -166,6 +199,8 @@ const LiveAttendanceMonitoring = () => {
       const { data, error } = await supabase
         .from('profiles')
         .select('id, full_name, username')
+        .eq('is_active', true)
+        .eq('user_status', 'active')
         .order('full_name');
 
       if (error) throw error;
@@ -192,7 +227,9 @@ const LiveAttendanceMonitoring = () => {
       // Get all users and their profiles
       const { data: allUsers } = await supabase
         .from('profiles')
-        .select('id, full_name, username');
+        .select('id, full_name, username')
+        .eq('is_active', true)
+        .eq('user_status', 'active');
 
       // Fetch visits for all users in this period
       const { data: visits } = await supabase
@@ -228,11 +265,18 @@ const LiveAttendanceMonitoring = () => {
             lastVisitLocation = userVisitsToday[userVisitsToday.length - 1].check_in_location;
           }
           
-          // Calculate Active Market Hours from attendance check-in and check-out times
-          if (record.check_in_time && record.check_out_time) {
+          // Active Market Hours. Prefer the stored total_hours (computed by the
+          // trg_attendance_compute_hours DB trigger, so it is consistent with every
+          // other attendance screen); fall back to deriving it from the timestamps.
+          // A check-out at or before check-in is a data error, not zero hours — leave
+          // it null so it renders as "--" instead of a misleading 0.0h.
+          if (record.total_hours !== null && record.total_hours !== undefined) {
+            activeMarketHours = Number(record.total_hours);
+          } else if (record.check_in_time && record.check_out_time) {
             const checkInTime = new Date(record.check_in_time).getTime();
             const checkOutTime = new Date(record.check_out_time).getTime();
-            activeMarketHours = (checkOutTime - checkInTime) / (1000 * 60 * 60);
+            const diff = (checkOutTime - checkInTime) / (1000 * 60 * 60);
+            activeMarketHours = diff > 0 ? diff : null;
           }
           
           attendanceDataWithAbsent.push({
@@ -349,7 +393,9 @@ const LiveAttendanceMonitoring = () => {
     const totalHalfDay = todaysData.filter(record => record.status === 'half_day_leave' || record.status === 'half-day').length;
     const totalOnLeave = todaysData.filter(record => record.status === 'leave').length;
     
-    const presentData = todaysData.filter(r => (r.status === 'present' || r.status === 'regularized') && r.total_hours);
+    // `!= null` rather than a truthy test: a genuine 0-hour day must still count
+    // towards the average, otherwise it silently inflates the figure.
+    const presentData = todaysData.filter(r => (r.status === 'present' || r.status === 'regularized') && r.total_hours != null);
     const totalHours = presentData.reduce((sum, record) => sum + (record.total_hours || 0), 0);
     const averageHours = presentData.length > 0 ? totalHours / presentData.length : 0;
 
@@ -460,7 +506,7 @@ const LiveAttendanceMonitoring = () => {
         record.date,
         record.check_in_time ? format(new Date(record.check_in_time), 'HH:mm') : '--',
         record.check_out_time ? format(new Date(record.check_out_time), 'HH:mm') : '--',
-        record.active_market_hours ? `${record.active_market_hours.toFixed(1)}h` : '--',
+        record.active_market_hours != null ? `${record.active_market_hours.toFixed(2)}h` : '--',
         formatLocation(record.check_in_location, record.check_in_address),
         formatLocation(record.check_out_location, record.check_out_address)
       ].join(','))
@@ -719,12 +765,19 @@ const LiveAttendanceMonitoring = () => {
                     </TableCell>
                     <TableCell>
                       {record.check_in_photo_url ? (
-                        <img
-                          src={supabase.storage.from('attendance-photos').getPublicUrl(record.check_in_photo_url).data.publicUrl}
-                          alt="Check-in photo"
-                          className="w-16 h-16 object-cover rounded border border-border cursor-pointer hover:opacity-80 transition-opacity"
-                          onClick={() => window.open(supabase.storage.from('attendance-photos').getPublicUrl(record.check_in_photo_url).data.publicUrl, '_blank')}
-                        />
+                        photoUrls[record.check_in_photo_url] ? (
+                          <img
+                            src={photoUrls[record.check_in_photo_url]}
+                            alt="Check-in photo"
+                            className="w-16 h-16 object-cover rounded border border-border cursor-pointer hover:opacity-80 transition-opacity"
+                            onClick={() => window.open(photoUrls[record.check_in_photo_url!], '_blank')}
+                          />
+                        ) : (
+                          <div
+                            className="w-16 h-16 rounded border border-border bg-muted animate-pulse"
+                            aria-label="Loading check-in photo"
+                          />
+                        )
                       ) : (
                         <span className="text-muted-foreground">--</span>
                       )}
@@ -748,7 +801,9 @@ const LiveAttendanceMonitoring = () => {
                       </div>
                     </TableCell>
                     <TableCell>
-                      {record.active_market_hours ? `${record.active_market_hours.toFixed(1)}h` : '--'}
+                      {record.active_market_hours != null
+                        ? `${Math.floor(record.active_market_hours)}h ${Math.round((record.active_market_hours % 1) * 60)}m`
+                        : '--'}
                     </TableCell>
                     <TableCell>
                       {getFaceMatchBadge(record.face_match_confidence)}

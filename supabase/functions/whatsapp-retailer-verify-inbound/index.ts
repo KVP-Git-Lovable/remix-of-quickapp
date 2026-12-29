@@ -47,6 +47,26 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
+    // Additive, isolated: log every inbound message generically so Journey
+    // Builder's Message Response "Replied"/"Not Replied" condition has
+    // something to correlate against. This is the only inbound webhook
+    // configured on this WhatsApp number, so journeys piggyback on it
+    // rather than needing a second (unsupported) webhook URL. Wrapped in
+    // its own try/catch so a failure here can never affect the retailer
+    // verification flow below.
+    try {
+      const toRaw = form.get("To") as string | null;
+      await supabase.from("whatsapp_messages").insert({
+        direction: "inbound",
+        from_number: from,
+        to_number: stripWhatsApp(toRaw) || Deno.env.get("TWILIO_WHATSAPP_NUMBER") || "",
+        body: bodyRaw,
+        twilio_sid: (form.get("MessageSid") as string | null) || (form.get("SmsSid") as string | null) || null,
+      });
+    } catch (e) {
+      console.error("Inbound generic log failed (non-fatal):", e);
+    }
+
     // Look up the most recent pending request for this phone (in last 30 days)
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
     const { data: request } = await supabase
