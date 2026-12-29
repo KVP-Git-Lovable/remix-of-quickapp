@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useAdminAccess } from '@/hooks/useAdminAccess';
+import { viewedOrganization } from '@/lib/readOnlySession/viewing';
 import { useProfilePermissions } from '@/hooks/useProfilePermissions';
 import { Power, PowerOff } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
@@ -264,7 +265,10 @@ export const AdminDashboard = () => {
       }
 
       // Call the edge function to get user authentication data
-      const { data, error } = await supabase.functions.invoke('admin-get-users');
+      // A super admin looking at the organization gets the list without emails and sign-in dates.
+      const { data, error } = viewedOrganization()
+        ? { data: { users: (limitedProfiles ?? []).map((p: object) => ({ ...p, email: 'Not shown to super admins' })) }, error: null }
+        : await supabase.functions.invoke('admin-get-users');
       
       if (error) {
         console.error('Error calling admin-get-users function:', error);

@@ -8,6 +8,7 @@ import { monitoring } from '@/services/MonitoringService';
 import { Preferences } from '@capacitor/preferences';
 import { offlineStorage } from '@/lib/offlineStorage';
 import { isReadOnlySession } from '@/lib/readOnlySession/flag';
+import { SUPER_ADMIN_KEY, SUPER_ADMIN_PATH, VIEWING_KEY, viewedOrganization } from '@/lib/readOnlySession/viewing';
 import { clearDeviceAfterReadOnlySession } from '@/lib/readOnlySession/device';
 import { clearRetailerIndex } from '@/lib/retailerIndex';
 import { clearUserScopedCaches } from '@/utils/userScopedCache';
@@ -153,6 +154,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const fetchUserProfile = async (userId: string): Promise<UserProfile | null> => {
+    // A super admin looking at an organization has no profile in it.
+    if (viewedOrganization()) return { id: userId, username: 'Super admin', full_name: 'Super admin', designation: 'View only' };
     try {
       // Use a simple query without any complex operations
       const { data, error } = await supabase
@@ -644,8 +647,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     );
     supabaseKeys.forEach(key => localStorage.removeItem(key));
     
+    localStorage.removeItem(VIEWING_KEY);
+    localStorage.removeItem(SUPER_ADMIN_KEY);
+
     // Create a clean URL without any query parameters
-    const cleanUrl = `${window.location.origin}/auth`;
+    const cleanUrl = `${window.location.origin}${viewedOrganization() ? SUPER_ADMIN_PATH : '/auth'}`;
     
     // Force a hard redirect to clear any lingering state
     window.location.replace(cleanUrl);

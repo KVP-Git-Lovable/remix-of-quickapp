@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useCallback, useEffect } from 'react';
 import { setCachedPermissions, getCachedPermissions } from '@/utils/cachedAuthIntegrity';
+import { viewedOrganization } from '@/lib/readOnlySession/viewing';
 import { validatePermissions } from '@/utils/permissionValidator';
 
 interface ProfilePermission {
@@ -105,11 +106,19 @@ export const useProfilePermissions = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return cached ?? [];
 
       try {
-        const { data: profilePerms, error: profileError } = await supabase
-          .from('user_profiles')
-          .select('profile_id')
-          .eq('user_id', user.id)
-          .maybeSingle();
+        // A super admin looking at an organization sees what its own administrators see.
+        const viewing = viewedOrganization() !== null;
+        const { data: profilePerms, error: profileError } = viewing
+          ? await supabase
+            .from('security_profiles')
+            .select('profile_id:id')
+            .eq('name', 'System Administrator')
+            .maybeSingle()
+          : await supabase
+            .from('user_profiles')
+            .select('profile_id')
+            .eq('user_id', user.id)
+            .maybeSingle();
 
         if (profileError) {
           console.error('[Permissions] user_profiles failed, using cache:', profileError);
@@ -143,7 +152,16 @@ export const useProfilePermissions = () => {
           if (rows.length < PAGE) break;
         }
 
-        const result = all;
+        // Looking is all a super admin may do, so buttons that change something stay away.
+        const result = viewing
+          ? all.map((permission) => ({
+              ...permission,
+              can_create: false,
+              can_edit: false,
+              can_delete: false,
+              can_modify_all: false,
+            }))
+          : all;
 
 
         console.info('[Permissions] Loaded', result.length, 'permissions for profile', profilePerms.profile_id);

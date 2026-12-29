@@ -16,6 +16,7 @@ import { offlineStorage } from './lib/offlineStorage';
 import { initCrashlytics } from './utils/crashlytics';
 import { initDownloadNotifications } from './utils/fileDownloader';
 import { isReadOnlySession } from './lib/readOnlySession/flag';
+import { isSuperAdminPage } from './lib/readOnlySession/viewing';
 
 console.log('🚀 App starting...');
 
@@ -39,7 +40,7 @@ const isNativeApp = Capacitor.isNativePlatform();
 // A read-only test session runs without a service worker: one would answer reads
 // from its cache, and it would stay behind for the next session on this address.
 const isReadOnly = isReadOnlySession();
-const shouldDisableServiceWorker = isPreviewHost || isInIframe || isNativeApp || isReadOnly;
+const shouldDisableServiceWorker = isPreviewHost || isInIframe || isNativeApp || isReadOnly || isSuperAdminPage(window.location.pathname);
 
 const cleanupServiceWorkersAndCaches = async () => {
   try {

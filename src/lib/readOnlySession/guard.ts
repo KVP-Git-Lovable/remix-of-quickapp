@@ -127,11 +127,16 @@ async function reportsRefusedWrite(response: Response): Promise<boolean> {
   }
 }
 
-export function installReadOnlyGuard(options: { extraHosts?: readonly string[] } = {}): ReadOnlyGuard {
+export function installReadOnlyGuard(options: {
+  extraHosts?: readonly string[];
+  /** The message the app gets for a change that was held back. */
+  notSaved?: (what: string) => string;
+} = {}): ReadOnlyGuard {
   const scope = globalThis as GuardedGlobal;
   if (scope.__readOnlyGuard) return scope.__readOnlyGuard;
 
   const extraHosts = (options.extraHosts ?? []).map(plainHost);
+  const notSaved = options.notSaved ?? ((what: string) => `Read-only test session: not saved (${what}).`);
   const state: ReadOnlySessionState = {
     active: true,
     heldBack: [],
@@ -160,7 +165,7 @@ export function installReadOnlyGuard(options: { extraHosts?: readonly string[] }
     state.heldBackCount += 1;
     console.warn(`[read-only session] held back: ${what} (${target.method} ${target.url.pathname})`);
     announce();
-    return `Read-only test session: not saved (${what}).`;
+    return notSaved(what);
   };
 
   const cannotRead = (fn: string, why: string, target: Target): Response => {

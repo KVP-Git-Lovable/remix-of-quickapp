@@ -38,6 +38,9 @@ verify_jwt = false
 [functions.admin-create-user]
 verify_jwt = false
 
+[functions.super-admin-create-organization]
+verify_jwt = false
+
 [functions.voice-order-status]
 verify_jwt = false
 

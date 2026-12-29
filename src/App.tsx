@@ -36,6 +36,7 @@ import { useActivityTracker } from "@/hooks/useActivityTracker";
 import { useModuleUsageTracker } from "@/hooks/useModuleUsageTracker";
 import { Capacitor } from '@capacitor/core';
 import { initWebPush } from '@/lib/firebaseMessaging';
+import { isSuperAdminPage } from '@/lib/readOnlySession/viewing';
 
 // Initialize visit status cache early to avoid flicker
 visitStatusCache.init();
@@ -432,7 +433,16 @@ const WebPushInitializer = () => {
   return null;
 };
 
-const App = () => {
+// The super admins have pages of their own, apart from the app: see src/superAdmin.
+const SuperAdminApp = lazy(() => import('@/superAdmin/SuperAdminApp'));
+
+const App = () => (
+  isSuperAdminPage(window.location.pathname)
+    ? <Suspense fallback={<LoadingScreen />}><SuperAdminApp /></Suspense>
+    : <QuickappApp />
+);
+
+const QuickappApp = () => {
   useEffect(() => {
     // Only genuinely harmless browser noise is downgraded. Everything else is LOGGED
     // (so network/sync failures stay visible) but never blanks the app — render

@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Camera, CheckCircle } from 'lucide-react';
+import { viewedOrganization } from '@/lib/readOnlySession/viewing';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { CameraCapture } from './CameraCapture';
@@ -25,7 +26,8 @@ export const ProfileSetupModal = ({ userId, fullName, onComplete }: ProfileSetup
 
   useEffect(() => {
     const completed = localStorage.getItem('profileSetupComplete') === 'true';
-    if (completed) {
+    // A super admin looking at an organization has no profile in it to complete.
+    if (completed || viewedOrganization()) {
       setNeedsProfileSetup(false);
       setIsOpen(false);
       return;
