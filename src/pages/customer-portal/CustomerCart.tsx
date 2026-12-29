@@ -16,6 +16,9 @@ import { inCatalogue } from '@/lib/orderCatalogue';
 import { formatCurrency } from '@/lib/money';
 import { getLocalTodayDate } from '@/utils/dateUtils';
 import { resolveProduct } from '@/utils/resolveProduct';
+import { portalLineUnit } from '@/lib/portalUnit';
+import { PRICES_FAILED } from '@/lib/portalPrices';
+import { PriceBookNotice } from '@/components/pricebooks/PriceBookNotice';
 import { cartPaidTotal, checkPayment, linkPaymentToOrder, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
 import { usePortalPaymentSelection } from '@/hooks/usePortalPaymentSelection';
 import { payableAmount, paymentSelectionError, placeOrderError, requiresOnlinePayment, roundPaymentAmount } from '@/lib/portalPaymentSelection';
@@ -74,7 +77,7 @@ const CustomerCart = () => {
   const payNowOffered = onlinePayments?.enabled === true;
 
   // Database-resolved price book prices (variant + quantity slab + currency aware)
-  const { resolve: resolveDbPrice, currency: pbCurrency } = useResolvedRetailerPrices(retailer.id, supabase);
+  const { resolve: resolveDbPrice, currency: pbCurrency, ready: pricesReady, failed: pricesFailed, refetch: refetchPrices } = useResolvedRetailerPrices(retailer, supabase);
   // Something added before it left this shop's price book cannot be ordered any more.
   const { catalogue: orderBook } = useOrderCatalogue({ retailerId: retailer.id });
 
@@ -95,7 +98,7 @@ const CustomerCart = () => {
 
       const productsRes = await supabase
         .from('products')
-        .select('id, name, rate, category_id, gst_percentage')
+        .select('id, name, rate, unit, category_id, gst_percentage')
         .in('id', productIds);
 
       const productMap = new Map((productsRes.data || []).map((p: any) => [p.id, p]));
@@ -118,7 +121,7 @@ const CustomerCart = () => {
           id: c.id,
           product_id: c.product_id,
           quantity: c.quantity,
-          unit: c.unit,
+          unit: portalLineUnit(c.unit, product?.unit),
           source: c.source,
           product_name: r.display_name || 'Unknown Product',
           product_price: Number(r.rate ?? 0),
@@ -273,7 +276,7 @@ const CustomerCart = () => {
 
   const submitOrder = async () => {
     const currentItems = items.map(i => ({ ...i, quantity: getQuantity(i) }));
-    if (currentItems.length === 0) return;
+    if (currentItems.length === 0 || !pricesReady) return;
     const notSold = currentItems.filter((i) => !inCatalogue(orderBook, i.product_id));
     if (notSold.length > 0) {
       toast.error(`No longer available: ${notSold.map((i) => i.product_name).join(', ')}. Remove ${notSold.length === 1 ? 'it' : 'them'} to place your order.`);
@@ -568,7 +571,12 @@ const CustomerCart = () => {
     <div className="px-4 pt-4 pb-24 max-w-lg mx-auto">
       
 
-      {loading ? (
+      {pricesFailed ? (
+        <div className="space-y-3">
+          <PriceBookNotice message={PRICES_FAILED} />
+          <Button variant="outline" className="w-full" onClick={() => refetchPrices()}>Try again</Button>
+        </div>
+      ) : loading || !pricesReady ? (
         <div className="flex items-center justify-center py-12">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>

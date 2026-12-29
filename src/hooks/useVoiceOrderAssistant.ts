@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { upsertSingleCartItem, upsertCartItems } from '@/utils/customerCartHelper';
+import { portalLineUnit } from '@/lib/portalUnit';
 import { toast } from 'sonner';
 import { normalizeUnit, collapseWhitespace, findBestMatch, buildProductShortlist } from '@/utils/productFuzzyMatch';
 import { parseTranscriptHeuristic } from '@/utils/transcriptHeuristic';
@@ -417,7 +418,7 @@ export const useVoiceOrderAssistant = (products: VoiceProduct[], retailerId?: st
             variantId: variant?.id,
             variantName: variant?.variant_name,
             quantity: order.quantity || 1,
-            unit: voiceUnit === 'g' ? 'Grams' : voiceUnit === 'pieces' ? 'Pieces' : 'KG',
+            unit: portalLineUnit(voiceUnit === 'g' ? 'Grams' : voiceUnit === 'pieces' ? 'Pieces' : 'KG', product.unit),
             confidence,
             searchTerm,
             rate: itemRate,

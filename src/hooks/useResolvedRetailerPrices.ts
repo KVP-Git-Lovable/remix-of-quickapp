@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase as defaultClient } from '@/integrations/supabase/client';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { fetchAllPaginated } from '@/utils/fetchAllPaginated';
+import { fetchPortalPrices, type PortalShopRef } from '@/lib/portalPrices';
 
 export interface ResolvedPriceRow {
   product_id: string;
@@ -48,44 +48,17 @@ export function pickResolvedPrice(
   return best;
 }
 
-/** All price-book prices resolved by the database for one retailer. */
+/** The shop's own prices in the customer portal. */
 export const useResolvedRetailerPrices = (
-  retailerId: string | null | undefined,
+  shop: PortalShopRef | null | undefined,
   client?: SupabaseClient<any>,
 ) => {
   const sb = (client ?? defaultClient) as SupabaseClient<any>;
 
   const query = useQuery({
-    queryKey: ['resolved-retailer-prices', retailerId],
-    queryFn: async (): Promise<ResolvedPriceRow[]> => {
-      if (!retailerId) return [];
-      // Same owner_id -> user_id fallback CustomerCart.tsx already uses to find
-      // "the assigned rep" for this retailer -- without it, a salesperson-level
-      // price book (score 90) could never win from this portal.
-      const { data: retailerRow } = await sb
-        .from('retailers')
-        .select('owner_id, user_id')
-        .eq('id', retailerId)
-        .maybeSingle();
-      const assignedUserId = retailerRow?.owner_id || retailerRow?.user_id || null;
-      const data = await fetchAllPaginated<any>((from, to) =>
-        sb.rpc('resolve_prices_for_retailer' as any, {
-          p_retailer_id: retailerId,
-          p_user_id: assignedUserId,
-        }).range(from, to) as any);
-      return data.map((r) => ({
-        product_id: r.product_id,
-        variant_id: r.variant_id ?? null,
-        min_quantity: Number(r.min_quantity) || 1,
-        price: Number(r.price) || 0,
-        currency: r.currency || 'INR',
-        price_book_id: r.price_book_id ?? null,
-        price_book_name: r.price_book_name ?? null,
-        matched_on: r.matched_on ?? null,
-        score: r.score ?? null,
-      }));
-    },
-    enabled: !!retailerId,
+    queryKey: ['resolved-retailer-prices', shop?.id, shop?.phone],
+    queryFn: () => fetchPortalPrices(shop!, sb),
+    enabled: !!shop?.id,
     staleTime: 5 * 60 * 1000,
     gcTime: 10 * 60 * 1000,
   });
@@ -101,5 +74,9 @@ export const useResolvedRetailerPrices = (
   const priceBookName = useMemo(() => rows?.[0]?.price_book_name ?? null, [rows]);
   const currency = useMemo(() => rows?.[0]?.currency ?? null, [rows]);
 
-  return { ...query, rows: rows ?? [], resolve, priceBookName, currency };
+  /** False until the prices are known; `failed` when they could not be loaded. */
+  const ready = rows !== undefined;
+  const failed = query.isError && !ready;
+
+  return { ...query, rows: rows ?? [], resolve, priceBookName, currency, ready, failed };
 };

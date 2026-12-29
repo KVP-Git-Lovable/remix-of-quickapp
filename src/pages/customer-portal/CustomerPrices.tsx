@@ -9,6 +9,9 @@ import { Search, Tag } from 'lucide-react';
 import { CustomerPortalUser } from '@/hooks/useCustomerPortalAuth';
 import { useResolvedRetailerPrices } from '@/hooks/useResolvedRetailerPrices';
 import { formatCurrency } from '@/lib/money';
+import { portalUnit } from '@/lib/portalUnit';
+import { PRICES_FAILED } from '@/lib/portalPrices';
+import { PriceBookNotice } from '@/components/pricebooks/PriceBookNotice';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -18,7 +21,7 @@ const CustomerPrices = () => {
   const { retailer } = useOutletContext<ContextType>();
   const [search, setSearch] = useState('');
 
-  const { rows, isLoading, priceBookName } = useResolvedRetailerPrices(retailer?.id, supabase);
+  const { rows, isLoading, priceBookName, failed } = useResolvedRetailerPrices(retailer, supabase);
 
   const productIds = useMemo(() => [...new Set(rows.map((r) => r.product_id))], [rows]);
   const variantIds = useMemo(
@@ -31,14 +34,14 @@ const CustomerPrices = () => {
     queryFn: async () => {
       const [prodRes, varRes] = await Promise.all([
         productIds.length
-          ? supabase.from('products').select('id, name').in('id', productIds)
+          ? supabase.from('products').select('id, name, unit').in('id', productIds)
           : Promise.resolve({ data: [] } as any),
         variantIds.length
           ? supabase.from('product_variants').select('id, variant_name').in('id', variantIds)
           : Promise.resolve({ data: [] } as any),
       ]);
       return {
-        products: new Map<string, string>(((prodRes as any).data || []).map((p: any) => [p.id, p.name])),
+        products: new Map<string, { name: string; unit: string }>(((prodRes as any).data || []).map((p: any) => [p.id, { name: p.name, unit: portalUnit(p.unit) }])),
         variants: new Map<string, string>(((varRes as any).data || []).map((v: any) => [v.id, v.variant_name])),
       };
     },
@@ -48,13 +51,13 @@ const CustomerPrices = () => {
 
   const groups = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const map = new Map<string, { name: string; variant?: string; slabs: typeof rows }>();
+    const map = new Map<string, { name: string; unit?: string; variant?: string; slabs: typeof rows }>();
     for (const r of rows) {
-      const name = names?.products.get(r.product_id) || 'Product';
+      const name = names?.products.get(r.product_id)?.name || 'Product';
       const variant = r.variant_id ? names?.variants.get(r.variant_id) : undefined;
       if (q && !name.toLowerCase().includes(q) && !(variant?.toLowerCase().includes(q))) continue;
       const key = `${r.product_id}-${r.variant_id ?? 'base'}`;
-      if (!map.has(key)) map.set(key, { name, variant, slabs: [] });
+      if (!map.has(key)) map.set(key, { name, unit: names?.products.get(r.product_id)?.unit, variant, slabs: [] });
       map.get(key)!.slabs.push(r);
     }
     const out = [...map.values()];
@@ -86,7 +89,9 @@ const CustomerPrices = () => {
         />
       </div>
 
-      {isLoading ? (
+      {failed ? (
+        <PriceBookNotice message={PRICES_FAILED} />
+      ) : isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
         </div>
@@ -112,10 +117,10 @@ const CustomerPrices = () => {
                   {g.slabs.map((s, idx) => (
                     <div key={idx} className="flex items-center justify-between py-1.5">
                       <span className="text-[11px] text-muted-foreground">
-                        Qty from {s.min_quantity}
+                        Qty from {s.min_quantity}{g.unit ? ` ${g.unit}` : ''}
                       </span>
                       <span className="text-sm font-semibold text-foreground">
-                        {formatCurrency(s.price, s.currency)}
+                        {formatCurrency(s.price, s.currency)}{g.unit ? ` / ${g.unit}` : ''}
                       </span>
                     </div>
                   ))}
