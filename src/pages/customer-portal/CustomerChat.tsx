@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Send, Loader2, Bot, ShoppingCart, X } from 'lucide-react';
 import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
+import { fetchPortalPrices, withPortalPrices } from '@/lib/portalPrices';
 import { supabase } from '@/integrations/supabase/client';
 import ReactMarkdown from 'react-markdown';
 import { CustomerPortalUser } from '@/hooks/useCustomerPortalAuth';
@@ -61,8 +62,11 @@ const CustomerChat = () => {
         if (data.length < pageSize) break;
         from += pageSize;
       }
-      const book = await loadOrderCatalogue({ retailerId: retailer.id });
-        setProducts(applyCatalogue(all, book).map((p: any) => ({
+      const [book, prices] = await Promise.all([
+        loadOrderCatalogue({ retailerId: retailer.id }),
+        fetchPortalPrices(retailer, supabase).catch(() => null),
+      ]);
+        setProducts(withPortalPrices(applyCatalogue(all, book), prices).map((p: any) => ({
         id: p.id,
         name: p.name,
         rate: p.rate || 0,

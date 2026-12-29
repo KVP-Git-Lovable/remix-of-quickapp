@@ -36,7 +36,10 @@ export const ProductActionCard: React.FC<ProductActionCardProps> = ({
   hasScheme,
   schemeBadge,
 }) => {
-  const unitLabel = unit === 'grams' || unit === 'g' || unit === 'gram' ? 'g' : unit === 'kg' ? 'kg' : unit || 'pcs';
+  const isGram = ['g', 'gram', 'grams'].includes((unit || '').toLowerCase());
+  const unitLabel = isGram ? 'g' : unit || 'pcs';
+  // Rates are per KG; a line in grams shows the price per gram, like the cart.
+  const shownRate = isGram ? rate / 1000 : rate;
 
   return (
     <Card className="p-2.5">
@@ -50,7 +53,7 @@ export const ProductActionCard: React.FC<ProductActionCardProps> = ({
             )}
             {sku && rate > 0 && <span className="text-[10px] text-muted-foreground">·</span>}
             <span className="text-[11px] font-semibold text-primary">
-              ₹{rate > 0 ? rate.toFixed(2) : '—'}/{unitLabel}
+              ₹{rate > 0 ? shownRate.toFixed(2) : '—'}/{unitLabel}
             </span>
             {gstPercent != null && gstPercent > 0 && (
               <span className="text-[9px] text-muted-foreground bg-muted px-1 py-0.5 rounded">

@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
-import PaymentMethodsSection from '@/components/customer-portal/PaymentMethodsSection';
+import PaymentModeMethodSection from '@/components/customer-portal/PaymentModeMethodSection';
+import { OnlinePaymentHistory, PayNowButton, TestPaymentNote, useOnlinePayments } from '@/components/customer-portal/ZohoPayNow';
 import { supabase } from '@/integrations/supabase/client';
 import { customerPortalSupabase } from '@/integrations/supabase/portal-client';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,12 @@ import { inCatalogue } from '@/lib/orderCatalogue';
 import { formatCurrency } from '@/lib/money';
 import { getLocalTodayDate } from '@/utils/dateUtils';
 import { resolveProduct } from '@/utils/resolveProduct';
+import { portalLineUnit } from '@/lib/portalUnit';
+import { PRICES_FAILED } from '@/lib/portalPrices';
+import { PriceBookNotice } from '@/components/pricebooks/PriceBookNotice';
+import { cartPaidTotal, checkPayment, linkPaymentToOrder, paymentAllowsOrder, type PaymentResult } from '@/lib/zohoPayments';
+import { usePortalPaymentSelection } from '@/hooks/usePortalPaymentSelection';
+import { payableAmount, paymentSelectionError, placeOrderError, requiresOnlinePayment, roundPaymentAmount } from '@/lib/portalPaymentSelection';
 
 interface ContextType {
   retailer: CustomerPortalUser;
@@ -61,11 +68,16 @@ const CustomerCart = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
+  const [paidCheckout, setPaidCheckout] = useState<{ result: PaymentResult; cart: string } | null>(null);
+  const { selection: paymentSelection, updateSelection: updatePaymentSelection, clearPartialAmount } = usePortalPaymentSelection(retailer.id);
   const [localQuantities, setLocalQuantities] = useState<Record<string, number>>({});
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // Pay Now (test payments) is offered to every retailer while the Sandbox is set up.
+  const { data: onlinePayments } = useOnlinePayments(retailer);
+  const payNowOffered = onlinePayments?.enabled === true;
 
   // Database-resolved price book prices (variant + quantity slab + currency aware)
-  const { resolve: resolveDbPrice, currency: pbCurrency } = useResolvedRetailerPrices(retailer.id, supabase);
+  const { resolve: resolveDbPrice, currency: pbCurrency, ready: pricesReady, failed: pricesFailed, refetch: refetchPrices } = useResolvedRetailerPrices(retailer, supabase);
   // Something added before it left this shop's price book cannot be ordered any more.
   const { catalogue: orderBook } = useOrderCatalogue({ retailerId: retailer.id });
 
@@ -86,7 +98,7 @@ const CustomerCart = () => {
 
       const productsRes = await supabase
         .from('products')
-        .select('id, name, rate, category_id, gst_percentage')
+        .select('id, name, rate, unit, category_id, gst_percentage')
         .in('id', productIds);
 
       const productMap = new Map((productsRes.data || []).map((p: any) => [p.id, p]));
@@ -109,7 +121,7 @@ const CustomerCart = () => {
           id: c.id,
           product_id: c.product_id,
           quantity: c.quantity,
-          unit: c.unit,
+          unit: portalLineUnit(c.unit, product?.unit),
           source: c.source,
           product_name: r.display_name || 'Unknown Product',
           product_price: Number(r.rate ?? 0),
@@ -262,7 +274,7 @@ const CustomerCart = () => {
 
   const submitOrder = async () => {
     const currentItems = items.map(i => ({ ...i, quantity: getQuantity(i) }));
-    if (currentItems.length === 0) return;
+    if (currentItems.length === 0 || !pricesReady) return;
     const notSold = currentItems.filter((i) => !inCatalogue(orderBook, i.product_id));
     if (notSold.length > 0) {
       toast.error(`No longer available: ${notSold.map((i) => i.product_name).join(', ')}. Remove ${notSold.length === 1 ? 'it' : 'them'} to place your order.`);
@@ -270,6 +282,29 @@ const CustomerCart = () => {
     }
     setSubmitting(true);
     try {
+      const selectionError = placeOrderError(paymentSelection, grandTotal, cartPaid);
+      if (selectionError) {
+        toast.error(selectionError);
+        return;
+      }
+      // Full Payment needs the whole total confirmed; Partial Payment at least one confirmed payment.
+      const mustBePaid = paymentSelection.mode === 'full' ? grandTotal : 0.01;
+      let paidAttemptId: string | null = null;
+      if (requiresOnlinePayment(paymentSelection)) {
+        // The payment made on this screen, or the one the server lists for this same cart.
+        paidAttemptId = (paidCheckout?.cart === cartSnapshot ? paidCheckout.result.attempt_id : null)
+          ?? (cartPaidTotal(onlinePayments?.cart, roundPaymentAmount(grandTotal)) > 0 ? onlinePayments?.cart?.attempt_id ?? null : null);
+        if (!paidAttemptId) {
+          toast.error('Pay first');
+          return;
+        }
+        // Reconfirm with the existing retailer-scoped server check before any business write.
+        const verified = await checkPayment({ retailerId: retailer.id, phone: retailer.phone }, paidAttemptId);
+        if (!paymentAllowsOrder(verified, cartSnapshot, cartSnapshot, mustBePaid)) {
+          toast.error('Pay first');
+          return;
+        }
+      }
       const subtotalSnapshot = currentItems.reduce(
         (sum, i) => sum + i.quantity * getConvertedPrice(i.product_price, i.unit),
         0,
@@ -365,6 +400,13 @@ const CustomerCart = () => {
         beat_id: retailer.beat_id || null, territory_id: retailer.territory_id || null,
         user_id: userId, order_date: today, visit_id: visitId,
         distributor_id: distributorId,
+        // A Sandbox payment or an offline collection choice never records real
+        // money here. Staff collects and records it through the existing flow.
+        is_credit_order: true,
+        credit_pending_amount: totalAmount,
+        credit_paid_amount: 0,
+        payment_method: paymentSelection.mode === 'credit' ? 'credit' : paymentSelection.method,
+        payment_status: 'pending',
         idempotency_key: (typeof crypto !== 'undefined' && 'randomUUID' in crypto) ? crypto.randomUUID() : `portal-${retailer.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       };
 
@@ -401,6 +443,20 @@ const CustomerCart = () => {
         // Roll back the header so we never leave an order without items.
         await customerPortalSupabase.from('orders').delete().eq('id', order!.id);
         throw itemsError;
+      }
+
+      // The cart's test payments now belong to this order, so My Orders can
+      // never take more for it than is left. The order is placed either way.
+      if (requiresOnlinePayment(paymentSelection) && paidAttemptId) {
+        const who = { retailerId: retailer.id, phone: retailer.phone };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await linkPaymentToOrder(who, paidAttemptId, order!.id);
+            break;
+          } catch (linkError) {
+            console.error('Could not attach the test payment to the order:', linkError);
+          }
+        }
       }
 
 
@@ -495,12 +551,30 @@ const CustomerCart = () => {
   const cgstTotal = gstTotal / 2;
   const sgstTotal = gstTotal / 2;
   const grandTotal = subtotal - discountTotal + gstTotal;
+  const cartSnapshot = JSON.stringify({ retailer: retailer.id, currency: pbCurrency || 'INR', total: grandTotal,
+    items: items.map(i => ({ id: i.id, product: i.product_id, quantity: getQuantity(i), unit: i.unit, price: i.product_price, gst: i.gst_percentage }))
+      .sort((a, b) => a.id.localeCompare(b.id)) });
+  // What the server confirmed for this cart: from its payment list, and at once
+  // from the answer to the payment just made here. Never from what was typed.
+  const cartPaid = Math.max(
+    cartPaidTotal(onlinePayments?.cart, roundPaymentAmount(grandTotal)),
+    paidCheckout?.cart === cartSnapshot && paidCheckout.result.status === 'succeeded'
+      ? Number(paidCheckout.result.paid_total ?? paidCheckout.result.amount) || 0 : 0,
+  );
+  const cartRemaining = roundPaymentAmount(Math.max(0, grandTotal - cartPaid));
+  const paymentAmount = payableAmount(paymentSelection, cartRemaining);
+  const paymentError = paymentSelectionError(paymentSelection, cartRemaining);
 
   return (
     <div className="px-4 pt-4 pb-24 max-w-lg mx-auto">
       
 
-      {loading ? (
+      {pricesFailed ? (
+        <div className="space-y-3">
+          <PriceBookNotice message={PRICES_FAILED} />
+          <Button variant="outline" className="w-full" onClick={() => refetchPrices()}>Try again</Button>
+        </div>
+      ) : loading || !pricesReady ? (
         <div className="flex items-center justify-center py-12">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
@@ -629,13 +703,39 @@ const CustomerCart = () => {
             </div>
           </Card>
 
-          <PaymentMethodsSection retailerId={retailer.id} collapsible className="mb-3" />
+          <PaymentModeMethodSection
+            selection={paymentSelection}
+            onChange={updatePaymentSelection}
+            outstanding={cartRemaining}
+            paid={cartPaid}
+            currency={pbCurrency || 'INR'}
+            disabled={submitting}
+            className="mb-3"
+            action={payNowOffered ? (
+              <PayNowButton
+                retailer={retailer}
+                total={grandTotal}
+                amount={paymentAmount}
+                method={paymentSelection.method}
+                disabled={submitting || !!paymentError}
+                className="h-7 rounded-full px-3"
+                onPriceChanged={() => refetch()}
+                onVerified={result => { setPaidCheckout({ result, cart: cartSnapshot }); clearPartialAmount(); }}
+              />
+            ) : undefined}
+          />
+          {payNowOffered && <TestPaymentNote className="mb-3" />}
 
-          <Button className="w-full h-12 text-sm font-semibold gap-2" onClick={submitOrder} disabled={submitting}>
-            {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send size={16} />}
-            {submitting ? 'Placing Order...' : `Place Order · ${items.length} item${items.length > 1 ? 's' : ''}`}
-          </Button>
+          <div>
+            <Button className="w-full h-12 font-semibold gap-2 text-sm" onClick={submitOrder} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send size={16} />}
+              {submitting ? 'Placing Order...' : `Place Order · ${items.length} item${items.length > 1 ? 's' : ''}`}
+            </Button>
+          </div>
         </>
+      )}
+      {!loading && onlinePayments && (
+        <OnlinePaymentHistory payments={onlinePayments.payments} className="mt-4" />
       )}
     </div>
   );
