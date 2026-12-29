@@ -3,6 +3,7 @@ import { MessageCircle, Send, Loader2, Bot, ShoppingCart, X, ArrowLeft } from 'l
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { applyCatalogue, loadOrderCatalogue } from '@/lib/orderCatalogue';
+import { fetchPortalPrices, withPortalPrices } from '@/lib/portalPrices';
 import { supabase } from '@/integrations/supabase/client';
 import ReactMarkdown from 'react-markdown';
 import { useChatOrderAssistant } from '@/hooks/useChatOrderAssistant';
@@ -14,6 +15,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 interface CustomerChatWidgetProps {
   retailerId: string;
+  retailerPhone: string;
   retailerName: string;
 }
 
@@ -23,7 +25,7 @@ const quickChips = [
   'Show schemes',
 ];
 
-export const CustomerChatWidget = ({ retailerId, retailerName }: CustomerChatWidgetProps) => {
+export const CustomerChatWidget = ({ retailerId, retailerPhone, retailerName }: CustomerChatWidgetProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
   const [products, setProducts] = useState<VoiceProduct[]>([]);
@@ -54,8 +56,11 @@ export const CustomerChatWidget = ({ retailerId, retailerName }: CustomerChatWid
         if (data.length < pageSize) break;
         from += pageSize;
       }
-      const book = await loadOrderCatalogue({ retailerId });
-        setProducts(applyCatalogue(all, book).map((p: any) => ({
+      const [book, prices] = await Promise.all([
+        loadOrderCatalogue({ retailerId }),
+        fetchPortalPrices({ id: retailerId, phone: retailerPhone }, supabase).catch(() => null),
+      ]);
+        setProducts(withPortalPrices(applyCatalogue(all, book), prices).map((p: any) => ({
         id: p.id, name: p.name, rate: p.rate || 0,
         unit: p.unit, sku: p.sku, variants: p.product_variants,
       })));

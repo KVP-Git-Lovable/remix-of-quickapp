@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { upsertSingleCartItem, upsertCartItems } from '@/utils/customerCartHelper';
+import { portalLineUnit } from '@/lib/portalUnit';
 import { toast } from 'sonner';
 import { VoiceOrderItem, VoiceProduct } from './useVoiceOrderAssistant';
 import { findBestMatch, normalizeUnit, buildProductShortlist } from '@/utils/productFuzzyMatch';
@@ -37,7 +38,7 @@ function parseOrderItems(reply: string, products: VoiceProduct[]): { text: strin
           variantId: variant?.id,
           variantName: variant?.variant_name,
           quantity: order.quantity || 1,
-          unit: voiceUnit === 'g' ? 'Grams' : voiceUnit === 'pieces' ? 'Pieces' : 'KG',
+          unit: portalLineUnit(voiceUnit === 'g' ? 'Grams' : voiceUnit === 'pieces' ? 'Pieces' : 'KG', product.unit),
           confidence,
           searchTerm: order.productSearch,
           rate: variant?.price ?? product.rate ?? 0,

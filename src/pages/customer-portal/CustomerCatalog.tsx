@@ -28,6 +28,8 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { resolveProduct } from '@/utils/resolveProduct';
+import { portalUnit } from '@/lib/portalUnit';
+import { PRICES_FAILED } from '@/lib/portalPrices';
 import { usePortalAvailability, useRetailerStateLookup } from '@/hooks/usePortalAvailability';
 import { buildRetailerContext, filterAvailableProducts } from '@/utils/productAvailability';
 import PaymentModeMethodSection from '@/components/customer-portal/PaymentModeMethodSection';
@@ -273,7 +275,7 @@ const CustomerCatalog = () => {
   });
 
   // Database-resolved price book prices for this retailer (variant + slab + currency aware).
-  const { resolve: resolveDbPrice, currency: pbCurrency } = useResolvedRetailerPrices(retailer.id, supabase);
+  const { resolve: resolveDbPrice, currency: pbCurrency, ready: pricesReady, failed: pricesFailed } = useResolvedRetailerPrices(retailer, supabase);
   // The shop's price book decides what is listed here.
   const orderBook = useOrderCatalogue({ retailerId: retailer.id });
   const applyOrderBook = orderBook.apply;
@@ -349,8 +351,8 @@ const CustomerCatalog = () => {
           name: r.display_name,
           sku: r.sku || p.product_number || undefined,
           rate: r.rate,
-          // Hardcoded to PC per requirement — display unit always shows Pieces in customer portal catalog.
-          unit: 'PC',
+          // The unit the rate is quoted in: KG for weight products.
+          unit: portalUnit(p.unit),
           category_id: r.category_id || undefined,
           closing_stock: Number(p.closing_stock ?? 0),
         } as Product;
@@ -362,6 +364,8 @@ const CustomerCatalog = () => {
 
   // Phase 7-3: filter by availability for this retailer (default visible if no rules).
   const products = useMemo(() => {
+    // Nothing is offered before the shop's own prices are known.
+    if (!pricesReady) return [];
     const ctx = buildRetailerContext(
       { ...(retailer as any), state: retailerState ?? undefined },
       territoriesById,
@@ -369,7 +373,7 @@ const CustomerCatalog = () => {
     );
     return filterAvailableProducts(applyOrderBook(rawProducts as any[]), (p: any) => p.id, availabilityByProductId, ctx)
       .filter((p: any) => !p.variants_only);
-  }, [rawProducts, applyOrderBook, retailer, retailerState, territoriesById, availabilityByProductId]);
+  }, [rawProducts, applyOrderBook, retailer, retailerState, territoriesById, availabilityByProductId, pricesReady]);
 
   // Price book entries for all loaded products
   const productIds = useMemo(() => products.map(p => p.id), [products]);
@@ -628,7 +632,7 @@ const CustomerCatalog = () => {
         />
       )}
 
-      <PriceBookNotice message={orderBook.message} />
+      <PriceBookNotice message={pricesFailed ? PRICES_FAILED : orderBook.message} />
 
       {/* Category Filter */}
       <Select value={selectedCategory} onValueChange={setSelectedCategory}>
@@ -705,7 +709,7 @@ const CustomerCatalog = () => {
                             getProductScheme={getProductScheme}
                             formatScheme={formatScheme}
                             onSelect={(productId) => handleProductSelect(row.id, productId)}
-                            loading={productsLoading}
+                            loading={productsLoading || (!pricesReady && !pricesFailed)}
                           />
                         )}
                       </PopoverContent>

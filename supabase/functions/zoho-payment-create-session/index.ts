@@ -68,8 +68,15 @@ Deno.serve(async (req) => {
     if (productError) throw productError;
 
     const assignedUser = retailer.owner_id || retailer.user_id || null;
+    // The same prices the cart screen shows. A database without the portal's
+    // own function yet is asked the way it was before.
     const prices = await allRows<PricingPriceRow>((from, to) =>
-      admin.rpc("resolve_prices_for_retailer", { p_retailer_id: retailer.id, p_user_id: assignedUser }).range(from, to));
+      admin.rpc("portal_shop_prices", { p_retailer_id: retailer.id, p_phone: phone }).range(from, to))
+      .catch((error) => {
+        if (error?.code !== "PGRST202") throw error;
+        return allRows<PricingPriceRow>((from, to) =>
+          admin.rpc("resolve_prices_for_retailer", { p_retailer_id: retailer.id, p_user_id: assignedUser }).range(from, to));
+      });
     const schemes = await allRows<PricingScheme>((from, to) =>
       admin.from("product_schemes")
         .select("id, name, scheme_type, product_id, category_id, condition_quantity, buy_quantity, buy_quantity_unit, discount_percentage, discount_amount, free_quantity, is_active, start_date, end_date")
