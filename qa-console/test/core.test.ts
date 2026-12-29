@@ -164,7 +164,7 @@ test("settings keep only usable branch names", () => {
   assert.equal(settings.mainBranch, "release/1.0");
   assert.equal(settings.devBranch, DEFAULT_SETTINGS.devBranch);
   assert.equal(settings.backupFolder, "D:\\copies");
-  assert.equal(normalise({ mainBranch: "a..b" }).mainBranch, "Dev");
+  assert.equal(normalise({ mainBranch: "a..b" }).mainBranch, "tally_connector");
   const root = tempDir();
   try {
     assert.equal(looksLikeProject(root).ok, false);

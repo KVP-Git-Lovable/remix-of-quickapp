@@ -22,8 +22,8 @@ To have it in the Start menu instead, build the installer once with `npm run dis
 
 1. **Docker Desktop** must be installed and running. The local test database runs in it. The side bar shows whether Docker runs.
 2. **In the project folder**, `npm install` must have been run, and once `npx playwright install chromium` (the browser the tests use).
-3. **Settings screen.** Check the project folder and the main branch. The main branch is the one approved code is pushed to; it starts as `Dev`. The development branch is whatever branch the project folder is on, unless you name another one. Choose a backup folder for the daily copy of the record.
-4. **Claude Code.** Open a terminal and run `claude auth login` once. Claude Code is needed for Approve (a fix), for new tests and for "Test is wrong". Everything else works without it.
+3. **Settings screen.** Check the project folder and the main branch. The main branch is the one approved code is pushed to; it starts as `tally_connector`. The development branch is whatever branch the project folder is on, unless you name another one. Choose a backup folder for the daily copy of the record.
+4. **Claude Code.** Open a terminal and run `claude auth login` once; at its prompt paste the code the browser page shows. If you have a setup token (made with `claude setup-token`) instead, store it in the Windows variable `CLAUDE_CODE_OAUTH_TOKEN` for your user and open the console again; never put a token in a file of the project. Claude Code is needed for Approve (a fix), for new tests and for "Test is wrong". Everything else works without it.
 5. **Git's sign-in to GitHub.** The final Approve pushes with git as it is set up on this PC. If git has no saved sign-in for GitHub yet, Git's own sign-in window appears at the first push; the console never sees that sign-in.
 
 ## The window

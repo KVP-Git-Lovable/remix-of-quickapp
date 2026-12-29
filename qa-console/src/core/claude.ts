@@ -34,7 +34,7 @@ const COMMON = ["-p", "--restricted", "--strict-mcp-config", "--permission-promp
 export const COMMON_ARGS: readonly string[] = COMMON;
 export const CHANGE_ARGS = [...COMMON, "--tools", "Read,Glob,Grep,Edit,Write", "--permission-mode", "acceptEdits"];
 
-const NOT_SIGNED_IN = "Claude Code is not signed in on this PC. Open a terminal, run \"claude auth login\" once, then look again.";
+const NOT_SIGNED_IN = "Claude Code is not signed in on this PC. Open a terminal, run \"claude auth login\" once, then look again. A setup token works too: store it in the Windows variable CLAUDE_CODE_OAUTH_TOKEN and open the console again.";
 
 function shortPath(value: unknown): string {
   return typeof value === "string" ? value.replace(/\\/g, "/").split("/").slice(-3).join("/") : "";

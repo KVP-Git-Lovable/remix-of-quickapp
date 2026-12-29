@@ -19,7 +19,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   projectFolder: "",
-  mainBranch: "Dev",
+  mainBranch: "tally_connector",
   devBranch: "",
   remote: "origin",
   backupFolder: "",
