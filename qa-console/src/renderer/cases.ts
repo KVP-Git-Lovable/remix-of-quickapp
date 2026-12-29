@@ -296,6 +296,8 @@ function fixFiles(item: CaseView): HTMLElement {
 function detail(item: CaseView, state: ConsoleSnapshot, shell: Shell): HTMLElement {
   const files = item.code.filter((entry) => entry.file);
   const stale = item.status !== "not_run" && !item.current;
+  // Where something is asked or open, the decision is the first thing in the details; what was kept of the run follows it.
+  const decisionFirst = failing(item) || item.decision === "ignored" || state.fix?.caseId === item.id;
   return h("aside", { class: "detail", attrs: { "data-scroll": `case:${item.id}`, "aria-label": `Details of ${item.title}` } },
     h("div", { class: "detail-head" },
       h("h2", { class: "selectable", text: item.title }),
@@ -307,6 +309,7 @@ function detail(item: CaseView, state: ConsoleSnapshot, shell: Shell): HTMLEleme
       item.origin === "generated" ? h("span", { class: "tag new", text: "Generated" }) : null,
       stale ? h("span", { class: "tag old", text: "Result is for older code", title: "The code changed since this test last ran." }) : null),
     h("div", { class: "detail-file selectable", text: `${item.file}, line ${item.line}` }),
+    decisionFirst ? decisionBlock(item, state, shell) : null,
 
     item.does.length > 0 ? h("section", {}, h("h3", { text: "What it does" }), h("ol", {}, ...item.does.map((step) => h("li", { text: step })))) : null,
     item.expects.length > 0 ? h("section", {}, h("h3", { text: "What it expects" }), h("ul", {}, ...item.expects.map((step) => h("li", { text: step })))) : null,
@@ -350,7 +353,7 @@ function detail(item: CaseView, state: ConsoleSnapshot, shell: Shell): HTMLEleme
         h("p", {}, h("span", { class: "tag", text: fix.mode === "repair" ? "Test repaired" : "App fixed" }), h("span", { text: " " }), h("code", { class: "selectable", text: fix.commit.slice(0, 8) }), h("span", { text: ` ${fix.summary}` }), h("span", { class: "muted", text: ` · ${when(fix.at)}` })),
         fix.files.length > 0 ? pathList(fix.files) : null)))) : null,
     item.discarded > 0 ? h("p", { class: "muted", text: `${plural(item.discarded, "fix or repair", "fixes or repairs")} for this test ${item.discarded === 1 ? "was" : "were"} discarded. The Records screen has the reasons.` }) : null,
-    decisionBlock(item, state, shell));
+    decisionFirst ? null : decisionBlock(item, state, shell));
 }
 
 export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElement {
@@ -365,7 +368,9 @@ export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElemen
       : "The test cases appear here once the project folder is chosen." }));
     return root;
   }
-  const visible = cases.filter(shown);
+  // What waits for a decision comes first, then what was declined, then what is ignored; the rest keeps its order.
+  const rank = (item: CaseView): number => item.decision === "ignored" ? 2 : !failing(item) ? 3 : item.decision === "declined" ? 1 : 0;
+  const visible = cases.filter(shown).map((item, at) => ({ item, at })).sort((a, b) => rank(a.item) - rank(b.item) || a.at - b.at).map((entry) => entry.item);
   // A tick holds only while the filters show its case and a decision is still asked for it.
   const tickable = visible.filter(decidable).map((item) => item.id);
   for (const id of [...ui.ticked]) if (!tickable.includes(id)) ui.ticked.delete(id);
@@ -376,7 +381,7 @@ export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElemen
   if (!cases.some(failing)) {
     root.append(h("p", {
       class: "muted where-buttons",
-      text: "No test is failing, so nothing waits for a decision. Approve, Decline, Ignore and Test is wrong unlock on a test that fails in a check: at the end of its row here, and under \"Your decision\" when you select it. To try them without a real failure, see \"Practice run\" in the README.",
+      text: "No test is failing, so nothing waits for a decision. Approve, Decline, Ignore and Test is wrong unlock on a test that fails in a check: at the end of its row here, and at the top of its details when you select it. To try them without a real failure, see \"Practice run\" in the README.",
     }));
   }
   if (ui.ticked.size > 0) root.append(several(tickable.filter((id) => ui.ticked.has(id)), snapshot, shell));

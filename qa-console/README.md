@@ -90,7 +90,8 @@ For a failure, the details show the screenshot and the video of the failed run a
 
 Approve, Decline, Ignore and Test is wrong unlock only on a test that failed or
 could not run in a check. They are on the Test cases screen: at the end of that
-test's row, and under "Your decision" when you select the test. On a test that
+test's row, and at the top of its details when you select the test. Tests that
+wait for a decision are listed first. On a test that
 passed they are shown greyed out, with the reason.
 
 To try them without a real failure, run this in `qa-console`:

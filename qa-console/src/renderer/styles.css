@@ -182,7 +182,7 @@ col.c-tick { width: 38px; }
 col.c-area { width: 168px; }
 col.c-result { width: 136px; }
 col.c-decision { width: 138px; }
-col.c-actions { width: 226px; }
+col.c-actions { width: 250px; }
 /* With a case open, its area and its buttons are in the panel beside the list. */
 .split.with-detail .c-area, .split.with-detail .c-actions { display: none; }
 .table th { position: sticky; top: 0; z-index: 1; padding: 9px 12px; background: #f8f9fc; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--muted); text-align: left; white-space: nowrap; }
@@ -198,8 +198,8 @@ col.c-actions { width: 226px; }
 .case-title { font-weight: 600; overflow-wrap: break-word; }
 .case-sub { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; color: #8089a0; overflow-wrap: anywhere; }
 .case-id { font-family: var(--mono); font-size: 12px; color: var(--muted); flex: none; }
-.cell-actions { white-space: nowrap; text-align: right; }
-.cell-actions .btn + .btn { margin-left: 5px; }
+.cell-actions { white-space: normal; text-align: right; }
+.cell-actions .btn { margin: 0 0 5px 5px; }
 .faint { color: #8089a0; font-size: 12px; }
 .table td .faint { margin-top: 3px; }
 .btn.small { padding: 4px 10px; font-size: 12.5px; }
