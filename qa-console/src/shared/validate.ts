@@ -26,7 +26,7 @@ export function validateSettings(value: unknown): Checked<Partial<Settings>> {
   const source = record(value);
   if (!source) return fail("The settings are not readable.");
   const result: Partial<Settings> = {};
-  for (const key of ["projectFolder", "mainBranch", "devBranch", "remote", "backupFolder"] as const) {
+  for (const key of ["projectFolder", "mainBranch", "devBranch", "remote", "backupFolder", "modelPlan", "modelTest", "modelRepair", "modelFix"] as const) {
     if (!(key in source)) continue;
     const text = shortText(source[key], 500);
     if (text === null) return fail(`The setting ${key} is not text.`);

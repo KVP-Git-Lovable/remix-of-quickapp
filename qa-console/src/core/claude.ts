@@ -164,11 +164,18 @@ export async function startClaude(
   return { ok: true, text: result.text.trim(), problem: "", usage: result.usage };
 }
 
+/** "--model sonnet" for a named model; nothing when the choice is left to Claude Code or the name is not a plain one. */
+export function modelArgs(model: string): string[] {
+  return /^[a-z][a-z0-9.-]{1,40}$/.test(model) ? ["--model", model] : [];
+}
+
 export class ClaudeCode implements ClaudePort {
+  readonly #model: () => string;
   readonly #runner: Runner;
   readonly #cwd: () => string;
 
-  constructor(runner: Runner, cwd: () => string) {
+  constructor(runner: Runner, cwd: () => string, model: () => string = () => "") {
+    this.#model = model;
     this.#runner = runner;
     this.#cwd = cwd;
   }
@@ -189,6 +196,6 @@ export class ClaudeCode implements ClaudePort {
   }
 
   change(prompt: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<ClaudeAnswer> {
-    return startClaude(this.#runner, this.#cwd(), CHANGE_ARGS, prompt, onLine, signal);
+    return startClaude(this.#runner, this.#cwd(), [...CHANGE_ARGS, ...modelArgs(this.#model())], prompt, onLine, signal);
   }
 }

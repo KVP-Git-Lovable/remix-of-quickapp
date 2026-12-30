@@ -198,6 +198,19 @@ Running the tests costs nothing. Claude Code is used only for these four things,
 
 To keep this small, the console plans one area per check, asks the planner for at most 6 items, uses an approved plan again instead of planning anew, and shows how long each start took, on the Check screen and in the record.
 
+### Which model does which job
+
+Settings, "Which Claude model does which job", has one choice for each of the four jobs. A stronger model uses more of a Claude plan with every start.
+
+| Job | Model unless you change it |
+| --- | --- |
+| Writing the plan for an area | Sonnet |
+| Writing a test from an approved plan | Sonnet |
+| Repairing a test | Sonnet |
+| Fixing the app | Fable, the strongest |
+
+These are the models that ran before there was a setting: Playwright's own definitions of its three agents name Sonnet, and a fix ran on the account's own model. A change counts from the next start. The record of each start names the model it ran on.
+
 ### What each start used
 
 Every start of Claude is written to the record with what Claude Code itself said it used: the tokens it read, how many of those it read a second time, the tokens it wrote, the number of turns and the model. Tokens are what a Claude subscription counts its allowance in. The Records screen shows the total of the last 7 days at the top, and the chip "Claude use" lists the starts one by one; the export holds the numbers in columns.

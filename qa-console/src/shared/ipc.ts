@@ -98,6 +98,11 @@ export interface Settings {
   devBranch: string;
   remote: string;
   backupFolder: string;
+  /** Which Claude model does which job; "" leaves the choice to Claude Code. */
+  modelPlan: string;
+  modelTest: string;
+  modelRepair: string;
+  modelFix: string;
 }
 
 export interface ProjectView {

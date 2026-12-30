@@ -15,6 +15,25 @@ export interface Settings {
   remote: string;
   /** Where the daily copy of the record goes; "" until one is chosen. */
   backupFolder: string;
+  /** Which Claude model does which job; "" leaves the choice to Claude Code. */
+  modelPlan: string;
+  modelTest: string;
+  modelRepair: string;
+  modelFix: string;
+}
+
+/**
+ * The models a job can be given, by the short names Claude Code takes for --model.
+ * The defaults are what ran before there was a setting: Playwright's own agent
+ * definitions name Sonnet for the planner, the generator and the healer, and a fix of
+ * the app ran on the account's own model (the strongest). A named model wins over the
+ * one in an agent's definition; "" leaves it to that definition or to the account.
+ */
+export const MODELS = ["", "fable", "opus", "sonnet", "haiku"] as const;
+export const MODEL_KEYS = ["modelPlan", "modelTest", "modelRepair", "modelFix"] as const;
+
+function model(value: unknown, fallback: string): string {
+  return typeof value === "string" && (MODELS as readonly string[]).includes(value.trim()) ? value.trim() : fallback;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -23,6 +42,10 @@ export const DEFAULT_SETTINGS: Settings = {
   devBranch: "",
   remote: "origin",
   backupFolder: "",
+  modelPlan: "sonnet",
+  modelTest: "sonnet",
+  modelRepair: "sonnet",
+  modelFix: "fable",
 };
 
 /** The most a fix may be tried again for one failure. */
@@ -45,6 +68,10 @@ export function normalise(input: unknown, base: Settings = DEFAULT_SETTINGS): Se
     devBranch: devBranch === "" || isBranchName(devBranch) ? devBranch : base.devBranch,
     remote: /^[A-Za-z0-9._-]{1,60}$/.test(remote) ? remote : base.remote,
     backupFolder: text(source.backupFolder, base.backupFolder).trim().slice(0, 500),
+    modelPlan: model(source.modelPlan, base.modelPlan),
+    modelTest: model(source.modelTest, base.modelTest),
+    modelRepair: model(source.modelRepair, base.modelRepair),
+    modelFix: model(source.modelFix, base.modelFix),
   };
 }
 

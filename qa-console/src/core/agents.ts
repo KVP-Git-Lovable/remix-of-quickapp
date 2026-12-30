@@ -20,7 +20,7 @@
 // before anything is kept.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { COMMON_ARGS, startClaude, type ClaudeAnswer } from "./claude.ts";
+import { COMMON_ARGS, modelArgs, startClaude, type ClaudeAnswer } from "./claude.ts";
 import type { Runner } from "./exec.ts";
 import { E2E_CONFIG, SEED_FILE } from "./playwright.ts";
 
@@ -64,6 +64,8 @@ export interface AgentsOptions {
   /** The console's own folder; the agent definitions are kept under it. */
   dataFolder: string;
   playwrightVersion: () => string;
+  /** The model for an agent, by Claude Code's short name; "" or absent leaves the choice to Claude Code. */
+  model?: (agent: AgentName) => string;
 }
 
 export class PlaywrightAgents implements AgentsPort {
@@ -110,6 +112,7 @@ export class PlaywrightAgents implements AgentsPort {
     const args = [
       ...COMMON_ARGS, "--mcp-config", ready.serverFile, "--agents", ready.agentsFile, "--agent", `playwright-test-${agent}`,
       "--tools", BUILT_IN[agent], "--allowedTools", `mcp__${SERVER}`, "--permission-mode", "acceptEdits",
+      ...modelArgs(this.#o.model?.(agent) ?? ""),
     ];
     const answer = await startClaude(this.#o.runner, this.#o.repo, args, request, onLine, signal, (start) => {
       const server = start.servers.find((item) => item.name === SERVER);

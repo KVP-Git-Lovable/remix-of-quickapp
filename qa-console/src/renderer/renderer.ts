@@ -13,6 +13,7 @@ import "./push.ts";
 import "./coverage.ts";
 import "./records.ts";
 import "./settings.ts";
+import "./models.ts";
 
 const api = (window as unknown as { qac: ConsoleApi }).qac;
 const brand = document.getElementById("brand")!;

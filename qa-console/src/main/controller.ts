@@ -118,7 +118,7 @@ export class ConsoleController {
     this.store = new RecordStore(join(ports.dataFolder, "records.jsonl"), () => ports.secrets);
     this.project = emptyProject(this.settings, "Not read yet.");
     this.#backup = { folder: this.settings.backupFolder, lastAt: this.store.memory().lastBackupAt, lastFile: "", problem: "" };
-    this.claude = ports.claude ?? new ClaudeCode(ports.runner, () => this.repo);
+    this.claude = ports.claude ?? new ClaudeCode(ports.runner, () => this.repo, () => this.settings.modelFix);
   }
 
   /** Playwright, the local test database and Playwright's agents, for the project folder as it is set now. */
@@ -130,7 +130,9 @@ export class ConsoleController {
         repo,
         playwright: this.ports.playwright?.(repo) ?? new Playwright({ repo, runner, dataFolder, secrets: () => secrets }),
         stack: this.ports.stack?.(repo) ?? new LocalStack({ repo, runner, secrets }),
-        agents: this.ports.agents?.(repo) ?? new PlaywrightAgents({ repo, runner, dataFolder, playwrightVersion: () => this.#tools.playwright.version }),
+        agents: this.ports.agents?.(repo) ?? new PlaywrightAgents({ repo, runner, dataFolder, playwrightVersion: () => this.#tools.playwright.version,
+          model: (agent) => (agent === "planner" ? this.settings.modelPlan : agent === "generator" ? this.settings.modelTest : this.settings.modelRepair),
+        }),
       };
       this.builtFor = "";
     }
