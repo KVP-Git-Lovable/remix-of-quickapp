@@ -406,12 +406,15 @@ test.describe("Payments", () => {
 
 test("a generated test is kept only when it follows the project's rules", () => {
   assert.deepEqual(generatedProblems(GOOD_TEST, ["Sup3r-Secret!"]), []);
+  assert.deepEqual(generatedProblems(GOOD_TEST.replace("await signIn", `const heading = page.getByRole("heading", { name: "E2E Retailer Beta" });\n    const card = page.locator("div").filter({ has: heading.first() }).filter({ has: page.getByRole("button", { name: "Collect payment" }) });\n    await signIn`), []), []);
   const broken: [string, string, RegExp][] = [
     ["Playwright's own test", GOOD_TEST.replace(`"../../fixtures"`, `"@playwright/test"`), /fixtures/],
     ["another import", `import fs from "node:fs";\n${GOOD_TEST}`, /import/i],
     ["a require", GOOD_TEST.replace("await signIn", `require("node:child_process");\n    await signIn`), /require|import/i],
     ["the environment", GOOD_TEST.replace(`"/pending-payments-all"`, "process.env.QA_BASE_URL!"), /process\.env/],
     ["the guard switched off", GOOD_TEST.replace("await signIn", `await page.unroute("**/*");\n    await signIn`), /unroute/],
+    ["a filter that looks around the card, from a variable", GOOD_TEST.replace("await signIn", `const main = page.getByRole("main");\n    const card = main.locator("div").filter({ has: main.getByRole("heading", { name: "E2E Retailer Beta" }) });\n    await signIn`), /never matches/],
+    ["a filter that looks around the card, from the main region", GOOD_TEST.replace("await signIn", `const card = page.locator("div").filter({ hasNot: page.getByRole("main").getByRole("heading") });\n    await signIn`), /never matches/],
     ["test.only", GOOD_TEST.replace(`test("a cash`, `test.only("a cash`), /only/],
     ["test.fixme", GOOD_TEST.replace(`test("a cash`, `test.fixme("a cash`), /fixme/],
     ["a soft expectation", GOOD_TEST.replace("await expect(", "await expect.soft("), /soft/],

@@ -44,6 +44,17 @@ function switchedOff(code: string, scanned: Scanned): string[] {
   return [...new Set(problems)];
 }
 
+/**
+ * A filter({ has: X }) looks for X inside the element it filters. X built from a variable
+ * that holds a region of the page (`main.getByRole(...)`), or from the main region itself,
+ * is looked for around the element and is never found: the first generated test here failed
+ * three runs for exactly that, before it reached what it was meant to test.
+ */
+function outsideHas(masked: string): boolean {
+  return /\bhas(Not)?\s*:\s*(?!page\b)[A-Za-z_$][\w$]*\s*\.\s*(getBy\w+|locator)\s*\(/.test(masked)
+    || /\bhas(Not)?\s*:\s*page\s*\.\s*getByRole\s*\(\s*[^)]*\)\s*\.\s*(getBy\w+|locator)\s*\(/.test(masked);
+}
+
 /** What a generated test file does that it must not; empty when it may be kept. */
 export function generatedProblems(code: string, secrets: readonly string[] = []): string[] {
   const problems: string[] = [];
@@ -64,6 +75,9 @@ export function generatedProblems(code: string, secrets: readonly string[] = [])
   if (/\bprocess\s*\.\s*env\b/.test(scanned.masked)) problems.push("It reads the environment of this PC (process.env).");
   if (/\bunroute(All)?\s*\(/.test(scanned.masked)) problems.push("It removes a request rule (unroute), which could let a request leave this PC.");
   problems.push(...switchedOff(code, scanned));
+  if (outsideHas(scanned.masked)) {
+    problems.push("Inside filter({ has }) it looks for something that lies around the element, not in it (a locator that starts from a variable or from the main region). Such a filter never matches, so the test fails before it tests anything. Inside has, start from page: has: page.getByRole(...).");
+  }
 
   const { tests } = readTests(code, scanned);
   const real = tests.filter((test) => test.title);

@@ -96,6 +96,8 @@ Rules of this project. The console checks them afterwards and removes a file tha
 - Sign in with await signIn(page, "rep") (or "rep2", "admin", "sysadmin"). Never write an e-mail address or a password.
 - Open pages by their address inside the app, like page.goto("/pending-payments-all"). No http address.
 - No test.only, test.skip, test.fixme, test.fail, no expect.soft, and no try/catch around an expectation.
+- To pick one card or row out of several, filter by what is inside it, and start that inner locator from page: cards.filter({ has: page.getByRole("heading", { name: "..." }) }). Never start it from a variable that holds a region of the page or from the main region: it is looked for inside the card and would never be found.
+- Before the first action, check that what the scenario starts from is on the page. If that check fails, say so in your answer instead of changing the scenario.
 - Keep every expectation of the scenario. If the app does not do what the scenario expects, write the test as the scenario says and tell so in your answer. Do not weaken it to make it pass.
 - The database is emptied and filled again before every run: rely only on the records of supabase/tests/e2e/seed.sql, never on what another test saved.
 - Use generator_setup_page with the seed file, do the steps in the browser, then write the file with generator_write_test to exactly the path above. Change no other file.
