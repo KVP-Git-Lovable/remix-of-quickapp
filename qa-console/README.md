@@ -160,6 +160,21 @@ The Final Approve screen lists every fix and repaired test you accepted that the
 
 The window that confirms the push says for each fix whether it goes or was left out.
 
+## The whole app
+
+The **Whole app** screen lists every page of the app, grouped into areas, with the number of tests that open each page. Areas with pages that no test opens come first. It reads the pages from `src/App.tsx` and the tests from Playwright's list. Nothing on it starts Claude or a test.
+
+- **Tick the areas you want next.** The ticks are a list for you, kept on this PC. New tests are still written one area at a time, in a check, after you approve the plan for that area.
+- **"plan approved"** marks an area that has a plan in `e2e/plans/`.
+- **"not fully testable"** marks pages a browser cannot test, with the reason. The list is in the project's own file, `e2e/qa-project.json`.
+- **"Is this project ready?"** shows what the project folder must hold for a check, line by line. It reads files only.
+
+`e2e/qa-project.json` holds what only the project knows: the test users, the pages a browser cannot test, optional area names, and how many test files run side by side (`testsAtATime`, 1 unless proved safe). `HANDOVER.md` describes each key.
+
+### Another project
+
+`HANDOVER.md` says what another QuickApp project needs before the console can check it. `npm run handover -- "C:\path\to\project"` reports what that project lacks and changes nothing; with `--copy` it copies the files that are missing there, and never overwrites, commits or pushes.
+
 ## The record
 
 Every check, test result, plan, new test, decision, fix, repair, discard and push is one line in `records.jsonl` in the folder `QuickApp QA Console` in your user folder. Lines are only added, never changed or removed. The console works out what it remembers (ignored tests, earlier fixes, the last full check) from this file each time it starts.

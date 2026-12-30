@@ -19,7 +19,8 @@
     "practice": "node scripts/build.mjs && node scripts/practice.mjs",
     "smoke:push": "node scripts/build.mjs && node scripts/smoke-push.mjs",
     "pack:win": "node scripts/build.mjs && electron-builder --win --x64 --dir --publish never",
-    "dist:win": "node scripts/build.mjs && electron-builder --win nsis --x64 --publish never"
+    "dist:win": "node scripts/build.mjs && electron-builder --win nsis --x64 --publish never",
+    "handover": "node scripts/handover.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
