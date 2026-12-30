@@ -270,6 +270,29 @@ export interface RecordView {
   details: string;
 }
 
+export interface CoveragePage { path: string; tests: number; notTestable: string }
+
+export interface CoverageArea {
+  name: string;
+  pages: CoveragePage[];
+  /** Pages at least one test opens. */
+  covered: number;
+  tests: number;
+  /** An approved plan for this area is in the project. */
+  planned: boolean;
+}
+
+export interface Coverage {
+  pages: number;
+  covered: number;
+  notTestable: number;
+  areas: CoverageArea[];
+  problems: string[];
+  projectFile: { found: boolean; path: string; testsAtATime: number };
+}
+
+export interface ReadyItem { name: string; ok: boolean; detail: string; needed: boolean }
+
 export interface ConsoleSnapshot {
   app: { name: string; version: string; packaged: boolean; dataFolder: string };
   settings: Settings;
@@ -278,6 +301,10 @@ export interface ConsoleSnapshot {
   cases: CaseView[];
   /** Why the tests cannot be shown, when they cannot. */
   planProblem: string;
+  /** The whole app: every page in its area, and which pages a test opens. */
+  coverage: Coverage;
+  /** What the project folder needs for a check, each with whether it is there. */
+  ready: ReadyItem[];
   check: CheckView | null;
   /** Why a check is due ("" when the code as it is has been checked, or nothing is new). */
   needsCheck: string;

@@ -31,6 +31,7 @@ import { describeFile } from "../core/words.ts";
 import type { AffectedView, AnswerRequest, CaseView, CheckView, Question, QuestionItem, Result, StepKey, StepView } from "../shared/ipc.ts";
 import { Asker, Stopped } from "./asker.ts";
 import { claudeUse, duration, Keeper, tail } from "./changes.ts";
+import { readProjectFile } from "../core/coverage.ts";
 import type { ConsoleController } from "./controller.ts";
 import { prepareGround, recordResult, statusWords } from "./ground.ts";
 
@@ -54,7 +55,18 @@ export const FREE_CHECKS: { name: string; args: string[]; minutes: number }[] = 
 /** The most scenarios the planner is asked for: each one that is approved is one start of the generator. */
 export const MOST_SCENARIOS = 6;
 
-export function plannerPrompt(input: { area: string; description: string; changed: string[]; pages: string[]; note: string }): string {
+/** "rep", "rep2" and "admin": the names a test signs in with, as the project gives them. */
+function userNames(users: readonly string[] | undefined): { all: string; first: string; others: string } {
+  const names = users && users.length > 0 ? users : ["rep", "rep2", "admin", "sysadmin"];
+  const quoted = names.map((name) => `"${name}"`);
+  return {
+    all: quoted.length > 1 ? `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}` : quoted[0],
+    first: quoted[0],
+    others: quoted.slice(1).join(", "),
+  };
+}
+
+export function plannerPrompt(input: { area: string; description: string; changed: string[]; pages: string[]; note: string; users?: string[] }): string {
   return `Plan browser tests for one area of this web app (QuickApp: React, Vite, TypeScript, Supabase), for a feature that is new on this branch.
 
 Area: ${input.area}
@@ -69,7 +81,7 @@ Pages of the app the change reaches, worked out from the imports: ${input.pages.
 
 How to work here:
 - Call planner_setup_page once, with the seed file \`${SEED_FILE}\`. It opens the test copy of the app on this PC, signed in as a sales rep, on a local test database that holds only invented records. Explore only that app.
-- The test users are "rep", "rep2", "admin" and "sysadmin". A test signs in with signIn(page, "rep") from e2e/fixtures.ts. You never need an e-mail address or a password, and none may appear in the plan.
+- The test users are ${userNames(input.users).all}. A test signs in with signIn(page, ${userNames(input.users).first}) from e2e/fixtures.ts. You never need an e-mail address or a password, and none may appear in the plan.
 - Plan only scenarios about this area and this feature: at most ${MOST_SCENARIOS}, each one independent of the others. The database is emptied and filled again before every run (records: supabase/tests/e2e/seed.sql), so every scenario starts from those records.
 - Every scenario needs at least one expectation that would fail if the feature were broken. Where something is saved, expect what the page shows afterwards.
 - The existing tests are in e2e/*.spec.ts. Do not plan what they already cover.
@@ -79,7 +91,7 @@ How to work here:
 End with one or two sentences on what the plan covers.`;
 }
 
-export function generatorPrompt(input: { area: string; scenario: PlanScenario; file: string }): string {
+export function generatorPrompt(input: { area: string; scenario: PlanScenario; file: string; users?: string[] }): string {
   return `Write one Playwright test for this web app (QuickApp) from one approved scenario of a test plan.
 
 <test-suite>${input.scenario.group || input.area}</test-suite>
@@ -93,7 +105,7 @@ ${scenarioText(input.scenario)}
 Rules of this project. The console checks them afterwards and removes a file that breaks one:
 - The file begins with: import { expect, signIn, test } from "../../fixtures"; (add db to that import only when the test reads the database). Never import from "@playwright/test" or from any other file.
 - One test.describe(...) with the suite's name, holding one test(...) with the test's name.
-- Sign in with await signIn(page, "rep") (or "rep2", "admin", "sysadmin"). Never write an e-mail address or a password.
+- Sign in with await signIn(page, ${userNames(input.users).first})${userNames(input.users).others ? ` (or ${userNames(input.users).others})` : ""}. Never write an e-mail address or a password.
 - Open pages by their address inside the app, like page.goto("/pending-payments-all"). No http address.
 - No test.only, test.skip, test.fixme, test.fail, no expect.soft, and no try/catch around an expectation.
 - To pick one card or row out of several, filter by what is inside it, and start that inner locator from page: cards.filter({ has: page.getByRole("heading", { name: "..." }) }). Never start it from a variable that holds a region of the page or from the main region: it is looked for inside the card and would never be found.
@@ -418,7 +430,7 @@ export class CheckRun {
       this.#say(step, `Running ${runnable.length} tests against the test copy${ignored > 0 ? ` (${ignored} ignored ones are left out)` : ""}...`);
       let seen = 0;
       const outcome = await c.playwright.run(
-        { runId: `${this.id}-all${attempt > 1 ? `-${attempt}` : ""}`, tests: ignored > 0 ? runnable.map(asTest) : null },
+        { runId: `${this.id}-all${attempt > 1 ? `-${attempt}` : ""}`, tests: ignored > 0 ? runnable.map(asTest) : null, expected: runnable.length },
         (line) => this.#line(step, line), this.#abort.signal,
         (id, passed) => {
           const item = runnable.find((entry) => entry.id === id);
@@ -505,7 +517,7 @@ export class CheckRun {
     let problem = "";
     let seconds = 0;
     try {
-      const answer = await this.#agent(step, "planner", plannerPrompt(input));
+      const answer = await this.#agent(step, "planner", plannerPrompt({ ...input, users: readProjectFile(this.#c.repo).testUsers }));
       seconds = answer.seconds;
       const since = await keeper.since();
       const wanted = draftFile(input.area);
@@ -537,7 +549,7 @@ export class CheckRun {
     await keeper.remember();
     let code = "";
     try {
-      const answer = await this.#agent(step, "generator", generatorPrompt({ area, scenario: entry.scenario, file: entry.file }));
+      const answer = await this.#agent(step, "generator", generatorPrompt({ area, scenario: entry.scenario, file: entry.file, users: readProjectFile(this.#c.repo).testUsers }));
       entry.seconds = answer.seconds;
       const since = await keeper.since();
       const written = since.own.find((change) => change.path === entry.file || change.path === `e2e/${entry.file}`);

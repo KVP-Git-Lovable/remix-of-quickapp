@@ -1,0 +1,18 @@
+{
+  "testsAtATime": 1,
+  "testUsers": ["rep", "rep2", "admin", "sysadmin"],
+  "notTestable": [
+    {
+      "pages": ["/attendance"],
+      "why": "Check-in needs a face check with the camera, which a test browser cannot pass. The invented records give the test reps today's attendance, so the rest of the page can be tested."
+    },
+    {
+      "pages": ["/gps-track", "/gps-track-management", "/map-redirect"],
+      "why": "The map is drawn from a map service outside this PC, and requests to outside are stopped. Lists and forms on the page can be tested, the map cannot."
+    },
+    {
+      "pages": ["/admin/zoho-payments", "/admin/zoho-sync"],
+      "why": "These pages call Zoho, which is outside this PC and is stopped. They can be tested up to the point where they would call it."
+    }
+  ]
+}

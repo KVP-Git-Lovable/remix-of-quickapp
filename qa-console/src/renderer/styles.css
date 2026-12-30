@@ -362,3 +362,22 @@ pre.reason, .item pre { font: inherit; margin: 0; white-space: pre-wrap; word-br
 .fix-choice > .btn { flex: 0 0 auto; }
 .fix-choice.out strong { color: var(--muted); text-decoration: line-through; }
 .fix-choice p { margin: 0; }
+
+/* Whole app: areas, their pages, and the readiness list. */
+.ready-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.ready { display: grid; grid-template-columns: 78px 270px 1fr; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line, #e5e7eb); align-items: baseline; }
+.ready-mark { font-weight: 600; font-size: 12px; }
+.ready.ok .ready-mark { color: #15803d; }
+.ready.bad .ready-mark { color: #b91c1c; }
+.ready.soft .ready-mark { color: #6b7280; }
+.ready-name { font-weight: 600; }
+.areas { display: grid; gap: 6px; }
+.area { border: 1px solid var(--line, #e5e7eb); border-radius: 10px; background: #fff; }
+.area summary { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 9px 12px; cursor: pointer; }
+.area-name { font-weight: 600; min-width: 150px; }
+.area-pages { list-style: none; margin: 0; padding: 4px 12px 10px 40px; }
+.area-pages li { display: flex; flex-wrap: wrap; gap: 12px; padding: 3px 0; align-items: baseline; }
+.area-none { color: #b91c1c; font-size: 12px; }
+.area .tag.ok { background: #dcfce7; color: #166534; }
+.area .tag.bad { background: #fee2e2; color: #991b1b; }
+.area .tag.warn { background: #fef3c7; color: #92400e; }

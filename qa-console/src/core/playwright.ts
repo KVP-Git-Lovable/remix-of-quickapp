@@ -15,7 +15,18 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { readProjectFile } from "./coverage.ts";
 import { redact, startServer, stripAnsi, type Runner, type Server } from "./exec.ts";
+
+/**
+ * Test files Playwright runs side by side, when the project asks for more than one
+ * ("testsAtATime" in its own file). The tests of one file stay in their order. Without
+ * the setting nothing is passed and the project's Playwright settings decide: one by one.
+ */
+export function sideBySide(repo: string): string[] {
+  const count = readProjectFile(repo).testsAtATime;
+  return count > 1 ? [`--workers=${count}`] : [];
+}
 
 export const E2E_DIR = "e2e";
 export const E2E_CONFIG = "e2e/playwright.config.ts";
@@ -60,6 +71,8 @@ export interface RunRequest {
   runId: string;
   /** The tests to run; null for every test. */
   tests: readonly PwTest[] | null;
+  /** For a run of every test: how many there are, so a large set gets the time it needs. */
+  expected?: number;
 }
 
 export interface RunOutcome {
@@ -265,9 +278,9 @@ export class Playwright implements PlaywrightPort {
     if (wanted !== null && filters.length === 0) return { ok: true, problem: "", results: [], seconds: 0 };
     const known = new Map((wanted ?? []).map((test) => [`${test.file}:${test.line}`, test.id]));
     const started = Date.now();
-    const count = wanted === null ? 60 : wanted.length;
+    const count = wanted === null ? Math.max(60, request.expected ?? 0) : wanted.length;
     const ran = await this.#o.runner({
-      program: "npx", args: ["--no-install", "playwright", "test", "--config", E2E_CONFIG, "--reporter=list,json", ...filters], cwd: repo,
+      program: "npx", args: ["--no-install", "playwright", "test", "--config", E2E_CONFIG, "--reporter=list,json", ...sideBySide(repo), ...filters], cwd: repo,
       env: { PLAYWRIGHT_JSON_OUTPUT_FILE: file, PLAYWRIGHT_HTML_OPEN: "never" },
       timeoutMs: (10 + count * 3) * 60_000, signal,
       onLine: (line) => {

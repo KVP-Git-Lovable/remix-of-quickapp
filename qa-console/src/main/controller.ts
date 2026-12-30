@@ -14,6 +14,9 @@ import type { Runner } from "../core/exec.ts";
 import { computeGate } from "../core/gate.ts";
 import { Git } from "../core/git.ts";
 import { readAppMap, type AppMap } from "../core/pages.ts";
+import { coverageOf, plannedAreas, readProjectFile, type Coverage } from "../core/coverage.ts";
+import { readiness, type ReadyItem } from "../core/ready.ts";
+import { PLANS_DIR } from "../core/playwright.ts";
 import { evidenceRoot, Playwright, type PlaywrightPort, type PlaywrightState, type PwTest } from "../core/playwright.ts";
 import { claudeSince, RecordStore, RECORD_TYPES, toCsv, toJson, type QaRecord, type RecordType } from "../core/records.ts";
 import { looksLikeProject, normalise, SettingsStore, type Settings } from "../core/settings.ts";
@@ -75,6 +78,8 @@ export class ConsoleController {
   settings: Settings;
   project: ProjectView;
   cases: CaseView[] = [];
+  #coverageFor: { cases: CaseView[]; map: AppMap; folder: string; value: Coverage } | null = null;
+  #readyFor: { head: string; folder: string; at: number; value: ReadyItem[] } | null = null;
   appMap: AppMap = { routes: [], imports: new Map() };
   #planProblem = "";
   /** The tests as Playwright lists them, and the state of the test files that list was made for. */
@@ -193,6 +198,27 @@ export class ConsoleController {
 
   // --- the picture of the state ------------------------------------------------
 
+  /** The whole-app list. Worked out again only when the tests, the pages or the folder changed. */
+  #wholeApp(): Coverage {
+    const folder = this.project.ok ? this.settings.projectFolder : "";
+    const kept = this.#coverageFor;
+    if (kept && kept.cases === this.cases && kept.map === this.appMap && kept.folder === folder) return kept.value;
+    const project = folder ? readProjectFile(folder) : readProjectFile("");
+    const value = coverageOf(folder ? this.appMap.routes : [], this.cases, project, folder ? plannedAreas(folder, PLANS_DIR) : new Set());
+    this.#coverageFor = { cases: this.cases, map: this.appMap, folder, value };
+    return value;
+  }
+
+  /** What the project folder holds of the things a check needs. Looked at again at most every 5 seconds. */
+  #readyItems(): ReadyItem[] {
+    const folder = this.settings.projectFolder;
+    const kept = this.#readyFor;
+    if (kept && kept.folder === folder && kept.head === this.project.head && Date.now() - kept.at < 5_000) return kept.value;
+    const value = readiness(folder);
+    this.#readyFor = { head: this.project.head, folder, at: Date.now(), value };
+    return value;
+  }
+
   getSnapshot(): ConsoleSnapshot {
     return {
       app: { ...this.ports.app, dataFolder: this.ports.dataFolder },
@@ -201,6 +227,8 @@ export class ConsoleController {
       tools: this.#tools,
       cases: this.cases,
       planProblem: this.#planProblem,
+      coverage: this.#wholeApp(),
+      ready: this.#readyItems(),
       check: this.checkView(),
       needsCheck: this.needsCheck(),
       fix: this.fixView(),

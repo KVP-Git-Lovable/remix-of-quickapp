@@ -10,6 +10,7 @@ import { addScreen, ask, screens, type Screen, type Shell } from "./screens.ts";
 import "./check.ts";
 import "./fix.ts";
 import "./push.ts";
+import "./coverage.ts";
 import "./records.ts";
 import "./settings.ts";
 
