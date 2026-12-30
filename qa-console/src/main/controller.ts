@@ -108,6 +108,8 @@ export class ConsoleController {
   #stoppingDatabase = false;
   #pushing = false;
   #choosing = false;
+  /** True from the press that starts a fix or a repair until it is open: a second press in that moment must not start a second one. */
+  #startingFix = false;
   /** The accepted fixes and repaired tests the main branch does not have yet. */
   #fixes: FixChoiceView[] = [];
 
@@ -470,6 +472,16 @@ export class ConsoleController {
     // Approve is the one way a fix of the app starts; "Test is wrong" the one way a repair of the test starts.
     const mode = request.decision === "repair" ? "repair" : "fix";
     if (this.isWorking()) return { ok: false, message: "A check or another fix is under way. One at a time." };
+    // Set before the first wait: what follows asks git, Claude Code and Docker, and a second press must find it taken.
+    this.#startingFix = true;
+    try {
+      return await this.#startFix(item, mode, name, note, write);
+    } finally {
+      this.#startingFix = false;
+    }
+  }
+
+  async #startFix(item: CaseView, mode: "fix" | "repair", name: string, note: string, write: (text: string) => void): Promise<Result> {
     await this.refresh(false);
     if (!this.project.ok) return { ok: false, message: this.project.problem || NOT_READY.message };
     if (this.project.uncommitted.length > 0) {
@@ -869,7 +881,7 @@ export class ConsoleController {
 
   /** True while something runs that the settings must not change under. */
   isWorking(): boolean {
-    return this.checkActive || this.#stoppingDatabase || this.fixActive || this.#pushing || this.#choosing;
+    return this.checkActive || this.#stoppingDatabase || this.fixActive || this.#startingFix || this.#pushing || this.#choosing;
   }
 
   // --- the record and its daily copy ---------------------------------------------

@@ -110,12 +110,19 @@ test("Approve starts one fix of the app; Accept makes one commit named with the 
       writeFileSync(join(work, CART), FIXED_CART);
       return { ok: true, text: "The cart returned the amount only. It now shows the empty message.", problem: "" };
     };
-    assert.equal((await controller.decide({ caseId: id(CART_TEST), decision: "approve", note: "" })).ok, true);
+    // Approve pressed twice in the same moment (the button in the row and the one in the details): one fix, not two.
+    const pressed = await Promise.all([
+      controller.decide({ caseId: id(CART_TEST), decision: "approve", note: "" }),
+      controller.decide({ caseId: id(CART_TEST), decision: "approve", note: "" }),
+      controller.decide({ caseId: id(CART_TEST), decision: "repair", note: "" }),
+    ]);
+    assert.deepEqual(pressed.map((answer) => answer.ok), [true, false, false], "a second press while the first is starting is refused");
     assert.equal((await controller.decide({ caseId: id(BEAT), decision: "approve", note: "" })).ok, false, "one fix at a time");
     assert.equal((await controller.decide({ caseId: id(BEAT), decision: "repair", note: "" })).ok, false);
     assert.equal((await controller.runCheck()).ok, false, "no check while a fix is open");
 
     const review = await fixAsks(controller, "fix_review");
+    assert.equal(claude.changes.length, 1, "Claude Code was started once");
     assert.deepEqual(review.options.map((option) => option.id), ["accept", "retry", "discard"]);
     const fix = controller.getSnapshot().fix!;
     assert.deepEqual([fix.mode, fix.caseId, fix.title, fix.round, fix.maxRounds, fix.state, fix.problem], ["fix", id(CART_TEST), CART_TEST, 1, 5, "review", ""]);
