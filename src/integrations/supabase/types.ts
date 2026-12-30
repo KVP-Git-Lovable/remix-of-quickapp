@@ -41304,6 +41304,20 @@ export type Database = {
           territory_id: string
         }[]
       }
+      portal_shop_prices: {
+        Args: { p_phone: string; p_retailer_id: string }
+        Returns: {
+          currency: string
+          matched_on: string
+          min_quantity: number
+          price: number
+          price_book_id: string
+          price_book_name: string
+          product_id: string
+          score: number
+          variant_id: string
+        }[]
+      }
       post_stock_adjustment: {
         Args: { p_adjustment_id: string }
         Returns: Json
