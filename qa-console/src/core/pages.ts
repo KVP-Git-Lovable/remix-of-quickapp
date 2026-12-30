@@ -193,6 +193,18 @@ export function affectedPages(map: AppMap, changed: readonly string[]): Affected
   };
 }
 
+/**
+ * The test files to run first in a check: those with a test that opens a page
+ * the change touches. Empty when an order would say nothing: the change is in
+ * a file every page uses, no test opens a touched page, or every file does.
+ */
+export function filesFirst(affected: Affected, tests: readonly { file: string; pages: readonly string[] }[]): Set<string> {
+  if (affected.wholeApp.length > 0) return new Set();
+  const touched = new Set(affected.pages.map((page) => page.path));
+  const first = new Set(tests.filter((test) => test.pages.some((page) => touched.has(page))).map((test) => test.file));
+  return first.size === new Set(tests.map((test) => test.file)).size ? new Set() : first;
+}
+
 /** True when an address a test names is this page ("/retailer/42" is "/retailer/:id"). */
 export function matchesRoute(routePath: string, address: string): boolean {
   if (routePath === address) return true;

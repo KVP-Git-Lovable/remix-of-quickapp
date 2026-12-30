@@ -55,6 +55,8 @@ The console tells you when the development branch has commits the main branch do
 
    If one of them does not hold, the check ends and no test runs.
 3. **Existing tests**: every Playwright test in `e2e/` runs against the test copy. Saving a retailer, an order and a payment is tested for real, into the local test database. Ignored tests are left out.
+
+   **The pages your change touches come first.** The console compares your branch with the main branch, works out from the code which pages the changed files reach, and runs the test files that open one of those pages before all the others. Their results are recorded and shown as soon as they are in, while the rest of the app is still being tested; the step then says how they ended, and under **Test cases** they carry the label "Page changed" and stand before the other tests. Every test still runs: the order changes, never the number. A test file is never split, so its tests keep their own order. There is no order to give, and the tests run in one go, when a changed file is used by every page (a style sheet, `src/App.tsx`), when no test opens a changed page yet, or when every test file does.
 4. **New tests for the feature**: the console asks for a short description and one area (see "New tests").
 5. **Affected pages**: the pages the change reaches, worked out from the code, with the tests that cover each.
 

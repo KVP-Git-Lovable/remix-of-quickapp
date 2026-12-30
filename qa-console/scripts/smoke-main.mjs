@@ -148,7 +148,7 @@ async function walkThrough() {
             textLabel: "What the planner should do differently (for \"Plan again\")",
             options: [{ id: "approve", label: "Write tests for the ticked items", primary: true }, { id: "replan", label: "Plan again" }, { id: "skip", label: "No new tests now" }, { id: "stop", label: "Stop the check", danger: true }],
           },
-          pages: null, summary: "",
+          pages: null, first: [], summary: "",
         },
         fix: {
           mode: "repair", caseId: real.cases[0]?.id ?? "pw-000000000000", title: "A made-up test for this picture", round: 2, maxRounds: 5, state: "review",

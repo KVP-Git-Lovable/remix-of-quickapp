@@ -13,10 +13,10 @@
 // is not on this PC, and e2e/fixtures.ts stops every request that leaves this
 // PC. The console adds its own look at them before a run (stack.ts).
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { readProjectFile } from "./coverage.ts";
-import { redact, startServer, stripAnsi, type Runner, type Server } from "./exec.ts";
+import { plainArg, redact, startServer, stripAnsi, type Runner, type Server } from "./exec.ts";
 
 /**
  * Test files Playwright runs side by side, when the project asks for more than one
@@ -73,6 +73,30 @@ export interface RunRequest {
   tests: readonly PwTest[] | null;
   /** For a run of every test: how many there are, so a large set gets the time it needs. */
   expected?: number;
+  /** Files of which every test is wanted: such a file is named once, not test by test. */
+  wholeFiles?: readonly string[];
+}
+
+/**
+ * The tests of a run as the lines of a Playwright test list (--test-list): a
+ * file alone for a whole file, else the file with the groups and the title of
+ * one test. A list is a file, so a run of many tests does not hit the length a
+ * command line may have. null when a name cannot be written in such a list.
+ */
+export function testListLines(tests: readonly PwTest[], wholeFiles: readonly string[] = []): string[] | null {
+  const whole = new Set(wholeFiles);
+  const lines = new Set<string>();
+  for (const test of tests) {
+    if (!test.file.startsWith(`${E2E_DIR}/`)) return null;
+    // The list names a file from the folder of the tests, as Playwright does.
+    const file = test.file.slice(E2E_DIR.length + 1);
+    if (/[\u203A>\r\n#]|:\d+$/.test(file) || file.startsWith("[") || file !== file.trim()) return null;
+    if (whole.has(test.file)) { lines.add(file); continue; }
+    const names = [...(test.group ? test.group.split(" \u203A ") : []), test.title];
+    if (names.some((name) => name === "" || name !== name.trim() || /[\u203A\r\n]/.test(name))) return null;
+    lines.add([file, ...names].join(" \u203A "));
+  }
+  return [...lines];
 }
 
 export interface RunOutcome {
@@ -273,9 +297,20 @@ export class Playwright implements PlaywrightPort {
     const file = this.#reportFile(request.runId);
     rmSync(file, { force: true });
     const wanted = request.tests;
-    // A test is named by its file and line. Its title never becomes part of a command.
-    const filters = wanted === null ? [] : [...new Set(wanted.map((test) => `${test.file.replace(/^e2e\//, "")}:${test.line}`))];
-    if (wanted !== null && filters.length === 0) return { ok: true, problem: "", results: [], seconds: 0 };
+    if (wanted !== null && wanted.length === 0) return { ok: true, problem: "", results: [], seconds: 0 };
+    // The wanted tests go to Playwright as a list in a file of the console's own folder. A title never becomes
+    // part of a command. Where a name cannot be written in a list, a test is named by its file and line instead.
+    let filters: string[] = [];
+    const listFile = this.#reportFile(`${request.runId}.tests`).replace(/\.json$/, ".txt");
+    if (wanted !== null) {
+      const lines = testListLines(wanted, request.wholeFiles);
+      if (lines && plainArg(listFile)) {
+        writeFileSync(listFile, `${lines.join("\n")}\n`, "utf8");
+        filters = ["--test-list", listFile];
+      } else {
+        filters = [...new Set(wanted.map((test) => `${test.file.replace(/^e2e\//, "")}:${test.line}`))];
+      }
+    }
     const known = new Map((wanted ?? []).map((test) => [`${test.file}:${test.line}`, test.id]));
     const started = Date.now();
     const count = wanted === null ? Math.max(60, request.expected ?? 0) : wanted.length;
@@ -293,6 +328,7 @@ export class Playwright implements PlaywrightPort {
       },
     });
     const seconds = Math.round((Date.now() - started) / 1000);
+    rmSync(listFile, { force: true });
     if (signal?.aborted) return { ok: false, problem: "Stopped.", results: [], seconds };
     if (ran.timedOut) return { ok: false, problem: "Playwright did not finish in time and was stopped.", results: [], seconds };
     const report = this.#read(file);

@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 import type { AgentAnswer } from "../core/agents.ts";
 import { affectsApp } from "../core/cases.ts";
 import type { Change } from "../core/git.ts";
-import { affectedPages } from "../core/pages.ts";
+import { affectedPages, filesFirst } from "../core/pages.ts";
 import { areaName, parsePlan, planFile, scenarioLines, scenarioText, testFile, draftFile, type Plan, type PlanScenario } from "../core/plan.ts";
 import { PLANS_DIR, SEED_FILE, type PwResult, type PwTest } from "../core/playwright.ts";
 import { REPEATS } from "../core/settings.ts";
@@ -125,10 +125,6 @@ function checkId(now: Date): string {
 
 const YES_STOP = { id: "stop", label: "Stop the check", danger: true };
 
-function asTest(item: CaseView): PwTest {
-  return { id: item.id, file: item.file, line: item.line, title: item.title, group: "" };
-}
-
 /** True for a change an agent that writes a plan or one test file must not have made. */
 function foreign(change: Change): boolean {
   return change.kind !== "?" || /^(src|e2e|supabase|public|scripts|tally-agent)\//.test(change.path);
@@ -169,7 +165,7 @@ export class CheckRun {
     this.view = {
       id: this.id, startedAt: controller.now().toISOString(), finishedAt: null, state: "running", head: controller.project.head,
       steps: (Object.keys(STEP_TITLES) as StepKey[]).map((key) => ({ key, title: STEP_TITLES[key], state: "waiting", summary: "", items: [], lines: [] })),
-      question: null, pages: null, summary: "",
+      question: null, pages: null, first: [], summary: "",
     };
   }
 
@@ -410,6 +406,28 @@ export class CheckRun {
     return counts;
   }
 
+  /** The files the work branch has and the main branch does not, with what is not committed. */
+  async #changed(): Promise<Set<string>> {
+    const c = this.#c;
+    const files = new Set(await c.git().changedFiles(c.mainRef, "HEAD"));
+    for (const path of c.project.uncommitted) files.add(path);
+    return files;
+  }
+
+  /**
+   * The existing tests in the order they are run: the files with a test for a
+   * page the change touches first, then the rest. One group when that order
+   * would say nothing. A file is never split, so its tests keep their order.
+   */
+  async #groups(runnable: CaseView[]): Promise<{ first: boolean; tests: CaseView[] }[]> {
+    let files = new Set<string>();
+    try {
+      files = filesFirst(affectedPages(this.#c.appMap, [...await this.#changed()]), runnable);
+    } catch { /* without the comparison with the main branch there is no order to give */ }
+    if (files.size === 0) return [{ first: false, tests: runnable }];
+    return [{ first: true, tests: runnable.filter((item) => files.has(item.file)) }, { first: false, tests: runnable.filter((item) => !files.has(item.file)) }];
+  }
+
   async #existing(): Promise<void> {
     const c = this.#c;
     const step = this.#begin("existing", "Asking Playwright which tests there are...");
@@ -422,47 +440,72 @@ export class CheckRun {
       this.#end(step, "skipped", c.cases.length === 0 ? (problem || "Playwright lists no test.") : "Every test is ignored.");
       return;
     }
+    const groups = await this.#groups(runnable);
+    this.#throwIfStopped();
+    const ordered = groups.length > 1;
+    this.view.first = ordered ? groups[0].tests.map((item) => item.id) : [];
+    // A file with an ignored test is named test by test; every other file is named once.
+    const partly = new Set(c.cases.filter((item) => item.decision === "ignored").map((item) => item.file));
     for (let attempt = 1; ; attempt += 1) {
       this.#throwIfStopped();
       // The database was filled just before; a second attempt needs it filled again.
       if (attempt > 1) await this.#ground(step, "never", "before running the existing tests again");
       step.items = [];
-      this.#say(step, `Running ${runnable.length} tests against the test copy${ignored > 0 ? ` (${ignored} ignored ones are left out)` : ""}...`);
+      const done: StepView["items"] = [];
       let seen = 0;
-      const outcome = await c.playwright.run(
-        { runId: `${this.id}-all${attempt > 1 ? `-${attempt}` : ""}`, tests: ignored > 0 ? runnable.map(asTest) : null, expected: runnable.length },
-        (line) => this.#line(step, line), this.#abort.signal,
-        (id, passed) => {
-          const item = runnable.find((entry) => entry.id === id);
-          if (!item) return;
-          seen += 1;
-          step.items.push({ name: item.title, ok: passed, detail: "" });
-          this.#say(step, `Running the tests: ${seen} of ${runnable.length} done...`);
-        },
-      );
-      this.#throwIfStopped();
-      if (outcome.ok) {
-        step.items = [];
+      let seconds = 0;
+      let failure = "";
+      for (const group of groups) {
+        const about = !ordered ? "" : group.first ? " for the pages this change touches, first" : " of the rest of the app";
+        this.#say(step, `Running ${group.tests.length} ${group.tests.length === 1 ? "test" : "tests"}${about}${!ordered && ignored > 0 ? ` (${ignored} ignored ones are left out)` : ""}...`);
+        const name = !ordered ? "all" : group.first ? "first" : "rest";
+        const outcome = await c.playwright.run(
+          {
+            runId: `${this.id}-${name}${attempt > 1 ? `-${attempt}` : ""}`,
+            tests: ordered || ignored > 0 ? group.tests.map((item) => c.testOf(item)) : null,
+            wholeFiles: [...new Set(group.tests.map((item) => item.file))].filter((file) => !partly.has(file)),
+            expected: group.tests.length,
+          },
+          (line) => this.#line(step, line), this.#abort.signal,
+          (id, passed) => {
+            const item = group.tests.find((entry) => entry.id === id);
+            if (!item) return;
+            seen += 1;
+            step.items.push({ name: item.title, ok: passed, detail: "" });
+            this.#say(step, `Running the tests${about}: ${seen} of ${runnable.length} done...`);
+          },
+        );
+        this.#throwIfStopped();
+        seconds += outcome.seconds;
+        if (!outcome.ok) { failure = outcome.problem; break; }
+        // A group's results are kept as soon as it ends: what the change touches is known before the rest has run.
         for (const result of outcome.results) {
-          const item = runnable.find((entry) => entry.id === result.id);
+          const item = group.tests.find((entry) => entry.id === result.id);
           if (!item) continue;
           this.#results.set(item.id, result.status);
-          step.items.push({ name: item.title, ok: result.status === "passed", detail: result.status === "passed" ? "" : result.reason.split(/\r?\n/).slice(0, 6).join("\n") });
+          done.push({ name: item.title, ok: result.status === "passed", detail: result.status === "passed" ? "" : result.reason.split(/\r?\n/).slice(0, 6).join("\n") });
           recordResult(c, { checkId: this.id, test: item, result, head: this.view.head, uncommitted: this.#uncommitted });
         }
+        step.items = [...done];
         c.readCases();
+        c.changed();
+      }
+      if (!failure) {
         const counts = this.#counts(runnable.map((item) => item.id));
+        const touched = ordered ? this.#counts(this.view.first) : null;
         this.#end(step, counts.failed + counts.blocked + counts.notRun > 0 ? "failed" : "ok",
-          `${counts.passed} passed, ${counts.failed} failed, ${counts.blocked} could not run${counts.notRun > 0 ? `, ${counts.notRun} without a result` : ""} (${duration(outcome.seconds)}).${counts.failed + counts.blocked > 0 ? " Each failure waits for your decision under Test cases." : ""}`);
+          `${touched ? `Run first, the ${this.view.first.length === 1 ? "test" : `${this.view.first.length} tests`} for the pages this change touches: ${touched.passed} passed, ${touched.failed} failed, ${touched.blocked} could not run. All tests: ` : ""}`
+          + `${counts.passed} passed, ${counts.failed} failed, ${counts.blocked} could not run${counts.notRun > 0 ? `, ${counts.notRun} without a result` : ""} (${duration(seconds)}).${counts.failed + counts.blocked > 0 ? " Each failure waits for your decision under Test cases." : ""}`);
         return;
       }
+      const kept = done.length;
       const answer = await this.#ask(step, {
         kind: "run_failed", title: "Playwright could not run the tests",
-        text: `${outcome.problem} No result was recorded.`,
+        text: `${failure} ${kept > 0 ? `The results of the ${kept} ${kept === 1 ? "test" : "tests"} that ran before are recorded; the others have none.` : "No result was recorded."}`,
         options: [{ id: "retry", label: "Try again", primary: true }, { id: "skip", label: "Go on without them" }, YES_STOP],
       });
       if (answer.option === "skip") {
-        this.#end(step, "skipped", "The existing tests did not run, so this check does not count for the final Approve.");
+        this.#end(step, "skipped", `${kept > 0 ? "Not every existing test ran" : "The existing tests did not run"}, so this check does not count for the final Approve.`);
         return;
       }
     }
@@ -883,8 +926,7 @@ export class CheckRun {
   async #pages(): Promise<void> {
     const c = this.#c;
     const step = this.#begin("pages");
-    const files = new Set(await c.git().changedFiles(c.mainRef, "HEAD"));
-    for (const path of c.project.uncommitted) files.add(path);
+    const files = await this.#changed();
     const affected = affectedPages(c.appMap, [...files]);
     const view: AffectedView = {
       changedFiles: files.size,

@@ -71,6 +71,11 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI, "");
 }
 
+/** True for an argument that can be handed to a program started through the Windows command line. */
+export function plainArg(arg: string): boolean {
+  return SAFE_ARG.test(arg);
+}
+
 /** The Windows command line for a batch-file program, or an error for an argument that is not plain. */
 export function commandLine(program: Program, args: readonly string[]): string {
   const parts: string[] = [program];

@@ -383,6 +383,11 @@ export class ConsoleController {
 
   // --- the check ---------------------------------------------------------------------
 
+  /** A test case as Playwright lists it, with the groups it is written in. */
+  testOf(item: Pick<CaseView, "id" | "file" | "line" | "title">): PwTest {
+    return this.tests.find((test) => test.id === item.id) ?? { id: item.id, file: item.file, line: item.line, title: item.title, group: "" };
+  }
+
   checkView(): CheckView | null {
     return this.#check?.view ?? null;
   }

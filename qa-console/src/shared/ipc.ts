@@ -195,6 +195,8 @@ export interface CheckView {
   steps: StepView[];
   question: Question | null;
   pages: AffectedView | null;
+  /** The tests this check ran first, because they open a page the change touches (empty when it ran them in one go). */
+  first: string[];
   summary: string;
 }
 

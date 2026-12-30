@@ -107,7 +107,9 @@ test("a check runs its steps in order and records every result", async () => {
     const feature = await question(controller, "feature");
     assert.deepEqual(npm, ["npm run typecheck", "npm run lint", "npm run build", "npm test"], "the free checks ran first");
     assert.deepEqual(stack.log, ["reset", "build"], "then the test database was filled and the test copy built");
-    assert.deepEqual(playwright.runs.map((run) => run.titles), [null], "then every existing test ran, in one run");
+    assert.deepEqual(playwright.runs.map((run) => run.titles), [["a beat is listed", "an empty cart cannot be ordered"], ["a sales rep signs in", "a signed-in sales rep"]],
+      "then the tests for the pages the change touches ran, and after them the rest");
+    assert.match(playwright.runs.map((run) => run.runId).join(" "), /-first .*-rest$/);
     assert.match(feature.text, /1 files of the app differ/);
     assert.equal((await controller.answerCheck(answer("launch"))).ok, false, "an answer must be one of the choices");
     await controller.answerCheck(answer("skip"));
@@ -120,6 +122,11 @@ test("a check runs its steps in order and records every result", async () => {
     assert.equal(agents.starts.length + claude.changes.length, 0, "nothing that uses Claude Code was started");
     assert.ok(check.steps[1].items.some((item) => item.name === "The test database is on this PC" && item.ok === true), "the safeguards are shown");
     assert.equal(stack.up, true, "the test database stays for the next run");
+
+    // Which tests ran first is told with the step and kept for the Test cases screen.
+    assert.match(check.steps[2].summary, /^Run first, the 2 tests for the pages this change touches: 1 passed, 1 failed, 0 could not run\. All tests: 3 passed, 1 failed, 0 could not run/);
+    assert.deepEqual(check.steps[2].items.map((item) => item.name), ["a beat is listed", "an empty cart cannot be ordered", "a sales rep signs in", "a signed-in sales rep"]);
+    assert.deepEqual(check.first, [idOf(made, "a beat is listed"), idOf(made, "an empty cart cannot be ordered")]);
 
     // Step e: the changed file reaches the pages that import it, with the tests that cover them.
     assert.deepEqual(check.pages!.pages.map((page) => [page.path, page.cases]), [["/beat/:id", []], ["/cart", ["an empty cart cannot be ordered"]], ["/my-beats", ["a beat is listed"]]]);
@@ -135,14 +142,14 @@ test("a check runs its steps in order and records every result", async () => {
     assert.ok(beat.expects.some((line) => /E2E Beat North/.test(line)), `what it expects: ${beat.expects.join(" | ")}`);
     assert.match(beat.reason, /toBeVisible/);
     // What Playwright kept of the failure is offered from the console's own folder.
-    assert.deepEqual(beat.evidence!.screenshots, [`app://ui/evidence/${check.id}-all/${beat.id}/screenshot-1.png`]);
-    assert.equal(beat.evidence!.video, `app://ui/evidence/${check.id}-all/${beat.id}/video.webm`);
+    assert.deepEqual(beat.evidence!.screenshots, [`app://ui/evidence/${check.id}-first/${beat.id}/screenshot-1.png`]);
+    assert.equal(beat.evidence!.video, `app://ui/evidence/${check.id}-first/${beat.id}/video.webm`);
     assert.deepEqual([beat.evidence!.trace, beat.evidence!.steps.length], [true, 2]);
     assert.equal(snapshot.cases[0].evidence, null, "a test that passed has none");
     assert.equal((await controller.openEvidence({ caseId: beat.id, what: "trace" })).ok, true);
-    assert.deepEqual(playwright.shown, [join(data, "evidence", `${check.id}-all`, beat.id, "trace.zip")]);
+    assert.deepEqual(playwright.shown, [join(data, "evidence", `${check.id}-first`, beat.id, "trace.zip")]);
     assert.equal((await controller.openEvidence({ caseId: beat.id, what: "video" })).ok, true);
-    assert.deepEqual(made.opened, [join(data, "evidence", `${check.id}-all`, beat.id, "video.webm")]);
+    assert.deepEqual(made.opened, [join(data, "evidence", `${check.id}-first`, beat.id, "video.webm")]);
     assert.equal((await controller.openEvidence({ caseId: snapshot.cases[0].id, what: "folder" })).ok, false);
 
     assert.equal(snapshot.needsCheck, "", "the newest commit has been checked");
@@ -186,7 +193,7 @@ test("a failed free check starts nothing until the user says continue", async ()
     await question(controller, "free_failed");
     await controller.answerCheck(answer("continue"));
     await question(controller, "feature");
-    assert.deepEqual([stack.resets, stack.builds, playwright.runs.length], [1, 1, 1]);
+    assert.deepEqual([stack.resets, stack.builds, playwright.runs.length], [1, 1, 2], "one filling, one build, and the tests in their two groups");
     await controller.stopCheck();
     await checkEnded(controller);
     controller.dispose();
@@ -264,7 +271,8 @@ test("a run that breaks records nothing and asks; an ignored test is left out; u
     assert.match(warned.text, /src\/lib\/money\.ts/);
     await controller.answerCheck(answer("continue"));
     const check = await checkEnded(controller);
-    assert.deepEqual(playwright.runs.map((run) => run.titles), [["a sales rep signs in", "an empty cart cannot be ordered", "a signed-in sales rep"]]);
+    assert.deepEqual(playwright.runs.map((run) => run.titles), [["an empty cart cannot be ordered"], ["a sales rep signs in", "a signed-in sales rep"]],
+      "the ignored test is left out; the test for the changed page runs first");
     assert.match(check.steps[3].summary, /Skipped: the folder has changes that are not committed/);
     assert.match(check.summary, /changes that are not committed, so this check does not count/);
     assert.equal(controller.store.memory().lastFinished!.full, false);
@@ -313,7 +321,7 @@ test("new tests: the plan is shown first, only approved items are written, each 
     const ready = await question(controller, "new_tests");
     assert.equal(agents.count("generator"), 2, "one start of the generator per approved item, none for the third");
     assert.match(agents.starts[1].request, /<test-file>e2e\/generated\/payments\/a-cash-payment-is-collected\.spec\.ts<\/test-file>/);
-    assert.deepEqual(playwright.runs.slice(1).map((run) => run.titles), Array(3).fill(["A cash payment is collected", "A payment above the balance is refused"]), "each new test ran three times");
+    assert.deepEqual(playwright.runs.slice(2).map((run) => run.titles), Array(3).fill(["A cash payment is collected", "A payment above the balance is refused"]), "each new test ran three times");
     // Filled afresh: for step b, for the planner, for each start of the generator, and before each of the three runs.
     assert.deepEqual(stack.log, ["reset", "build", "reset", "reset", "reset", "reset", "reset", "reset"]);
     assert.match(ready.title, /One new test is ready/);
@@ -441,7 +449,7 @@ test("a new test that breaks a rule is removed, and whatever else an agent chang
     await controller.answerCheck(answer("approve", { picked: ["s1-1", "s1-2", "s1-3"] }));
 
     const check = await checkEnded(controller);
-    assert.equal(playwright.runs.length, 1, "none of the three was run");
+    assert.equal(playwright.runs.length, 2, "none of the three was run: only the existing tests, in their two groups");
     assert.match(check.steps[3].summary, /0 new tests kept for "payments", 3 not kept/);
     const reasons = controller.store.search({ types: ["test_rejected"] }).map((entry) => String(entry.data!.reason)).reverse();
     assert.match(reasons[0], /breaks a rule of this project and was removed/);

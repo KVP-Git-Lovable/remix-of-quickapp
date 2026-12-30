@@ -145,10 +145,6 @@ function shownText(content: Buffer | null): string {
   return text.length > SHOWN_MOST ? `${text.slice(0, SHOWN_MOST)}\n... (the rest is left out here)` : text;
 }
 
-function asTest(item: CaseView): PwTest {
-  return { id: item.id, file: item.file, line: item.line, title: item.title, group: "" };
-}
-
 export interface OpenFix { fixId: string; caseId: string; mode: FixMode; round: number; files: string[]; explanation: string }
 
 export class FixRun {
@@ -463,7 +459,7 @@ export class FixRun {
       this.#stage(this.mode === "repair"
         ? `Running the repaired test: run ${run} of ${repeats}, on freshly filled test data...`
         : `Running the failed test${others.length > 0 ? ` and ${others.length} ${others.length === 1 ? "test" : "tests"} ${wholeApp ? "(the change is in a file every page uses)" : "for the affected pages"}` : ""} again...`);
-      const outcome = await c.playwright.run({ runId: `${this.id}-r${this.view.round}-${run}`, tests: cases.map(asTest) }, (line) => this.#line(line), this.#abort.signal);
+      const outcome = await c.playwright.run({ runId: `${this.id}-r${this.view.round}-${run}`, tests: cases.map((item) => c.testOf(item)) }, (line) => this.#line(line), this.#abort.signal);
       this.#checkStopped();
       if (!outcome.ok) throw new Problem(`The tests could not be run: ${outcome.problem}`);
       for (const result of outcome.results) runs.set(result.id, [...(runs.get(result.id) ?? []), result]);

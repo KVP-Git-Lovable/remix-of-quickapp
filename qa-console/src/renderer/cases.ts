@@ -39,6 +39,11 @@ export function pill(item: CaseView): HTMLElement {
   return h("span", { class: `pill ${item.status}`, text: STATUS_WORDS[item.status] });
 }
 
+/** True for a test the last check ran first, because it opens a page the change touches. */
+function touched(item: CaseView, state: ConsoleSnapshot): boolean {
+  return state.check?.first.includes(item.id) ?? false;
+}
+
 function waiting(item: CaseView): boolean {
   return failing(item) && item.decision === null;
 }
@@ -192,6 +197,7 @@ function row(item: CaseView, state: ConsoleSnapshot, shell: Shell): HTMLElement 
       h("div", { class: "case-sub" },
         h("span", { text: [item.file.replace(/^e2e\//, ""), ...item.pages].join(" · ") }),
         item.origin === "generated" ? h("span", { class: "tag new", text: "Generated" }) : null,
+        touched(item, state) ? h("span", { class: "tag new", text: "Page changed", title: "This test opens a page the change touches. The last check ran it first.", attrs: { "data-touched": "" } }) : null,
         stale ? h("span", { class: "tag old", text: "Result is for older code", title: "The code changed since this test last ran." }) : null)),
     h("td", { class: "c-area", text: item.area }),
     h("td", {}, pill(item), item.lastRunAt ? h("div", { class: "faint", text: when(item.lastRunAt) }) : null),
@@ -370,7 +376,10 @@ export function renderCases(snapshot: ConsoleSnapshot, shell: Shell): HTMLElemen
   }
   // What waits for a decision comes first, then what was declined, then what is ignored; the rest keeps its order.
   const rank = (item: CaseView): number => item.decision === "ignored" ? 2 : !failing(item) ? 3 : item.decision === "declined" ? 1 : 0;
-  const visible = cases.filter(shown).map((item, at) => ({ item, at })).sort((a, b) => rank(a.item) - rank(b.item) || a.at - b.at).map((entry) => entry.item);
+  // Within each of these, the tests for the pages the change touches come before the others.
+  const later = (item: CaseView): number => touched(item, snapshot) ? 0 : 1;
+  const visible = cases.filter(shown).map((item, at) => ({ item, at }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || later(a.item) - later(b.item) || a.at - b.at).map((entry) => entry.item);
   // A tick holds only while the filters show its case and a decision is still asked for it.
   const tickable = visible.filter(decidable).map((item) => item.id);
   for (const id of [...ui.ticked]) if (!tickable.includes(id)) ui.ticked.delete(id);
