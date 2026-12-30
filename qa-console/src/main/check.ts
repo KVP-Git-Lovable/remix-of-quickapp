@@ -30,7 +30,7 @@ import { generatedProblems } from "../core/testrules.ts";
 import { describeFile } from "../core/words.ts";
 import type { AffectedView, AnswerRequest, CaseView, CheckView, Question, QuestionItem, Result, StepKey, StepView } from "../shared/ipc.ts";
 import { Asker, Stopped } from "./asker.ts";
-import { duration, Keeper, tail } from "./changes.ts";
+import { claudeUse, duration, Keeper, tail } from "./changes.ts";
 import type { ConsoleController } from "./controller.ts";
 import { prepareGround, recordResult, statusWords } from "./ground.ts";
 
@@ -460,6 +460,7 @@ export class CheckRun {
   async #agent(step: StepView, agent: "planner" | "generator", request: string): Promise<AgentAnswer> {
     const answer = await this.#c.agents.run(agent, request, (line) => this.#line(step, line), this.#abort.signal);
     this.#agentSeconds += answer.seconds;
+    this.#c.store.append({ ...claudeUse(`Playwright's ${agent}`, answer.seconds, answer), checkId: this.id });
     this.#agentStarts += 1;
     return answer;
   }

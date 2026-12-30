@@ -285,7 +285,11 @@ export interface ConsoleSnapshot {
   /** The accepted fixes and repaired tests the main branch does not have yet: the user chooses which of them go. */
   fixes: FixChoiceView[];
   gate: GateView;
-  records: { count: number; file: string; unreadable: number };
+  records: {
+    count: number; file: string; unreadable: number;
+    /** The starts of Claude in the last 7 days, added up from the record. */
+    claudeWeek: { starts: number; read: number; written: number; apiPrice: number };
+  };
   backup: { folder: string; lastAt: string | null; lastFile: string; problem: string };
   /** What the console is doing right now ("" when idle). */
   busy: string;

@@ -21,7 +21,56 @@
 import type { Runner } from "./exec.ts";
 
 export interface ClaudeState { found: boolean; signedIn: boolean; version: string; problem: string }
-export interface ClaudeAnswer { ok: boolean; text: string; problem: string }
+/**
+ * What one start used, as Claude Code itself reports it in its last line. Tokens are the
+ * unit a Claude subscription's allowance is counted in; the plan's limits themselves are
+ * not published as numbers, so this is for comparing starts with each other.
+ */
+export interface ClaudeUsage {
+  /** Everything Claude read: fresh + stored + reread. */
+  read: number;
+  /** Read for the first time and not kept. */
+  fresh: number;
+  /** Read for the first time and kept for the next turn. */
+  stored: number;
+  /** Read again from what was kept: the cheapest kind, and usually the largest. */
+  reread: number;
+  written: number;
+  turns: number;
+  models: string[];
+  /** What the same work costs at pay-per-use prices, in US dollars. On a subscription this is not a bill. */
+  apiPrice: number;
+}
+
+export interface ClaudeAnswer { ok: boolean; text: string; problem: string; usage?: ClaudeUsage }
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Reads the usage out of Claude Code's last line; nothing when that line names none. */
+export function usageOf(event: Record<string, unknown>): ClaudeUsage | undefined {
+  const usage = (event.usage !== null && typeof event.usage === "object" ? event.usage : {}) as Record<string, unknown>;
+  const fresh = count(usage.input_tokens);
+  const stored = count(usage.cache_creation_input_tokens);
+  const reread = count(usage.cache_read_input_tokens);
+  const written = count(usage.output_tokens);
+  const models = event.modelUsage !== null && typeof event.modelUsage === "object"
+    ? Object.keys(event.modelUsage as object).slice(0, 6).map((name) => name.slice(0, 80))
+    : [];
+  const apiPrice = Math.round(count(event.total_cost_usd) * 100) / 100;
+  if (fresh + stored + reread + written === 0 && apiPrice === 0) return undefined;
+  return { read: fresh + stored + reread, fresh, stored, reread, written, turns: Math.round(count(event.num_turns)), models, apiPrice };
+}
+
+/** One sentence for the record and the screen. */
+export function usageText(usage: ClaudeUsage | undefined): string {
+  if (!usage) return "Claude Code did not say what this start used.";
+  const n = (value: number) => Math.round(value).toLocaleString("en-US");
+  const model = usage.models.length > 0 ? ` (${usage.models.join(", ")})` : "";
+  const price = usage.apiPrice > 0 ? ` At pay-per-use prices the same work is about $${usage.apiPrice.toFixed(2)}; on a subscription that is not a bill.` : "";
+  return `Claude read ${n(usage.read)} tokens, ${n(usage.reread)} of them a second time, and wrote ${n(usage.written)}, in ${n(usage.turns)} turns${model}.${price}`;
+}
 
 /** What the console needs from Claude Code. Tests replace it with a stand-in. */
 export interface ClaudePort {
@@ -75,7 +124,7 @@ export async function startClaude(
   runner: Runner, cwd: string, args: readonly string[], prompt: string, onLine: (line: string) => void,
   signal?: AbortSignal, onStart?: (start: ClaudeStart) => string,
 ): Promise<ClaudeAnswer> {
-  let final: { text: string; isError: boolean } | null = null;
+  let final: { text: string; isError: boolean; usage?: ClaudeUsage } | null = null;
   let plain = "";
   let refused = "";
   const stop = new AbortController();
@@ -96,7 +145,7 @@ export async function startClaude(
         return;
       }
       if (event.type === "result") {
-        final = { text: typeof event.result === "string" ? event.result : "", isError: event.is_error === true };
+        final = { text: typeof event.result === "string" ? event.result : "", isError: event.is_error === true, usage: usageOf(event) };
         return;
       }
       const progress = progressOf(event);
@@ -107,12 +156,12 @@ export async function startClaude(
   if (refused) return { ok: false, text: "", problem: refused };
   if (signal?.aborted) return { ok: false, text: "", problem: "Stopped." };
   if (ran.timedOut) return { ok: false, text: "", problem: "Claude Code did not finish within 40 minutes and was stopped." };
-  const result = final as { text: string; isError: boolean } | null;
+  const result = final as { text: string; isError: boolean; usage?: ClaudeUsage } | null;
   const said = `${result?.text ?? ""}\n${plain}\n${ran.out.slice(-2_000)}`;
   if (/not logged in|please run \/login|claude auth login/i.test(said) && (!result || result.isError)) return { ok: false, text: "", problem: NOT_SIGNED_IN };
   if (!result) return { ok: false, text: "", problem: `Claude Code ended without an answer${plain.trim() ? `: ${plain.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 400)}` : "."}` };
-  if (result.isError) return { ok: false, text: result.text, problem: `Claude Code reported a problem: ${result.text.split(/\r?\n/)[0].slice(0, 400) || "no details"}` };
-  return { ok: true, text: result.text.trim(), problem: "" };
+  if (result.isError) return { ok: false, text: result.text, problem: `Claude Code reported a problem: ${result.text.split(/\r?\n/)[0].slice(0, 400) || "no details"}`, usage: result.usage };
+  return { ok: true, text: result.text.trim(), problem: "", usage: result.usage };
 }
 
 export class ClaudeCode implements ClaudePort {

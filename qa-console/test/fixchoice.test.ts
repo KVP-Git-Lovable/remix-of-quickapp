@@ -142,7 +142,9 @@ test("a fix later changes build on is not taken out, and the folder is left as i
     // Files that are changed but not committed stop it too.
     write(work, "src/lib/money.ts", "export const money = 3;\n");
     await controller.refresh(false);
-    assert.match((await controller.chooseFix({ commit: fix, choice: "leave_out" })).message ?? "", /changed but not committed \(src\/lib\/money\.ts\)/);
+    const unsaved = await controller.chooseFix({ commit: fix, choice: "leave_out" });
+    assert.equal(unsaved.ok, false);
+    assert.match(unsaved.ok ? "" : unsaved.message, /changed but not committed \(src\/lib\/money\.ts\)/);
     assert.equal(head(), at);
     assert.equal((await controller.chooseFix({ commit: "0".repeat(40), choice: "leave_out" })).ok, false, "a commit that is not an accepted fix is refused");
     controller.dispose();

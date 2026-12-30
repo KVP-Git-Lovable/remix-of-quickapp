@@ -7,6 +7,7 @@
 // whatever the agent said.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { usageText, type ClaudeAnswer } from "../core/claude.ts";
 import type { Change, Git } from "../core/git.ts";
 
 export class Keeper {
@@ -75,6 +76,18 @@ export class Keeper {
 /** The last lines a program printed that say something. */
 export function tail(output: string, count: number): string {
   return output.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim()).slice(-count).join("\n");
+}
+
+/**
+ * The record of one start of Claude: who was started, for how long, and what Claude Code
+ * said it used. Written for every start, also one that failed, because it counted too.
+ */
+export function claudeUse(who: string, seconds: number, answer: ClaudeAnswer): { type: "claude_use"; text: string; data: Record<string, unknown> } {
+  return {
+    type: "claude_use",
+    text: `${who} worked ${duration(seconds)}. ${usageText(answer.usage)}`,
+    data: { who, seconds, finished: answer.ok, ...(answer.usage ?? {}) },
+  };
 }
 
 /** "3 min 20 s", "45 s". */

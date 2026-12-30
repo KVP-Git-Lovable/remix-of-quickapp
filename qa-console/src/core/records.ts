@@ -19,6 +19,7 @@ export type RecordType =
   | "check_stopped" | "check_finished"
   | "decision"
   | "fix_started" | "fix_round" | "fix_accepted" | "fix_discarded" | "fix_left_out" | "fix_put_back"
+  | "claude_use"
   | "push"
   | "backup" | "settings" | "note"
   // Written by the console's first version (TestSprite); still readable, no longer written.
@@ -27,7 +28,7 @@ export type RecordType =
 export const RECORD_TYPES: readonly RecordType[] = [
   "check_started", "free_check", "stack", "case_result", "pages_affected",
   "plan_made", "plan_approved", "test_generated", "test_rejected", "test_accepted",
-  "check_stopped", "check_finished", "decision", "fix_started", "fix_round", "fix_accepted", "fix_discarded", "fix_left_out", "fix_put_back",
+  "check_stopped", "check_finished", "decision", "fix_started", "fix_round", "fix_accepted", "fix_discarded", "fix_left_out", "fix_put_back", "claude_use",
   "push", "backup", "settings", "note", "readonly_build", "cases_generated",
 ];
 
@@ -95,6 +96,8 @@ export interface Memory {
   fixes: Map<string, RememberedFix[]>;
   /** Accepted fixes the user left out of the push afterwards, by the fix's commit: the commit that undoes it. */
   leftOut: Map<string, { at: string; by: string }>;
+  /** Every start of Claude that was recorded, oldest first, with what Claude Code said it used. */
+  claude: { at: string; read: number; written: number; apiPrice: number }[];
   discarded: Map<string, { at: string; reason: string; rounds: number }[]>;
   /** Tests generated in this console and accepted: the feature description and the area they were written for. */
   generated: Map<string, { at: string; description: string; area: string }>;
@@ -142,9 +145,27 @@ function evidenceOf(value: unknown): RememberedEvidence | null {
 }
 
 /** Replays the record into what the console remembers. */
+function num(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** The starts of Claude since a moment, added up. */
+export function claudeSince(memory: Memory, since: Date): { starts: number; read: number; written: number; apiPrice: number } {
+  const total = { starts: 0, read: 0, written: 0, apiPrice: 0 };
+  for (const use of memory.claude) {
+    if (new Date(use.at).getTime() < since.getTime()) continue;
+    total.starts += 1;
+    total.read += use.read;
+    total.written += use.written;
+    total.apiPrice += use.apiPrice;
+  }
+  total.apiPrice = Math.round(total.apiPrice * 100) / 100;
+  return total;
+}
+
 export function remember(records: readonly QaRecord[]): Memory {
   const memory: Memory = {
-    ignored: new Map(), declined: new Map(), results: new Map(), fixes: new Map(), leftOut: new Map(), discarded: new Map(),
+    ignored: new Map(), declined: new Map(), results: new Map(), fixes: new Map(), leftOut: new Map(), claude: [], discarded: new Map(),
     generated: new Map(), lastCheck: null, lastFinished: null, lastFixAt: null, openFix: null, lastPush: null, lastBackupAt: null,
   };
   // What each case's result was before a fix ran it again, so a discarded fix leaves no result behind.
@@ -221,6 +242,9 @@ export function remember(records: readonly QaRecord[]): Memory {
         memory.lastFixAt = record.at;
         break;
       }
+      case "claude_use":
+        memory.claude.push({ at: record.at, read: num(data.read), written: num(data.written), apiPrice: num(data.apiPrice) });
+        break;
       case "fix_left_out":
         if (str(data.commit)) memory.leftOut.set(str(data.commit), { at: record.at, by: str(data.by) });
         break;

@@ -23,6 +23,7 @@ export const TYPE_WORDS: Record<string, string> = {
   fix_accepted: "Fix or repair accepted",
   fix_discarded: "Fix or repair discarded",
   fix_left_out: "Fix left out of the push",
+  claude_use: "Claude was used",
   fix_put_back: "Fix put back",
   push: "Push",
   backup: "Backup",
@@ -56,6 +57,14 @@ export function recordRow(row: RecordView, redraw: () => void): HTMLElement {
     open ? h("div", { class: "record-body" },
       h("p", { class: "muted", text: `Record ${row.seq} · ${new Date(row.at).toLocaleString()}${row.checkId ? ` · check ${row.checkId}` : ""}` }),
       row.details ? h("pre", { class: "selectable", text: row.details }) : h("p", { class: "muted", text: "No further details." })) : null);
+}
+
+/** The line about Claude on the Records screen. */
+export function claudeWeekText(week: ConsoleSnapshot["records"]["claudeWeek"]): string {
+  if (week.starts === 0) return "Claude in the last 7 days: not started from this console. Each plan, new test, fix try and repair try is one start; a check alone uses none.";
+  const n = (value: number) => Math.round(value).toLocaleString("en-US");
+  const price = week.apiPrice > 0 ? ` At pay-per-use prices that is about $${week.apiPrice.toFixed(2)}; on a subscription it is not a bill.` : "";
+  return `Claude in the last 7 days: ${week.starts === 1 ? "1 start" : `${n(week.starts)} starts`} from this console, ${n(week.read)} tokens read and ${n(week.written)} written.${price} Each start is listed under "Claude use" below.`;
 }
 
 export function backupPanel(snapshot: ConsoleSnapshot, shell: Shell): HTMLElement {
@@ -95,6 +104,7 @@ addScreen({
     return h("section", { class: "screen" },
       h("p", { class: "muted selectable", text: `${plural(snapshot.records.count, "record")} so far, in ${snapshot.records.file}.` }),
       snapshot.records.unreadable > 0 ? h("div", { class: "banner warn", text: `${plural(snapshot.records.unreadable, "line")} of the record could not be read. They are still in the file.` }) : null,
+      h("p", { class: "muted selectable", attrs: { id: "claude-week" }, text: claudeWeekText(snapshot.records.claudeWeek) }),
       backupPanel(snapshot, shell),
       tools(snapshot, shell),
       recordsUi.rows.length === 0

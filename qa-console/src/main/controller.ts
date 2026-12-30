@@ -15,7 +15,7 @@ import { computeGate } from "../core/gate.ts";
 import { Git } from "../core/git.ts";
 import { readAppMap, type AppMap } from "../core/pages.ts";
 import { evidenceRoot, Playwright, type PlaywrightPort, type PlaywrightState, type PwTest } from "../core/playwright.ts";
-import { RecordStore, RECORD_TYPES, toCsv, toJson, type QaRecord, type RecordType } from "../core/records.ts";
+import { claudeSince, RecordStore, RECORD_TYPES, toCsv, toJson, type QaRecord, type RecordType } from "../core/records.ts";
 import { looksLikeProject, normalise, SettingsStore, type Settings } from "../core/settings.ts";
 import { LocalStack, type DockerState, type StackPort } from "../core/stack.ts";
 import {
@@ -206,7 +206,10 @@ export class ConsoleController {
       fix: this.fixView(),
       fixes: this.#fixes,
       gate: this.gateView(),
-      records: { count: this.store.count, file: this.store.file, unreadable: this.store.unreadable },
+      records: {
+        count: this.store.count, file: this.store.file, unreadable: this.store.unreadable,
+        claudeWeek: claudeSince(this.store.memory(), new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)),
+      },
       backup: this.settings.backupFolder || this.store.count === 0
         ? this.#backup
         : { ...this.#backup, problem: "No backup folder is chosen yet: the record exists in one place only." },

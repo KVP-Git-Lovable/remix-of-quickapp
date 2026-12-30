@@ -183,6 +183,16 @@ Running the tests costs nothing. Claude Code is used only for these four things,
 
 To keep this small, the console plans one area per check, asks the planner for at most 6 items, uses an approved plan again instead of planning anew, and shows how long each start took, on the Check screen and in the record.
 
+### What each start used
+
+Every start of Claude is written to the record with what Claude Code itself said it used: the tokens it read, how many of those it read a second time, the tokens it wrote, the number of turns and the model. Tokens are what a Claude subscription counts its allowance in. The Records screen shows the total of the last 7 days at the top, and the chip "Claude use" lists the starts one by one; the export holds the numbers in columns.
+
+- A start that failed or was stopped is recorded too: it counted as well.
+- The smallest possible start reads about 31,000 tokens before it does anything.
+- The dollar figure is what the same work costs at pay-per-use prices. On a subscription it is not a bill; it is there to compare starts with each other.
+- Claude does not publish the plan's limits as numbers. To see what an area takes of your plan, read the usage meter in Claude before and after, and set it against the tokens recorded here.
+- Starts made before this was added have no numbers.
+
 ## What the console never does
 
 - Fix the app or repair a test by itself.

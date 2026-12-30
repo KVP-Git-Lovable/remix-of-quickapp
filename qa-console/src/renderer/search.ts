@@ -11,6 +11,7 @@ const KINDS: [string, string[]][] = [
   ["Plans and new tests", ["plan_made", "plan_approved", "test_generated", "test_rejected", "test_accepted", "cases_generated"]],
   ["Decisions", ["decision"]],
   ["Fixes and repairs", ["fix_started", "fix_round", "fix_accepted", "fix_discarded", "fix_left_out", "fix_put_back"]],
+  ["Claude use", ["claude_use"]],
   ["Pushes", ["push"]],
 ];
 

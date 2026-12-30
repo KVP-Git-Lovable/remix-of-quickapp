@@ -24,7 +24,7 @@ import { MAX_ROUNDS, REPEATS } from "../core/settings.ts";
 import { repairProblems } from "../core/testrules.ts";
 import type { AnswerRequest, CaseView, FixFile, FixView, Question, Result } from "../shared/ipc.ts";
 import { Asker } from "./asker.ts";
-import { Keeper, tail } from "./changes.ts";
+import { claudeUse, Keeper, tail } from "./changes.ts";
 import type { ConsoleController } from "./controller.ts";
 import { prepareGround, recordResult, statusWords } from "./ground.ts";
 
@@ -362,7 +362,9 @@ export class FixRun {
     this.view.problem = "";
     this.#stage(`Try ${this.view.round} of ${MAX_ROUNDS}: Claude Code is looking for the cause and changing the app...`);
     if (this.#history.length > 0 && note) this.#history[this.#history.length - 1].note = note;
+    const began = Date.now();
     const answer = await c.claude.change(fixPrompt(this.#case, this.#history), (line) => this.#line(line), this.#abort.signal);
+    c.store.append({ ...claudeUse(`Claude Code, try ${this.view.round} at a fix`, Math.round((Date.now() - began) / 1000), answer), caseId: this.caseId, checkId: this.id });
     this.view.explanation = answer.text.trim() || answer.problem;
 
     // Whatever Claude Code said, the files themselves decide what happened.
@@ -400,6 +402,7 @@ export class FixRun {
     await this.#ground("if_changed");
     this.#stage(`Try ${this.view.round} of ${MAX_ROUNDS}: Playwright's healer is looking at why the test fails and changing the test...`);
     const answer = await c.agents.run("healer", healerPrompt(this.#case, this.#history), (line) => this.#line(line), this.#abort.signal);
+    c.store.append({ ...claudeUse(`Playwright's healer, try ${this.view.round} at a repair`, answer.seconds, answer), caseId: this.caseId, checkId: this.id });
     this.view.explanation = `${answer.text.trim() || answer.problem}\n\n(The healer worked ${answer.seconds} seconds.)`;
 
     const since = await this.#keeper.since();
