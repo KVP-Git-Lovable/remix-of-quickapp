@@ -72,8 +72,12 @@ function make() {
   say(`Making the practice copy in ${base} ...`);
   mkdirSync(base, { recursive: true });
   execFileSync("git", ["init", "--quiet", "--bare", server]);
-  // The practice "server" gets the commit that is checked out and the main branch, from the project folder; the project is only read.
-  git(server, "fetch", "--quiet", project, `+${head}:refs/heads/${BRANCH}`, `+refs/remotes/origin/${main}:refs/heads/${main}`);
+  // The practice "server" gets the commit that is checked out, from the project folder; the project is only read.
+  // Its main branch stands at the last commit of the real main branch that the checked-out commit holds. With the real
+  // main branch itself, commits it got since would keep the practice final Approve locked until a merge.
+  const start = git(project, "merge-base", head, `refs/remotes/origin/${main}`);
+  git(server, "fetch", "--quiet", project, `+${head}:refs/heads/${BRANCH}`);
+  git(server, "update-ref", `refs/heads/${main}`, start);
   execFileSync("git", ["clone", "--quiet", "--branch", BRANCH, server, work], { stdio: ["ignore", "ignore", "pipe"] });
   const origin = git(work, "remote", "get-url", "origin");
   if (resolve(origin) !== resolve(server)) stop(`the copy's server is ${origin}, not the practice folder.`);
